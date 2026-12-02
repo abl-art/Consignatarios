@@ -4,6 +4,8 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { fetchStockPorWarehouse, fetchPendientesPicking } from '@/lib/gocelular'
 import { completarDisponibilidad } from '@/lib/disponibilidad'
 import { aplicarPedidos } from '@/lib/pedidos-pendientes'
+import { aplicarDescartesTransito } from '@/lib/transito-descartes'
+import { getDescartesTransito } from '@/lib/actions/transito-descartes'
 import { getPedidos } from '@/lib/actions/compras'
 import StockTable from '../../(admin)/inventario/stock/StockTable'
 
@@ -35,12 +37,13 @@ export default async function ShareStockPage({
     return <div className="min-h-screen flex items-center justify-center"><p className="text-gray-400">Token invalido o expirado</p></div>
   }
 
-  const [baseRows, pendientes, pedidos] = await Promise.all([
+  const [baseRows, pendientes, pedidos, descartes] = await Promise.all([
     fetchStockPorWarehouse(),
     fetchPendientesPicking().catch(() => ({ gocuotas: {}, andreani: {} })),
     getPedidos().catch(() => []),
+    getDescartesTransito().catch(() => []),
   ])
-  const rows = completarDisponibilidad(aplicarPedidos(baseRows, pedidos), pendientes)
+  const rows = aplicarDescartesTransito(completarDisponibilidad(aplicarPedidos(baseRows, pedidos), pendientes), descartes)
 
   return (
     <div className="min-h-screen bg-gray-50">

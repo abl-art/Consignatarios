@@ -7,6 +7,8 @@ import { aplicarPedidos } from '@/lib/pedidos-pendientes'
 import { getPedidos, getProductos } from '@/lib/actions/compras'
 import { armarNegocioMap, negocioDe, partirPedidosPorPlataforma } from '@/lib/negocio'
 import { sincronizarIngresosGocelular } from '@/lib/actions/sync-ingresos'
+import { aplicarDescartesTransito } from '@/lib/transito-descartes'
+import { getDescartesTransito } from '@/lib/actions/transito-descartes'
 import StockTable from './StockTable'
 import { DIAS_TRANSITO_TRABADO, diasDesde } from '@/lib/transito'
 
@@ -15,12 +17,13 @@ export default async function StockPage() {
   // un pedido informado cuyas unidades ya llegaron queda hasta 24h como
   // "en tránsito" fantasma (doble conteo con el stock — caso A27/A37 19/10)
   await sincronizarIngresosGocelular()
-  const [baseRows, gomarketRows, pendientes, pedidos, productosCompras] = await Promise.all([
+  const [baseRows, gomarketRows, pendientes, pedidos, productosCompras, descartes] = await Promise.all([
     fetchStockPorWarehouse(),
     fetchStockGomarket().catch(() => []),
     fetchPendientesPicking().catch(() => ({ gocuotas: {}, andreani: {} })),
     getPedidos().catch(() => []),
     getProductos().catch(() => []),
+    getDescartesTransito().catch(() => []),
   ])
   // Los pedidos gomarket se cruzan contra el inventario commerce; el resto contra GOcelular
   const porPlataforma = partirPedidosPorPlataforma(pedidos)
@@ -31,7 +34,9 @@ export default async function StockPage() {
       .filter((p: { plataforma?: string; codigo: string | null }) => p.plataforma === 'gomarket' && p.codigo)
       .map((p: { codigo: string | null; categoria?: string | null }) => [p.codigo as string, p.categoria ?? null]),
   )
-  const rows = [
+  // Después de aplicarPedidos (el MAX con el tránsito del gestor ya corrió):
+  // descuenta unidades en tránsito que se sabe que no van a llegar
+  const rows = aplicarDescartesTransito([
     ...completarDisponibilidad(aplicarPedidos(baseRows, porPlataforma.gocelular), pendientes).map((r) => ({
       ...r,
       negocio: negocioDe(r.sku, r.nombre, mapaNegocio),
@@ -44,7 +49,7 @@ export default async function StockPage() {
       // bucket 'otro', que no tenía tarjeta → filas invisibles (bug 12/11)
       categoriaReal: categoriaPorSku.get(r.sku) ?? null,
     })),
-  ]
+  ], descartes)
 
   const totalTransito = rows.reduce((s, r) => s + r.enTransito, 0)
   const totalGeneral = rows.reduce((s, r) => s + r.total, 0)

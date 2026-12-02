@@ -44,12 +44,27 @@ import SiniestrosStockTable from './SiniestrosStockTable'
 // cache que refresca /api/cron/devoluciones.
 export const maxDuration = 30
 
+// Instrumentación TEMPORAL de diagnóstico (dic 2026): tiempos por fetch en los
+// logs de la función. BORRAR al cerrar la investigación de la página lenta.
+async function t<T>(label: string, p: Promise<T>): Promise<T> {
+  const inicio = Date.now()
+  try {
+    return await p
+  } finally {
+    console.log(`[envios-timing] ${label}: ${Date.now() - inicio}ms`)
+  }
+}
+
 export default async function EnviosPage({
   searchParams,
 }: {
   searchParams: { tab?: string }
 }) {
-  const [facturas, facturasWarehouse] = await Promise.all([getFacturasEnvios(), getFacturasWarehouse()])
+  const inicioTotal = Date.now()
+  const [facturas, facturasWarehouse] = await Promise.all([
+    t('getFacturasEnvios', getFacturasEnvios()),
+    t('getFacturasWarehouse', getFacturasWarehouse()),
+  ])
   let asns: AsnResumen[] = []
   let controlesAsn: Record<string, ControlConResultado> = {}
   let shareAsnToken = ''
@@ -61,42 +76,56 @@ export default async function EnviosPage({
   let demoras: DemoraEntrega[] = []
   try {
     ;[asns, alertas, rescates, siniestros, productosStock, controlesAsn, shareAsnToken, mailsControlAsn] = await Promise.all([
-      fetchAsns(),
-      fetchAlertasEnvios(),
-      getRescatesCompletos(),
-      getSiniestrosCompletos(),
-      fetchProductosStock(),
-      getControlesAsn().catch(() => ({})),
-      getShareAsnToken().catch(() => ''),
-      getMailsControlAsn().catch(() => ''),
+      t('fetchAsns', fetchAsns()),
+      t('fetchAlertasEnvios', fetchAlertasEnvios()),
+      t('getRescatesCompletos', getRescatesCompletos()),
+      t('getSiniestrosCompletos', getSiniestrosCompletos()),
+      t('fetchProductosStock', fetchProductosStock()),
+      t('getControlesAsn', getControlesAsn().catch(() => ({}))),
+      t('getShareAsnToken', getShareAsnToken().catch(() => '')),
+      t('getMailsControlAsn', getMailsControlAsn().catch(() => '')),
     ])
     // Después de rescates: sus trackings (incluidos los cargados a mano) se
     // excluyen de Demoras, igual que los descartes manuales (verificados
     // entregados en Andreani pese a traces congelados)
-    const descartadas = await getDemorasDescartadas().catch(() => new Set<string>())
+    const descartadas = await t('getDemorasDescartadas', getDemorasDescartadas().catch(() => new Set<string>()))
     const excluir = new Set(rescates.map(r => r.tracking).filter((t): t is string => Boolean(t)))
     for (const s of siniestros) if (s.tracking) excluir.add(s.tracking) // incluye los cargados a mano
     for (const t of descartadas) excluir.add(t)
-    demoras = await fetchDemorasEntrega(new Date(), excluir)
+    demoras = await t('fetchDemorasEntrega', fetchDemorasEntrega(new Date(), excluir))
   } catch {
     // GOcelular no disponible
   }
-  // Siniestros de almacenamiento (Supabase — no depende de GOcelular)
-  const siniestrosStock: SiniestroStock[] = await getSiniestrosStock().catch(() => [])
-  // Cola del Botón de Arrepentimiento (Supabase — no depende de GOcelular)
-  const arrepentimientos: SolicitudArrepentimiento[] = await getArrepentimientos().catch(() => [])
+  // Fuentes independientes entre sí: en paralelo (eran ~3,4 s encadenadas).
+  // siniestrosStock = almacenamiento (Supabase); arrepentimientos = cola del
+  // Botón; prep = demoras de preparación; cortes = control de stock;
+  // devoluciones = cache del cron; regresos = pendiente de regreso.
+  const [siniestrosStock, arrepentimientos, prep, cortesControlStock, devoluciones, regresos]: [
+    SiniestroStock[],
+    SolicitudArrepentimiento[],
+    Awaited<ReturnType<typeof fetchOrdenesPreparacion>>,
+    CorteControlStock[],
+    FilaDevolucion[],
+    FilaRegreso[],
+  ] = await Promise.all([
+    t('getSiniestrosStock', getSiniestrosStock().catch(() => [])),
+    t('getArrepentimientos', getArrepentimientos().catch(() => [])),
+    t('fetchOrdenesPreparacion', fetchOrdenesPreparacion().catch(() => ({ ordenes: [], disponiblesPorNombre: [] }))),
+    t('getCortesControlStock', getCortesControlStock().catch(() => [])),
+    t('getDevoluciones', getDevoluciones().catch(() => [])),
+    t('getPendientesRegreso', getPendientesRegreso().catch(() => [])),
+  ])
   const arrepPendientes = arrepentimientos.filter(a => a.estado === 'pendiente').length
   // Confirmación → arrepentimiento en expedidos: cuánto tardó el cliente en escribir
-  const confirmadasArrep = await fetchConfirmacionOrdenes(
+  const confirmadasArrep = await t('fetchConfirmacionOrdenes', fetchConfirmacionOrdenes(
     arrepentimientos.filter(a => a.fulfillment === 'expedido' && a.orderNumber).map(a => a.orderNumber as string),
-  ).catch(() => ({}))
+  ).catch(() => ({})))
   const demoraArrep = estadisticaDemoraArrepentimiento(arrepentimientos, confirmadasArrep)
   // Demoras de PREPARACIÓN: confirmadas hace +48h hábiles sin tracking
   // pendiente = retenida a propósito; confirmada = rescate en curso (caso 20466792)
   const arrepGestionadosPorOrden = new Set(
     arrepentimientos.filter(a => (a.estado === 'pendiente' || a.estado === 'confirmada') && a.orderNumber).map(a => String(a.orderNumber)),
   )
-  const prep = await fetchOrdenesPreparacion().catch(() => ({ ordenes: [], disponiblesPorNombre: [] }))
   const disponiblePorClave = new Map(prep.disponiblesPorNombre.map(d => [normalizarModelo(d.nombre), d.disponibles]))
   const demorasPreparacion = armarDemorasPreparacion(
     prep.ordenes.map(o => ({
@@ -117,12 +146,7 @@ export default async function EnviosPage({
     })),
     new Date().toISOString(),
   )
-  // Cortes del control de stock (Supabase — no depende de GOcelular)
-  const cortesControlStock: CorteControlStock[] = await getCortesControlStock().catch(() => [])
-  // Devoluciones: estado en vivo de los dos seguimientos de Andreani (entrega + devolución)
-  const devoluciones: FilaDevolucion[] = await getDevoluciones().catch(() => [])
-  // Pendiente de regreso: no entregados detectados por el cron diario (lee solo la tabla)
-  const regresos: FilaRegreso[] = await getPendientesRegreso().catch(() => [])
+  console.log(`[envios-timing] TOTAL fetches: ${Date.now() - inicioTotal}ms`)
   const regresosPendientes = regresos.filter(r => r.recibidoAt === null && !r.regresoAuto).length
   // Pendientes de gestión = las que nadie cerró a mano con el botón Resolver
   // (badge de la pestaña) — ninguna devolución se archiva sola por su estado de Andreani.

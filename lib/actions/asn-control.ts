@@ -157,6 +157,26 @@ async function imeisDeAsn(asnId: string): Promise<string[]> {
   return rows.map(r => r.imei)
 }
 
+// Versión batcheada para getControlesAsn: una sola query por todos los ASN
+// (la variante por-id en un loop secuencial costaba ~8,5 s de render de
+// /compras/envios con ~30 controles finalizados).
+async function imeisDeAsns(asnIds: string[]): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>()
+  const pool = getPool()
+  if (!pool || asnIds.length === 0) return map
+  const { rows } = await pool.query<{ asn_transaction_id: string; imei: string }>(
+    `SELECT asn_transaction_id, imei FROM inventory_intake_items
+     WHERE asn_transaction_id = ANY($1) ORDER BY imei`,
+    [asnIds],
+  )
+  for (const r of rows) {
+    const lista = map.get(r.asn_transaction_id)
+    if (lista) lista.push(r.imei)
+    else map.set(r.asn_transaction_id, [r.imei])
+  }
+  return map
+}
+
 // --- Lado publico (operario del deposito, link unico) ----------------------
 
 export interface AsnPendiente {
@@ -312,9 +332,10 @@ export interface ControlConResultado extends ControlAsn {
 export async function getControlesAsn(): Promise<Record<string, ControlConResultado>> {
   const supabase = createAdminClient()
   const { data } = await supabase.from('asn_controles').select('*').eq('estado', 'finalizado')
+  const esperadosPorAsn = await imeisDeAsns((data ?? []).map(c => c.asn_id))
   const out: Record<string, ControlConResultado> = {}
   for (const c of data ?? []) {
-    const esperados = await imeisDeAsn(c.asn_id)
+    const esperados = esperadosPorAsn.get(c.asn_id) ?? []
     out[c.asn_id] = { ...(c as ControlAsn), resultado: compararLectura(esperados, c.leidos ?? [], c.sobrantes ?? []) }
   }
   return out

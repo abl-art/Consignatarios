@@ -11,6 +11,8 @@ import {
   type VentaPorModelo,
 } from '@/lib/gocelular'
 import { aplicarPedidos } from '@/lib/pedidos-pendientes'
+import { aplicarDescartesTransito } from '@/lib/transito-descartes'
+import { getDescartesTransito } from '@/lib/actions/transito-descartes'
 import { descontarPendientes, disponibleRealFila } from '@/lib/disponibilidad'
 import { categoriaAccesorio, type CategoriaAccesorio } from '@/lib/categoria-accesorio'
 import {
@@ -102,6 +104,7 @@ export async function fetchInventarioResumen(): Promise<InventarioResumen> {
       stockWarehouse,
       pedidos,
       pendientes,
+      descartesTransito,
     ] = await Promise.all([
       fetchStockPropioDetalle(),
       fetchPreciosVentaCelulares(),
@@ -118,10 +121,11 @@ export async function fetchInventarioResumen(): Promise<InventarioResumen> {
       fetchStockPorWarehouse(),
       getPedidos().catch(() => []),
       fetchPendientesPicking().catch(() => ({ gocuotas: {}, andreani: {} })),
+      getDescartesTransito().catch(() => []),
     ])
 
     // Reposición en camino por modelo (misma fuente que /inventario/stock)
-    const reposicionesRaw: ReposicionModelo[] = aplicarPedidos(stockWarehouse, pedidos)
+    const reposicionesRaw: ReposicionModelo[] = aplicarDescartesTransito(aplicarPedidos(stockWarehouse, pedidos), descartesTransito)
       .filter(r => r.enTransito > 0 || r.pedido > 0)
       .map(r => ({
         modelo: r.marca && !r.nombre.toLowerCase().includes(r.marca.toLowerCase())
