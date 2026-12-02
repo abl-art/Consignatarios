@@ -34,14 +34,15 @@ export default async function StockPage() {
       .filter((p: { plataforma?: string; codigo: string | null }) => p.plataforma === 'gomarket' && p.codigo)
       .map((p: { codigo: string | null; categoria?: string | null }) => [p.codigo as string, p.categoria ?? null]),
   )
-  // Después de aplicarPedidos (el MAX con el tránsito del gestor ya corrió):
-  // descuenta unidades en tránsito que se sabe que no van a llegar
-  const rows = aplicarDescartesTransito([
-    ...completarDisponibilidad(aplicarPedidos(baseRows, porPlataforma.gocelular), pendientes).map((r) => ({
+  // Los descartes van después de aplicarPedidos (el MAX con el tránsito del
+  // gestor ya corrió) y antes de completarDisponibilidad (para que la próxima
+  // disponibilidad no cuente tránsito que no va a llegar)
+  const rows = [
+    ...completarDisponibilidad(aplicarDescartesTransito(aplicarPedidos(baseRows, porPlataforma.gocelular), descartes), pendientes).map((r) => ({
       ...r,
       negocio: negocioDe(r.sku, r.nombre, mapaNegocio),
     })),
-    ...completarDisponibilidad(aplicarPedidos(gomarketRows, porPlataforma.gomarket, { confiarTransitoBase: true }), pendientes).map((r) => ({
+    ...completarDisponibilidad(aplicarDescartesTransito(aplicarPedidos(gomarketRows, porPlataforma.gomarket, { confiarTransitoBase: true }), descartes), pendientes).map((r) => ({
       ...r,
       negocio: 'gomarket' as const,
       // Categoría REAL del catálogo GOmarket (heladeras, aires, notebooks…):
@@ -49,7 +50,7 @@ export default async function StockPage() {
       // bucket 'otro', que no tenía tarjeta → filas invisibles (bug 12/11)
       categoriaReal: categoriaPorSku.get(r.sku) ?? null,
     })),
-  ], descartes)
+  ]
 
   const totalTransito = rows.reduce((s, r) => s + r.enTransito, 0)
   const totalGeneral = rows.reduce((s, r) => s + r.total, 0)

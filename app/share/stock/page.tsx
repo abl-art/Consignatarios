@@ -43,7 +43,7 @@ export default async function ShareStockPage({
     getPedidos().catch(() => []),
     getDescartesTransito().catch(() => []),
   ])
-  const rows = aplicarDescartesTransito(completarDisponibilidad(aplicarPedidos(baseRows, pedidos), pendientes), descartes)
+  const rows = completarDisponibilidad(aplicarDescartesTransito(aplicarPedidos(baseRows, pedidos), descartes), pendientes)
 
   return (
     <div className="min-h-screen bg-gray-50">
