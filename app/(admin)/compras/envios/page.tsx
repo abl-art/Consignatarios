@@ -39,8 +39,9 @@ import DevolucionesTable from './DevolucionesTable'
 import SiniestrosTable from './SiniestrosTable'
 import SiniestrosStockTable from './SiniestrosStockTable'
 
-// La pestaña Devoluciones consulta Andreani en vivo (hasta ~8s por tracking);
-// damos margen sobre el default de 10s de Vercel.
+// Margen sobre el default de 10s de Vercel: la página junta muchas fuentes
+// (réplica + Supabase). Devoluciones ya NO consulta Andreani en vivo — lee el
+// cache que refresca /api/cron/devoluciones.
 export const maxDuration = 30
 
 export default async function EnviosPage({

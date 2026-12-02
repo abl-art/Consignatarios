@@ -294,6 +294,76 @@ export function banderasDevolucion(d: DatosBanderas): string[] {
   return banderas
 }
 
+// --- Cache de seguimientos (devoluciones_cache en Supabase) ---
+// La pestaña ya no consulta Andreani en vivo: un cron diario guarda los EVENTOS
+// crudos del timeline por tracking y acá se recomponen tramos/duraciones con el
+// "ahora" del render (así "en curso hasta ahora" no queda congelado).
+
+// Estados terminales de los circuitos: 'Entregado' cierra el outbound y
+// 'Retirado'/'Devuelto' la devolución — "Retirado" es la RENDICIÓN en nuestra
+// oficina (el equipo ya está en nuestro poder), no un retiro al cliente.
+export const ESTADOS_TERMINALES_SEGUIMIENTO = ['Devuelto', 'Entregado', 'Retirado']
+
+export function esSeguimientoTerminal(estadoActual: string | null): boolean {
+  return estadoActual !== null && ESTADOS_TERMINALES_SEGUIMIENTO.includes(estadoActual)
+}
+
+/** Un tracking se (re)consulta a Andreani solo si no está en cache o sigue vivo. */
+export function necesitaConsultaAndreani(row: { estadoActual: string | null } | undefined): boolean {
+  return !row || !esSeguimientoTerminal(row.estadoActual)
+}
+
+export interface SeguimientoAndreani {
+  tracking: string | null
+  estadoActual: string | null
+  tramos: TramoEstado[]
+  totalHoras: number
+  consultado: boolean // false si el tracking todavía no está en cache (o Andreani nunca respondió)
+  /** Sucursal donde el cliente despachó el paquete (evento Ingresado) — solo tiene sentido en devoluciones */
+  sucursalDespacho: string | null
+  /** Intento de rendición en nuestra oficina fallido y sin resolver, con su motivo */
+  rendicionFallida: RendicionFallida | null
+  /** Cuándo se consultó Andreani por última vez (null = nunca) */
+  consultadoAt: string | null
+}
+
+export interface SeguimientoCacheRow {
+  tracking: string
+  estadoActual: string | null
+  eventos: EventoAndreani[]
+  consultadoAt: string
+}
+
+const SEGUIMIENTO_VACIO: Omit<SeguimientoAndreani, 'tracking'> = {
+  estadoActual: null,
+  tramos: [],
+  totalHoras: 0,
+  consultado: false,
+  sucursalDespacho: null,
+  rendicionFallida: null,
+  consultadoAt: null,
+}
+
+/** Recompone un SeguimientoAndreani desde la fila de cache, con duraciones al "ahora" del render. */
+export function armarSeguimientoCacheado(
+  tracking: string | null,
+  row: SeguimientoCacheRow | undefined,
+  ahora: Date,
+): SeguimientoAndreani {
+  if (!tracking) return { tracking: null, ...SEGUIMIENTO_VACIO }
+  if (!row) return { tracking, ...SEGUIMIENTO_VACIO }
+  return {
+    tracking,
+    estadoActual: row.estadoActual,
+    tramos: duracionesPorEstado(row.eventos, ahora, ESTADOS_TERMINALES_SEGUIMIENTO),
+    totalHoras: duracionTotalHoras(row.eventos, ahora, ESTADOS_TERMINALES_SEGUIMIENTO),
+    consultado: true,
+    sucursalDespacho: sucursalDespacho(row.eventos),
+    rendicionFallida: rendicionFallida(row.eventos),
+    consultadoAt: row.consultadoAt,
+  }
+}
+
 export interface DevolucionPedidaRef {
   orderNumber: string
   tracking: string | null

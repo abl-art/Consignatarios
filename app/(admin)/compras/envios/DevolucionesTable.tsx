@@ -3,7 +3,7 @@
 import { useMemo, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import type { FilaDevolucion, SeguimientoAndreani } from '@/lib/actions/devoluciones'
-import { setRecibidoWhGo, setDevolucionResuelta, eliminarDevolucionManual } from '@/lib/actions/devoluciones'
+import { setRecibidoWhGo, setDevolucionResuelta, eliminarDevolucionManual, refrescarFilaDevolucion } from '@/lib/actions/devoluciones'
 import { formatearDuracion, separarResueltos, etiquetaCircuitoDevolucion, detalleCircuitoDevolucion } from '@/lib/devoluciones'
 import { etiquetaDevolucion, claseDevolucion } from '@/lib/estados-andreani'
 import BotonAnularOrden from './BotonAnularOrden'
@@ -11,6 +11,14 @@ import BotonCargarDevolucion from './BotonCargarDevolucion'
 
 function fecha(iso: string): string {
   return new Date(iso).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: '2-digit' })
+}
+
+// "hace 3 h" / "hace 2 d" — cuándo se consultó Andreani por última vez.
+function haceCuanto(iso: string): string {
+  const horas = (Date.now() - new Date(iso).getTime()) / 3_600_000
+  if (horas < 1) return 'hace minutos'
+  if (horas < 24) return `hace ${Math.floor(horas)} h`
+  return `hace ${Math.floor(horas / 24)} d`
 }
 
 // Color del estado actual según dónde está en el circuito. Lo malo ("No
@@ -85,8 +93,47 @@ function Seguimiento({ s, circuito }: { s: SeguimientoAndreani; circuito?: 'entr
         </div>
       )}
       {s.totalHoras > 0 && (
-        <div className="text-[10px] text-gray-400">total {formatearDuracion(s.totalHoras)}</div>
+        <div className="text-[10px] text-gray-400">
+          total {formatearDuracion(s.totalHoras)}
+          {s.consultadoAt && <span title="Última consulta a Andreani (el cron refresca a diario; ⟳ Actualizar consulta en vivo)"> · consultado {haceCuanto(s.consultadoAt)}</span>}
+        </div>
       )}
+    </div>
+  )
+}
+
+// Refresco en vivo de UNA fila contra Andreani y Pedro (la pestaña lee de un
+// cache que el cron refresca a diario — este botón es para mirar un caso al
+// segundo sin esperar la próxima corrida).
+function BotonActualizar({ d }: { d: FilaDevolucion }) {
+  const router = useRouter()
+  const [enviando, startTransition] = useTransition()
+  const [error, setError] = useState<string | null>(null)
+
+  const actualizar = () => {
+    setError(null)
+    startTransition(async () => {
+      const res = await refrescarFilaDevolucion({
+        outTracking: d.entrega.tracking,
+        retTracking: d.devolucion.tracking,
+        orderNumber: d.orderNumber,
+      })
+      if (res.error) setError(res.error)
+      else router.refresh()
+    })
+  }
+
+  return (
+    <div>
+      <button
+        disabled={enviando}
+        onClick={actualizar}
+        className="px-2 py-0.5 rounded border border-gray-300 text-xs text-gray-600 hover:bg-gray-100 whitespace-nowrap disabled:opacity-40"
+        title="Consultar Andreani y Pedro en vivo para esta fila (sin esperar la corrida diaria)"
+      >
+        {enviando ? '…' : '⟳ Actualizar'}
+      </button>
+      {error && <div className="text-[10px] text-red-600 max-w-[140px]">{error}</div>}
     </div>
   )
 }
@@ -326,7 +373,8 @@ export default function DevolucionesTable({ devoluciones }: { devoluciones: Fila
       </div>
 
       <p className="text-xs text-gray-500">
-        Los dos seguimientos se consultan en vivo contra la API pública de Andreani. El circuito de devolución se lee así: el cliente despacha el
+        Los dos seguimientos salen de un cache que se refresca a diario contra la API pública de Andreani (los circuitos ya terminados no se
+        re-consultan); el botón «⟳ Actualizar» de cada fila consulta en vivo al momento. El circuito de devolución se lee así: el cliente despacha el
         paquete en SU sucursal Andreani («Despachada por el cliente») y Andreani lo entrega en nuestra oficina («Rendida en oficina» = ya lo tenemos).
         El estado de Pedro es una segunda fuente de control. Ninguna devolución se archiva sola: marcá «✓ Resolver» recién cuando el caso quedó cerrado.
         Las devoluciones generadas por fuera de GOcelular (lado GOcuotas) no llegan solas: cargalas con «+ Cargar devolución».
@@ -433,6 +481,7 @@ function TablaDevoluciones({ filas }: { filas: FilaDevolucion[] }) {
               <td className="py-2 pr-3">
                 <div className="space-y-1">
                   <AccionResuelto tracking={d.devolucion.tracking} resueltoAt={d.resueltoAt} />
+                  <BotonActualizar d={d} />
                   {!d.ordenAnulada && (
                     <BotonAnularOrden
                       gocuotasOrderId={d.gocuotasOrderId}

@@ -13,6 +13,9 @@ import {
   detalleCircuitoDevolucion,
   sucursalDespacho,
   rendicionFallida,
+  esSeguimientoTerminal,
+  necesitaConsultaAndreani,
+  armarSeguimientoCacheado,
 } from '@/lib/devoluciones'
 import type { FilaDevolucion } from '@/lib/actions/devoluciones'
 
@@ -270,6 +273,7 @@ function seguimiento(overrides: Partial<FilaDevolucion['devolucion']> = {}): Fil
     consultado: false,
     sucursalDespacho: null,
     rendicionFallida: null,
+    consultadoAt: null,
     ...overrides,
   }
 }
@@ -453,5 +457,86 @@ describe('banderasDevolucion rendición fallida', () => {
       rendicionFallida: true,
     })
     expect(banderas).toContain('rendicion_fallida')
+  })
+})
+
+// --- Cache de seguimientos (la pestaña ya no consulta Andreani en vivo) ---
+
+describe('esSeguimientoTerminal', () => {
+  it('Devuelto, Entregado y Retirado son terminales: no se vuelven a consultar', () => {
+    expect(esSeguimientoTerminal('Devuelto')).toBe(true)
+    expect(esSeguimientoTerminal('Entregado')).toBe(true)
+    expect(esSeguimientoTerminal('Retirado')).toBe(true)
+  })
+
+  it('un estado en curso o desconocido no es terminal', () => {
+    expect(esSeguimientoTerminal('En devolución')).toBe(false)
+    expect(esSeguimientoTerminal('Pendiente de ingreso')).toBe(false)
+    expect(esSeguimientoTerminal(null)).toBe(false)
+  })
+})
+
+describe('necesitaConsultaAndreani', () => {
+  it('sin fila en cache hay que consultar', () => {
+    expect(necesitaConsultaAndreani(undefined)).toBe(true)
+  })
+
+  it('cacheado no terminal se re-consulta (el envío sigue vivo)', () => {
+    expect(necesitaConsultaAndreani({ estadoActual: 'En devolución' })).toBe(true)
+    expect(necesitaConsultaAndreani({ estadoActual: null })).toBe(true)
+  })
+
+  it('cacheado terminal no se consulta nunca más', () => {
+    expect(necesitaConsultaAndreani({ estadoActual: 'Entregado' })).toBe(false)
+    expect(necesitaConsultaAndreani({ estadoActual: 'Devuelto' })).toBe(false)
+  })
+})
+
+describe('armarSeguimientoCacheado', () => {
+  const AHORA = new Date('2026-09-20T21:21:47.683Z')
+
+  it('sin tracking devuelve el seguimiento vacío', () => {
+    const s = armarSeguimientoCacheado(null, undefined, AHORA)
+    expect(s.tracking).toBeNull()
+    expect(s.consultado).toBe(false)
+    expect(s.tramos).toEqual([])
+    expect(s.consultadoAt).toBeNull()
+  })
+
+  it('con tracking pero sin fila en cache queda como no consultado', () => {
+    const s = armarSeguimientoCacheado('360003128241560', undefined, AHORA)
+    expect(s.tracking).toBe('360003128241560')
+    expect(s.consultado).toBe(false)
+    expect(s.consultadoAt).toBeNull()
+  })
+
+  it('recompone tramos, total y banderas desde los eventos cacheados con "ahora" fresco', () => {
+    const { eventos, estadoActual } = parseTimelineAndreani(TIMELINE_DEVOLUCION)
+    const row = {
+      tracking: '360003128241560',
+      estadoActual,
+      eventos,
+      consultadoAt: '2026-09-19T12:00:00Z',
+    }
+    const s = armarSeguimientoCacheado('360003128241560', row, AHORA)
+    expect(s.consultado).toBe(true)
+    expect(s.estadoActual).toBe(estadoActual)
+    expect(s.consultadoAt).toBe('2026-09-19T12:00:00Z')
+    // los tramos NO quedan congelados al momento de la consulta: el estado en
+    // curso se mide contra el "ahora" del render (72 h desde el 17/09 18:21)
+    const actual = s.tramos[s.tramos.length - 1]
+    expect(actual.enCurso).toBe(true)
+    expect(actual.horas).toBeCloseTo(72, 1)
+    expect(s.totalHoras).toBeGreaterThan(0)
+  })
+
+  it('conserva sucursal de despacho y rendición fallida desde los eventos', () => {
+    const eventos = [
+      { estado: 'Ingresado', orden: 1, fecha: '2026-09-10T10:00:00', texto: '', sucursal: 'Suc. Córdoba' },
+      { estado: 'No retirado', orden: 2, fecha: '2026-09-12T10:00:00', texto: 'Motivo : Direccion Incorrecta', sucursal: null },
+    ]
+    const s = armarSeguimientoCacheado('360', { tracking: '360', estadoActual: 'En devolución', eventos, consultadoAt: '2026-09-19T12:00:00Z' }, AHORA)
+    expect(s.sucursalDespacho).toBe('Suc. Córdoba')
+    expect(s.rendicionFallida?.motivo).toBe('Direccion Incorrecta')
   })
 })

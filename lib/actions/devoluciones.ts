@@ -6,14 +6,13 @@ import { revalidatePath } from 'next/cache'
 import {
   payloadAndreani,
   parseTimelineAndreani,
-  duracionesPorEstado,
-  duracionTotalHoras,
   banderasDevolucion,
   devolucionesPedidasSinShipment,
-  sucursalDespacho,
-  rendicionFallida,
-  type TramoEstado,
-  type RendicionFallida,
+  armarSeguimientoCacheado,
+  necesitaConsultaAndreani,
+  type EventoAndreani,
+  type SeguimientoAndreani,
+  type SeguimientoCacheRow,
 } from '@/lib/devoluciones'
 import { getCancelacionEstado } from '@/lib/gocelular-webhook'
 import { banderaDiscrepancia } from '@/lib/estados-andreani'
@@ -26,22 +25,9 @@ const ANDREANI_KEY = process.env.ANDREANI_TRACKING_KEY || '123456789012345678901
 const ANDREANI_IV = process.env.ANDREANI_TRACKING_IV || '1234567890123456'
 const ANDREANI_URL = 'https://tracking-api.andreani.com/api/v3/Tracking'
 
-// Estados terminales de los circuitos: 'Entregado' cierra el outbound y
-// 'Retirado'/'Devuelto' la devolución — "Retirado" es la RENDICIÓN en nuestra
-// oficina (el equipo ya está en nuestro poder), no un retiro al cliente.
-const ESTADOS_TERMINALES = ['Devuelto', 'Entregado', 'Retirado']
-
-export interface SeguimientoAndreani {
-  tracking: string | null
-  estadoActual: string | null
-  tramos: TramoEstado[]
-  totalHoras: number
-  consultado: boolean // false si Andreani no respondió
-  /** Sucursal donde el cliente despachó el paquete (evento Ingresado) — solo tiene sentido en devoluciones */
-  sucursalDespacho: string | null
-  /** Intento de rendición en nuestra oficina fallido y sin resolver, con su motivo */
-  rendicionFallida: RendicionFallida | null
-}
+// El tipo del seguimiento vive en lib/devoluciones.ts (lógica pura); se
+// re-exporta para los componentes que lo importan de acá.
+export type { SeguimientoAndreani }
 
 export interface FilaDevolucion {
   orderNumber: string
@@ -97,19 +83,16 @@ interface ReturnRaw {
   tru_obs: string | null
 }
 
-const SIN_SEGUIMIENTO: Omit<SeguimientoAndreani, 'tracking'> = {
-  estadoActual: null,
-  tramos: [],
-  totalHoras: 0,
-  consultado: false,
-  sucursalDespacho: null,
-  rendicionFallida: null,
+// Consulta en vivo a Andreani — SOLO la usan el cron de sincronización, el
+// botón Actualizar y la validación de cargarDevolucionManual. La pestaña lee
+// siempre de devoluciones_cache.
+interface ConsultaAndreaniCruda {
+  consultado: boolean // false = Andreani no respondió (no se pisa el cache)
+  estadoActual: string | null
+  eventos: EventoAndreani[]
 }
 
-async function consultarAndreani(tracking: string | null, ahora: Date): Promise<SeguimientoAndreani> {
-  if (!tracking) {
-    return { tracking: null, ...SIN_SEGUIMIENTO }
-  }
+async function consultarAndreaniCrudo(tracking: string): Promise<ConsultaAndreaniCruda> {
   try {
     const payload = encodeURIComponent(payloadAndreani(tracking, ANDREANI_KEY, ANDREANI_IV))
     const ctrl = new AbortController()
@@ -120,22 +103,81 @@ async function consultarAndreani(tracking: string | null, ahora: Date): Promise<
       cache: 'no-store',
     }).finally(() => clearTimeout(t))
     if (res.status !== 200) {
-      return { tracking, ...SIN_SEGUIMIENTO }
+      return { consultado: false, estadoActual: null, eventos: [] }
     }
     const timeline = parseTimelineAndreani(await res.json())
-    const tramos = duracionesPorEstado(timeline.eventos, ahora, ESTADOS_TERMINALES)
-    return {
-      tracking,
-      estadoActual: timeline.estadoActual,
-      tramos,
-      totalHoras: duracionTotalHoras(timeline.eventos, ahora, ESTADOS_TERMINALES),
-      consultado: true,
-      sucursalDespacho: sucursalDespacho(timeline.eventos),
-      rendicionFallida: rendicionFallida(timeline.eventos),
+    return { consultado: true, estadoActual: timeline.estadoActual, eventos: timeline.eventos }
+  } catch {
+    return { consultado: false, estadoActual: null, eventos: [] }
+  }
+}
+
+// Upsert de una consulta exitosa al cache (las fallidas no pisan lo previo).
+async function guardarEnCache(tracking: string, r: ConsultaAndreaniCruda, consultadoAt: string): Promise<void> {
+  if (!r.consultado) return
+  const supabase = createAdminClient()
+  await supabase.from('devoluciones_cache').upsert({
+    tracking,
+    estado_actual: r.estadoActual,
+    eventos: r.eventos,
+    consultado_at: consultadoAt,
+  })
+}
+
+// Lectura completa del cache de seguimientos, paginada (supabase-js corta los
+// selects en 1000 filas y esta tabla crece con cada devolución histórica).
+async function getCacheSeguimientos(): Promise<Map<string, SeguimientoCacheRow>> {
+  const map = new Map<string, SeguimientoCacheRow>()
+  try {
+    const supabase = createAdminClient()
+    const PAGINA = 1000
+    for (let desde = 0; ; desde += PAGINA) {
+      const { data } = await supabase
+        .from('devoluciones_cache')
+        .select('tracking, estado_actual, eventos, consultado_at')
+        .order('tracking')
+        .range(desde, desde + PAGINA - 1)
+      for (const r of data ?? []) {
+        map.set(r.tracking, {
+          tracking: r.tracking,
+          estadoActual: r.estado_actual ?? null,
+          eventos: Array.isArray(r.eventos) ? r.eventos : [],
+          consultadoAt: r.consultado_at,
+        })
+      }
+      if (!data || data.length < PAGINA) break
     }
   } catch {
-    return { tracking, ...SIN_SEGUIMIENTO }
+    // sin cache: las filas salen "no consultado"
   }
+  return map
+}
+
+async function getCachePedro(): Promise<Map<string, string | null>> {
+  const map = new Map<string, string | null>()
+  try {
+    const supabase = createAdminClient()
+    const PAGINA = 1000
+    for (let desde = 0; ; desde += PAGINA) {
+      const { data } = await supabase
+        .from('devoluciones_pedro')
+        .select('order_number, estado')
+        .order('order_number')
+        .range(desde, desde + PAGINA - 1)
+      for (const r of data ?? []) map.set(r.order_number, r.estado ?? null)
+      if (!data || data.length < PAGINA) break
+    }
+  } catch {
+    // sin cache: pedroEstado null
+  }
+  return map
+}
+
+// Las dos fuentes de seguimiento que necesita el armado de filas: resueltas por
+// cache (la pestaña) o en vivo con registro al cache (cron / botón Actualizar).
+interface Consultores {
+  andreani: (tracking: string | null) => Promise<SeguimientoAndreani>
+  pedro: (orderNumber: string) => Promise<string | null>
 }
 
 // Segunda fuente (control): estado de la DEVOLUCIÓN que reportó Pedro para
@@ -350,11 +392,11 @@ export async function cargarDevolucionManual(
 
   // Andreani tiene que reconocer el número (para números desconocidos responde
   // 200 con body null → timeline vacío).
-  const seguimiento = await consultarAndreani(tracking, new Date())
-  if (!seguimiento.consultado) {
+  const consulta = await consultarAndreaniCrudo(tracking)
+  if (!consulta.consultado) {
     return { error: 'Andreani no respondió — probá de nuevo en un rato.' }
   }
-  if (!seguimiento.estadoActual && seguimiento.tramos.length === 0) {
+  if (!consulta.estadoActual && consulta.eventos.length === 0) {
     return { error: `Andreani no reconoce el tracking ${tracking} — verificá el número.` }
   }
 
@@ -362,6 +404,10 @@ export async function cargarDevolucionManual(
     .from('devoluciones_manuales')
     .insert({ tracking, order_number: orderNumber })
   if (error) return { error: error.message }
+
+  // La consulta de validación ya trajo el timeline: queda en el cache para que
+  // la fila nueva salga consultada sin esperar al cron.
+  await guardarEnCache(tracking, consulta, new Date().toISOString())
 
   revalidatePath('/compras/envios')
   return { ok: true, orderNumber }
@@ -438,11 +484,11 @@ async function contextoPorGocuotas(orderIds: string[]): Promise<Map<string, Omit
   return map
 }
 
-// Lista de devoluciones (shipments type='return') con el contexto de la orden y el
-// equipo, más los dos seguimientos de Andreani (entrega + devolución) consultados
-// en vivo. Lo único persistido nuestro es el tilde Recibido WH GO: el estado real
-// del envío sale siempre de la API del momento.
-export async function getDevoluciones(): Promise<FilaDevolucion[]> {
+// Lista de devoluciones (shipments type='return') con el contexto de la orden y
+// el equipo, más los dos seguimientos de Andreani (entrega + devolución). De
+// dónde sale cada seguimiento lo deciden los consultores: cache (la pestaña) o
+// consulta en vivo con registro al cache (cron / botón Actualizar).
+async function armarDevoluciones(consultores: Consultores): Promise<FilaDevolucion[]> {
   const pool = getPool()
   if (!pool) return []
 
@@ -469,7 +515,6 @@ export async function getDevoluciones(): Promise<FilaDevolucion[]> {
      ORDER BY s.created_at DESC`,
   )
 
-  const ahora = new Date()
   const [seguimientos, pedidas, retracking, cargadas] = await Promise.all([
     getSeguimientoDevoluciones(),
     getDevolucionesPedidas(),
@@ -513,10 +558,10 @@ export async function getDevoluciones(): Promise<FilaDevolucion[]> {
       const trackingVigente = manual?.tracking ?? p.tracking
       const seguimiento = trackingVigente ? seguimientos.get(trackingVigente) : undefined
       const [entrega, devolucion, pedroEstado] = await Promise.all([
-        consultarAndreani(c?.out_tracking ?? null, ahora),
-        consultarAndreani(trackingVigente, ahora),
+        consultores.andreani(c?.out_tracking ?? null),
+        consultores.andreani(trackingVigente),
         // Resueltas no gastan requests a Pedro (mismo criterio que Rescates)
-        seguimiento?.resueltoAt ? Promise.resolve(null) : consultarPedro(p.orderNumber),
+        seguimiento?.resueltoAt ? Promise.resolve(null) : consultores.pedro(p.orderNumber),
       ])
       const ordenAnulada = c?.go_status === 'discarded'
       return {
@@ -560,9 +605,9 @@ export async function getDevoluciones(): Promise<FilaDevolucion[]> {
       const c = contextos.get(orden)
       const seguimiento = seguimientos.get(manual.tracking)
       const [entrega, devolucion, pedroEstado] = await Promise.all([
-        consultarAndreani(c?.out_tracking ?? null, ahora),
-        consultarAndreani(manual.tracking, ahora),
-        seguimiento?.resueltoAt ? Promise.resolve(null) : consultarPedro(orden),
+        consultores.andreani(c?.out_tracking ?? null),
+        consultores.andreani(manual.tracking),
+        seguimiento?.resueltoAt ? Promise.resolve(null) : consultores.pedro(orden),
       ])
       const ordenAnulada = c?.go_status === 'discarded'
       return {
@@ -608,11 +653,11 @@ export async function getDevoluciones(): Promise<FilaDevolucion[]> {
       const c = esSo ? contextos.get(m.orderNumber) : contextosGocuotas.get(m.orderNumber)
       const seguimiento = seguimientos.get(m.tracking)
       const [entrega, devolucion, pedroEstado] = await Promise.all([
-        consultarAndreani(c?.out_tracking ?? null, ahora),
-        consultarAndreani(m.tracking, ahora),
+        consultores.andreani(c?.out_tracking ?? null),
+        consultores.andreani(m.tracking),
         // El GET de Pedro va por order_number de la tienda; para órdenes
         // GOcuotas sin pedido no hay consulta posible
-        !esSo || seguimiento?.resueltoAt ? Promise.resolve(null) : consultarPedro(m.orderNumber),
+        !esSo || seguimiento?.resueltoAt ? Promise.resolve(null) : consultores.pedro(m.orderNumber),
       ])
       const ordenAnulada = c?.go_status === 'discarded'
       return {
@@ -658,10 +703,10 @@ export async function getDevoluciones(): Promise<FilaDevolucion[]> {
       const retTracking = manual?.tracking ?? r.ret_tracking
       const seguimiento = seguimientos.get(retTracking)
       const [entrega, devolucion, pedroEstado] = await Promise.all([
-        consultarAndreani(r.out_tracking, ahora),
-        consultarAndreani(retTracking, ahora),
+        consultores.andreani(r.out_tracking),
+        consultores.andreani(retTracking),
         // Resueltas no gastan requests a Pedro (mismo criterio que Rescates)
-        seguimiento?.resueltoAt ? Promise.resolve(null) : consultarPedro(r.order_number),
+        seguimiento?.resueltoAt ? Promise.resolve(null) : consultores.pedro(r.order_number),
       ])
       const ordenAnulada = r.go_status === 'discarded'
       return {
@@ -706,4 +751,126 @@ export async function getDevoluciones(): Promise<FilaDevolucion[]> {
 
   const [a, b, c, d] = await Promise.all([sinteticas, manuales, cargadasFilas, deShipments])
   return [...a, ...b, ...c, ...d]
+}
+
+/**
+ * La pestaña Devoluciones: arma las filas leyendo SOLO el cache (0 consultas
+ * externas). El cron diario /api/cron/devoluciones y el botón Actualizar son
+ * quienes refrescan el cache contra Andreani/Pedro.
+ */
+export async function getDevoluciones(): Promise<FilaDevolucion[]> {
+  const ahora = new Date()
+  const [cache, pedro] = await Promise.all([getCacheSeguimientos(), getCachePedro()])
+  return armarDevoluciones({
+    andreani: tracking =>
+      Promise.resolve(armarSeguimientoCacheado(tracking, tracking ? cache.get(tracking) : undefined, ahora)),
+    pedro: orderNumber => Promise.resolve(pedro.get(orderNumber) ?? null),
+  })
+}
+
+export interface ResumenSincronizacion {
+  filas: number
+  consultasAndreani: number
+  consultasPedro: number
+  enCache: number
+  presupuestoAgotado: boolean
+}
+
+/**
+ * Sincroniza el cache contra Andreani y Pedro (la usa el cron diario). Recorre
+ * el mismo armado de filas que la pestaña pero con consultas en vivo: un
+ * tracking cacheado con estado terminal (Devuelto/Entregado/Retirado) no se
+ * vuelve a consultar nunca; el resto se refresca en cada corrida, con
+ * presupuesto de requests por corrida.
+ */
+export async function sincronizarDevoluciones(max = 150): Promise<ResumenSincronizacion> {
+  const ahora = new Date()
+  const cache = await getCacheSeguimientos()
+  let consultasAndreani = 0
+  let consultasPedro = 0
+  let presupuestoAgotado = false
+  // Memoiza por tracking dentro de la corrida (el mismo outbound puede
+  // aparecer en más de una fila) para no gastar presupuesto dos veces.
+  const enCurso = new Map<string, Promise<SeguimientoAndreani>>()
+
+  const andreani = (tracking: string | null): Promise<SeguimientoAndreani> => {
+    if (!tracking) return Promise.resolve(armarSeguimientoCacheado(null, undefined, ahora))
+    const previa = enCurso.get(tracking)
+    if (previa) return previa
+    const row = cache.get(tracking)
+    if (!necesitaConsultaAndreani(row)) {
+      return Promise.resolve(armarSeguimientoCacheado(tracking, row, ahora))
+    }
+    if (consultasAndreani >= max) {
+      presupuestoAgotado = true
+      return Promise.resolve(armarSeguimientoCacheado(tracking, row, ahora))
+    }
+    consultasAndreani++
+    const p = (async () => {
+      const r = await consultarAndreaniCrudo(tracking)
+      if (!r.consultado) return armarSeguimientoCacheado(tracking, row, ahora)
+      const nueva: SeguimientoCacheRow = {
+        tracking,
+        estadoActual: r.estadoActual,
+        eventos: r.eventos,
+        consultadoAt: ahora.toISOString(),
+      }
+      cache.set(tracking, nueva)
+      await guardarEnCache(tracking, r, nueva.consultadoAt)
+      return armarSeguimientoCacheado(tracking, nueva, ahora)
+    })()
+    enCurso.set(tracking, p)
+    return p
+  }
+
+  const supabase = createAdminClient()
+  const pedro = async (orderNumber: string): Promise<string | null> => {
+    // El armado ya saltea las filas resueltas; acá se consulta y registra el resto
+    consultasPedro++
+    const estado = await consultarPedro(orderNumber)
+    await supabase
+      .from('devoluciones_pedro')
+      .upsert({ order_number: orderNumber, estado, consultado_at: ahora.toISOString() })
+      .then(() => undefined, () => undefined)
+    return estado
+  }
+
+  const filas = await armarDevoluciones({ andreani, pedro })
+  return { filas: filas.length, consultasAndreani, consultasPedro, enCache: cache.size, presupuestoAgotado }
+}
+
+/**
+ * Botón "Actualizar" de una fila: re-consulta en vivo los dos seguimientos de
+ * Andreani (aunque el cacheado sea terminal — refresco explícito) y el estado
+ * de Pedro, y deja todo en el cache. La página se revalida y la fila sale
+ * fresca del cache nuevo.
+ */
+export async function refrescarFilaDevolucion(input: {
+  outTracking: string | null
+  retTracking: string | null
+  orderNumber: string | null
+}): Promise<{ ok?: true; error?: string }> {
+  const ahora = new Date().toISOString()
+  const trackings = [...new Set([input.outTracking, input.retTracking].filter((t): t is string => Boolean(t)))]
+  const resultados = await Promise.all(
+    trackings.map(async t => ({ tracking: t, r: await consultarAndreaniCrudo(t) })),
+  )
+  for (const { tracking, r } of resultados) {
+    await guardarEnCache(tracking, r, ahora)
+  }
+  // El GET de Pedro va por order_number de la tienda; para órdenes GOcuotas
+  // directas (sin SO-) no hay consulta posible
+  if (input.orderNumber && /^SO-/.test(input.orderNumber)) {
+    const estado = await consultarPedro(input.orderNumber)
+    const supabase = createAdminClient()
+    await supabase
+      .from('devoluciones_pedro')
+      .upsert({ order_number: input.orderNumber, estado, consultado_at: ahora })
+      .then(() => undefined, () => undefined)
+  }
+  if (trackings.length > 0 && resultados.every(({ r }) => !r.consultado)) {
+    return { error: 'Andreani no respondió — probá de nuevo en un rato.' }
+  }
+  revalidatePath('/compras/envios')
+  return { ok: true }
 }
