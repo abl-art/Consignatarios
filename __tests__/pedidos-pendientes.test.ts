@@ -32,15 +32,17 @@ describe('aplicarPedidos', () => {
     expect(rows[0].pedido).toBe(90)
   })
 
-  it('solo cuenta pedidos confirmados/enviados sin informar y sin ingreso', () => {
+  it('solo cuenta pedidos ENVIADOS sin informar y sin ingreso — confirmado todavía no está pedido (regla de Emiliano 2/12)', () => {
     const pedidos: PedidoGestor[] = [
       pedido({ estado: 'borrador' }),
       pedido({ ingresoStockAt: '2026-08-01' }),
       pedido({ gocelular: { estado: 'informado' } }),
+      // Caso real: NP-1795549266139 (500u A16 confirmado sin enviar) inflaba la columna Pedido
       pedido({ estado: 'confirmado', items: [{ productoNombre: 'Xiaomi Redmi 14C 256/4 GB', cantidad: 10 }] }),
+      pedido({ estado: 'enviado', items: [{ productoNombre: 'Xiaomi Redmi 14C 256/4 GB', cantidad: 7 }] }),
     ]
     const rows = aplicarPedidos([fila()], pedidos)
-    expect(rows[0].pedido).toBe(10)
+    expect(rows[0].pedido).toBe(7)
   })
 
   it('tolera el prefijo de RAM del gestor ("4/128GB" matchea "128GB")', () => {

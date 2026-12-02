@@ -1,6 +1,7 @@
 // Columnas "Pedido" y "En tránsito" de /inventario/stock según el gestor de
 // pedidos, para no depender del procesamiento de GOcelular:
-//   Pedido      = confirmado/enviado todavía sin informar a GOcelular
+//   Pedido      = enviado al proveedor todavía sin informar a GOcelular
+//                 (borrador/confirmado NO cuentan: hasta el envío real no hay pedido)
 //   En tránsito = informado a GOcelular y sin ingreso al depósito. GOcelular
 //                 crea su propio inventario en tránsito al procesar el informe,
 //                 pero puede demorar o trabarse (alias pendiente): por fila se
@@ -58,7 +59,10 @@ function claves(nombre: string): string[] {
 }
 
 function activo(p: PedidoGestor): boolean {
-  return (p.estado === 'confirmado' || p.estado === 'enviado') && !p.ingresoStockAt
+  // Confirmado NO cuenta: hasta que no se envía al proveedor no hay nada
+  // realmente pedido (regla de Emiliano 2/12 — un confirmado sin enviar de
+  // 500u A16 inflaba la columna Pedido del inventario)
+  return p.estado === 'enviado' && !p.ingresoStockAt
 }
 
 // Items de un pedido informado con la cantidad que REALMENTE sigue en tránsito:
