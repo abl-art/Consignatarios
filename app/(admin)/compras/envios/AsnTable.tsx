@@ -3,7 +3,9 @@
 import { useState, Fragment } from 'react'
 import { useRouter } from 'next/navigation'
 import type { AsnResumen } from '@/lib/gocelular'
-import { avisarDiferenciasAsn, setMailsControlAsn, type ControlConResultado } from '@/lib/actions/asn-control'
+import { avisarDiferenciasAsn, setMailsControlAsn, canjearSobrantesAsn, type ControlConResultado } from '@/lib/actions/asn-control'
+import { armarCambios } from '@/lib/asn-control'
+import { crearTareaBacklog } from '@/lib/actions/backlog-operaciones'
 
 const ESTADOS: Record<string, { label: string; cls: string }> = {
   accepted: { label: 'Aceptado', cls: 'bg-green-50 text-green-700 border-green-200' },
@@ -23,6 +25,9 @@ export default function AsnTable({ asns, controles = {}, shareToken = '', mailsC
   const [abierto, setAbierto] = useState<string | null>(null)
   const [copiado, setCopiado] = useState(false)
   const [avisando, setAvisando] = useState<number | null>(null)
+  const [canjeando, setCanjeando] = useState<number | null>(null)
+  const [avisandoYami, setAvisandoYami] = useState<number | null>(null)
+  const [yamiAvisada, setYamiAvisada] = useState<Set<number>>(new Set())
   const [error, setError] = useState<string | null>(null)
   const [editMails, setEditMails] = useState(false)
   const [mails, setMails] = useState(mailsControl)
@@ -106,6 +111,11 @@ export default function AsnTable({ asns, controles = {}, shareToken = '', mailsC
             // Solo cuentan los FALTANTES: los escaneos que no matchean suelen ser
             // codigos equivocados del operario y se ignoran (Emiliano 26/11)
             const dif = control ? control.resultado.faltantes.length : 0
+            const enCurso = control?.estado === 'pendiente'
+            // "Equipo cambiado": los números cuadran (N faltantes ↔ N sobrantes
+            // con pinta de IMEI) → se puede canjear y cerrar sin reclamo (3/12)
+            const pares = control ? armarCambios(control.resultado.faltantes, control.resultado.sobrantes) : null
+            const canjeable = !!pares && (control?.cambios ?? []).length === 0
             return (
               <Fragment key={asn.id}>
                 <tr
@@ -133,6 +143,14 @@ export default function AsnTable({ asns, controles = {}, shareToken = '', mailsC
                   <td className="px-6 py-3">
                     {!control ? (
                       <span className="text-gray-300 text-xs">sin control</span>
+                    ) : enCurso && !canjeable ? (
+                      <span className="inline-block px-2 py-0.5 rounded-full border text-xs font-medium bg-amber-50 text-amber-700 border-amber-200" title="El depósito está escaneando: el avance queda guardado aunque cierren la página">
+                        ⏳ escaneo en curso ({control.resultado.ok.length} leídos)
+                      </span>
+                    ) : canjeable ? (
+                      <span className="inline-block px-2 py-0.5 rounded-full border text-xs font-semibold bg-amber-50 text-amber-800 border-amber-300" title="Vino un equipo en lugar de otro: canjeá sobrantes por faltantes para cerrar la ASN">
+                        ⇄ equipo cambiado ({pares!.length})
+                      </span>
                     ) : dif === 0 ? (
                       <span className="inline-block px-2 py-0.5 rounded-full border text-xs font-medium bg-green-50 text-green-700 border-green-200" title={control.finalizado_at ? `Escaneada completa el ${new Date(control.finalizado_at).toLocaleDateString('es-AR')}` : undefined}>
                         ✓ Leída completa
@@ -142,20 +160,80 @@ export default function AsnTable({ asns, controles = {}, shareToken = '', mailsC
                         ⚠ {control.resultado.faltantes.length} faltantes
                       </span>
                     )}
+                    {(control?.cambios ?? []).length > 0 && (
+                      <span className="block text-[10px] text-amber-700 mt-0.5" title="Canje aplicado: el sobrante reemplazó al faltante y la ASN cerró sin reclamo">
+                        ⇄ {control!.cambios!.length} equipo(s) cambiado(s)
+                      </span>
+                    )}
                     {control?.novedad_enviada_at && (
                       <span className="block text-[10px] text-gray-400 mt-0.5">novedad enviada {new Date(control.novedad_enviada_at).toLocaleDateString('es-AR')}</span>
                     )}
                   </td>
                   <td className="px-4 py-3 text-gray-400 text-xs">{expandido ? '▲' : '▼'}</td>
                 </tr>
-                {expandido && control && dif > 0 && (
-                  <tr className="bg-red-50/50">
+                {expandido && control && ((dif > 0 && (!enCurso || canjeable)) || control.resultado.sobrantes.length > 0 || (control.cambios ?? []).length > 0) && (
+                  <tr className={canjeable ? 'bg-amber-50/60' : 'bg-red-50/50'}>
                     <td colSpan={7} className="px-6 py-3 text-xs text-gray-700 space-y-1.5">
-                      {control.resultado.faltantes.length > 0 && (
+                      {control.resultado.faltantes.length > 0 && (!enCurso || canjeable) && (
                         <div><b className="text-red-700">Faltantes (no escaneados en depósito):</b> <span className="font-mono">{control.resultado.faltantes.join(', ')}</span></div>
                       )}
+                      {control.resultado.sobrantes.length > 0 && (
+                        <div><b className="text-amber-700">Sobrantes (escaneados, no declarados en la ASN):</b> <span className="font-mono">{control.resultado.sobrantes.join(', ')}</span></div>
+                      )}
+                      {(control.cambios ?? []).map(c => (
+                        <div key={c.sobrante} className="text-amber-800">
+                          ⇄ <b>Canje aplicado:</b> ingresó <span className="font-mono">{c.sobrante}</span> en lugar de <span className="font-mono">{c.faltante}</span>
+                        </div>
+                      ))}
+                      {canjeable && pares && (
+                        <div className="border border-amber-300 bg-amber-50 rounded-lg p-3 space-y-2">
+                          <p className="font-semibold text-amber-800">
+                            ⇄ Equipo cambiado: vino {pares.length === 1 ? 'un IMEI' : `${pares.length} IMEIs`} en lugar de {pares.length === 1 ? 'otro' : 'otros'} — por pocas unidades no se reclama al proveedor. Avisar a Yami para cerrar la ASN.
+                          </p>
+                          <ul className="list-disc ml-4 text-amber-900">
+                            {pares.map(par => (
+                              <li key={par.sobrante}>ingresó <span className="font-mono">{par.sobrante}</span> en lugar de <span className="font-mono">{par.faltante}</span></li>
+                            ))}
+                          </ul>
+                          <div className="flex items-center gap-3 flex-wrap">
+                            <button
+                              onClick={async (e) => {
+                                e.stopPropagation()
+                                if (!confirm(`Canjear ${pares.length} sobrante(s) por faltante(s) y cerrar la ASN ${asn.id_transaccion}?\n\n${pares.map(par => `• ${par.sobrante} en lugar de ${par.faltante}`).join('\n')}\n\nSe le cierra el control al operador y se manda el mail de cierre con los IMEIs corregidos.`)) return
+                                setCanjeando(control.id); setError(null)
+                                const r = await canjearSobrantesAsn(control.id)
+                                if (r.error) setError(r.error)
+                                router.refresh()
+                                setCanjeando(null)
+                              }}
+                              disabled={canjeando === control.id}
+                              className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-50"
+                            >
+                              {canjeando === control.id ? 'Aplicando…' : '⇄ Cambiar sobrantes por faltantes y cerrar'}
+                            </button>
+                            <button
+                              onClick={async (e) => {
+                                e.stopPropagation()
+                                setAvisandoYami(control.id); setError(null)
+                                const r = await crearTareaBacklog(
+                                  `Cerrar ASN ${asn.id_transaccion} — equipo cambiado`,
+                                  `El control de ingreso de la ASN ${asn.id_transaccion} cerró con equipo cambiado: ${pares.map(par => `ingresó ${par.sobrante} en lugar de ${par.faltante}`).join('; ')}. Por pocas unidades no se reclama al proveedor. El canje y el cierre están en GOcelular360 → Compras → Envíos → pestaña ASN.`,
+                                  'durante_dia',
+                                )
+                                if (r.error) setError(r.error)
+                                else setYamiAvisada(prev => new Set(prev).add(control.id))
+                                setAvisandoYami(null)
+                              }}
+                              disabled={avisandoYami === control.id || yamiAvisada.has(control.id)}
+                              className="px-3 py-1.5 rounded-lg border border-amber-400 text-amber-800 text-xs font-semibold hover:bg-amber-100 disabled:opacity-50"
+                            >
+                              {yamiAvisada.has(control.id) ? '✓ Yami avisada' : avisandoYami === control.id ? 'Avisando…' : '→ Avisar a Yami (Backlog)'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                       {control.nota && <div><b>Nota del operario:</b> {control.nota}</div>}
-                      {!control.novedad_enviada_at && (
+                      {!control.novedad_enviada_at && dif > 0 && !canjeable && !enCurso && (
                         <button
                           onClick={async (e) => {
                             e.stopPropagation()

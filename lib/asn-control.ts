@@ -42,6 +42,43 @@ export function esImeiPlausible(s: string): boolean {
   return /^[0-9]{14,16}$/.test(normalizarScan(s))
 }
 
+/** Canje de un control con "equipo cambiado": el proveedor mandó un IMEI en
+ *  lugar de otro. Por pocas unidades no se reclama — se acepta el cambio para
+ *  que los números cuadren y poder cerrar la ASN (regla de Emiliano 3/12/2026). */
+export interface CambioAsn {
+  /** IMEI declarado en la ASN que NO vino */
+  faltante: string
+  /** IMEI que vino en su lugar (escaneado como sobrante) */
+  sobrante: string
+}
+
+/** Aparea faltantes con sobrantes (ambos ordenados) 1 a 1. Solo tiene sentido
+ *  cuando los números cuadran: misma cantidad de faltantes que de sobrantes y
+ *  al menos uno — si no, null (no hay canje posible). */
+export function armarCambios(faltantes: string[], sobrantes: string[]): CambioAsn[] | null {
+  if (faltantes.length === 0 || faltantes.length !== sobrantes.length) return null
+  const f = [...faltantes].sort()
+  const s = [...sobrantes].sort()
+  return f.map((faltante, i) => ({ faltante, sobrante: s[i] }))
+}
+
+/** Resultado EFECTIVO después del canje: cada par consume su faltante y su
+ *  sobrante, y el sobrante pasa a contar como tomado. Pares que ya no aplican
+ *  (datos cambiaron desde que se armó el canje) se ignoran. */
+export function aplicarCambios(r: ResultadoControl, cambios: CambioAsn[] | null | undefined): ResultadoControl {
+  if (!cambios || cambios.length === 0) return r
+  let out = { ok: [...r.ok], faltantes: [...r.faltantes], sobrantes: [...r.sobrantes] }
+  for (const c of cambios) {
+    if (!out.faltantes.includes(c.faltante) || !out.sobrantes.includes(c.sobrante)) continue
+    out = {
+      ok: [...out.ok, c.sobrante],
+      faltantes: out.faltantes.filter(f => f !== c.faltante),
+      sobrantes: out.sobrantes.filter(s => s !== c.sobrante),
+    }
+  }
+  return out
+}
+
 export function compararLectura(esperados: string[], leidos: string[], sobrantesLeidos: string[] = []): ResultadoControl {
   const setEsperados = new Set(esperados.map(normalizarScan))
   const setLeidos = new Set(leidos.map(normalizarScan))

@@ -11,7 +11,7 @@ import { createHash, randomUUID } from 'crypto'
 import { revalidatePath } from 'next/cache'
 import { getPool } from '@/lib/db-pool'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { compararLectura, normalizarScan, textoNovedadDiferencias, mergeEscaneos, esImeiPlausible, MAX_ESCANEOS, type ResultadoControl } from '@/lib/asn-control'
+import { compararLectura, normalizarScan, textoNovedadDiferencias, mergeEscaneos, esImeiPlausible, armarCambios, aplicarCambios, MAX_ESCANEOS, type ResultadoControl, type CambioAsn } from '@/lib/asn-control'
 import { enviarNovedadGocelular } from '@/lib/actions/novedades'
 import { enviarMail } from '@/lib/mailer'
 
@@ -25,6 +25,8 @@ export interface ControlAsn {
   nota: string | null
   finalizado_at: string | null
   novedad_enviada_at: string | null
+  /** Canje "equipo cambiado" aplicado (null = sin canje) */
+  cambios: CambioAsn[] | null
 }
 
 // --- Token unico -----------------------------------------------------------
@@ -74,7 +76,7 @@ export async function setMailsControlAsn(mails: string): Promise<{ ok?: true; er
 // Best-effort: el cierre del control nunca falla por el mail (se loguea).
 // Lleva adjunto un Excel con todos los IMEIs tomados y, en el cuerpo, el
 // resumen por modelo con fecha y hora del cierre (pedido de Emiliano 26/11).
-async function mailarCierreControl(asnId: string, transaccion: string, r: ResultadoControl, nota: string | null): Promise<void> {
+async function mailarCierreControl(asnId: string, transaccion: string, r: ResultadoControl, nota: string | null, cambios: CambioAsn[] | null = null): Promise<void> {
   const para = await getMailsControlAsn()
   if (!para) return
 
@@ -91,11 +93,19 @@ async function mailarCierreControl(asnId: string, transaccion: string, r: Result
     )
     for (const row of rows) modeloPor.set(normalizarScan(row.imei), row.modelo)
   }
+  // Con canje aplicado, el faltante canjeado cuenta como tomado en su modelo
+  // (vino otro IMEI en su lugar) y el sobrante hereda el modelo del canjeado.
+  const canjeados = new Set((cambios ?? []).map(c => c.faltante))
+  for (const c of cambios ?? []) {
+    const modelo = modeloPor.get(c.faltante)
+    if (modelo) modeloPor.set(c.sobrante, `${modelo} (en lugar de ${c.faltante})`)
+  }
   const resumenModelo = new Map<string, { ok: number; total: number }>()
   for (const [imei, modelo] of modeloPor) {
+    if ((cambios ?? []).some(c => c.sobrante === imei)) continue // no es esperado: no suma al total
     const e = resumenModelo.get(modelo) ?? { ok: 0, total: 0 }
     e.total += 1
-    if (r.ok.includes(imei)) e.ok += 1
+    if (r.ok.includes(imei) || canjeados.has(imei)) e.ok += 1
     resumenModelo.set(modelo, e)
   }
 
@@ -105,9 +115,12 @@ async function mailarCierreControl(asnId: string, transaccion: string, r: Result
     day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
   })
 
+  const nCambios = (cambios ?? []).length
   const asunto = r.faltantes.length > 0
     ? `⚠ Control ASN ${transaccion}: ${r.faltantes.length} faltantes de ${total}`
-    : `✓ Control ASN ${transaccion}: ingresó completa (${total} unidades)`
+    : nCambios > 0
+      ? `✓ Control ASN ${transaccion}: ingresó completa con ${nCambios} equipo(s) cambiado(s) (${total} unidades)`
+      : `✓ Control ASN ${transaccion}: ingresó completa (${total} unidades)`
 
   const lineas = [
     `El depósito de Andreani finalizó el control de ingreso de la ASN ${transaccion} el ${cierre} (hora Argentina).`,
@@ -119,6 +132,12 @@ async function mailarCierreControl(asnId: string, transaccion: string, r: Result
       .sort((a, b) => b[1].total - a[1].total)
       .map(([modelo, e]) => `  • ${modelo}: ${e.ok} / ${e.total}${e.ok < e.total ? ` — faltan ${e.total - e.ok}` : ' ✓'}`),
   ]
+  if (nCambios > 0) {
+    lineas.push('', 'Equipos cambiados (canje aceptado — no se reclama al proveedor):')
+    for (const c of cambios ?? []) {
+      lineas.push(`  • ingresó ${c.sobrante} en lugar de ${c.faltante}`)
+    }
+  }
   if (nota) lineas.push('', `Nota del operario: ${nota}`)
   lineas.push('', 'En el Excel adjunto están todos los IMEIs tomados; el detalle también queda en GOcelular360 → Compras → Envíos → pestaña ASN.')
 
@@ -133,6 +152,11 @@ async function mailarCierreControl(asnId: string, transaccion: string, r: Result
   if (r.faltantes.length > 0) {
     const faltantes = [['IMEI', 'Modelo'], ...r.faltantes.map(i => [i, modeloPor.get(i) ?? ''])]
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(faltantes), 'Faltantes')
+  }
+  if (nCambios > 0) {
+    const hoja = [['Ingresó (sobrante)', 'En lugar de (declarado)', 'Modelo declarado'],
+      ...(cambios ?? []).map(c => [c.sobrante, c.faltante, (modeloPor.get(c.faltante) ?? '')])]
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(hoja), 'Cambios')
   }
   const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer
 
@@ -275,7 +299,10 @@ export async function getChecklistAsn(token: string, asnId: string): Promise<Che
   const finalizado = c?.estado === 'finalizado'
   let resumenFinal: ChecklistAsn['resumenFinal'] = null
   if (finalizado) {
-    const r = compararLectura(items.map(i => i.imei), c?.leidos ?? [], c?.sobrantes ?? [])
+    const r = aplicarCambios(
+      compararLectura(items.map(i => i.imei), c?.leidos ?? [], c?.sobrantes ?? []),
+      c?.cambios ?? null,
+    )
     resumenFinal = { ok: r.ok.length, faltantes: r.faltantes.length }
   }
   return {
@@ -390,15 +417,17 @@ export interface ControlConResultado extends ControlAsn {
   resultado: ResultadoControl
 }
 
-/** Controles finalizados, por asn_id, con su resultado — para la marca en la pestaña ASN. */
+/** Controles por asn_id (finalizados Y en curso) con su resultado EFECTIVO
+ *  (post-canje) — para la marca y las acciones de la pestaña ASN. */
 export async function getControlesAsn(): Promise<Record<string, ControlConResultado>> {
   const supabase = createAdminClient()
-  const { data } = await supabase.from('asn_controles').select('*').eq('estado', 'finalizado')
+  const { data } = await supabase.from('asn_controles').select('*')
   const esperadosPorAsn = await imeisDeAsns((data ?? []).map(c => c.asn_id))
   const out: Record<string, ControlConResultado> = {}
   for (const c of data ?? []) {
     const esperados = esperadosPorAsn.get(c.asn_id) ?? []
-    out[c.asn_id] = { ...(c as ControlAsn), resultado: compararLectura(esperados, c.leidos ?? [], c.sobrantes ?? []) }
+    const resultado = aplicarCambios(compararLectura(esperados, c.leidos ?? [], c.sobrantes ?? []), c.cambios ?? null)
+    out[c.asn_id] = { ...(c as ControlAsn), resultado }
   }
   return out
 }
@@ -410,12 +439,50 @@ export async function avisarDiferenciasAsn(controlId: number): Promise<{ ok?: tr
   if (!c) return { error: 'Control inexistente' }
   if (c.estado !== 'finalizado') return { error: 'El control todavia no fue finalizado' }
   const esperados = await imeisDeAsn(c.asn_id)
-  const r = compararLectura(esperados, c.leidos ?? [], c.sobrantes ?? [])
+  const r = aplicarCambios(compararLectura(esperados, c.leidos ?? [], c.sobrantes ?? []), c.cambios ?? null)
   if (r.faltantes.length === 0) return { error: 'El control cerro sin faltantes — no hay nada que avisar' }
   const { titulo, detalle } = textoNovedadDiferencias(c.asn_transaccion, r, c.nota)
   const envio = await enviarNovedadGocelular({ titulo, detalle, tipo: 'aviso', referencia: `asn:${c.asn_transaccion}` })
   if (!envio.ok) return { error: envio.error ?? 'No se pudo enviar la novedad' }
   await supabase.from('asn_controles').update({ novedad_enviada_at: new Date().toISOString() }).eq('id', controlId)
+  revalidatePath('/compras/envios')
+  return { ok: true }
+}
+
+/**
+ * Canje "equipo cambiado": el proveedor mandó un IMEI en lugar de otro y por
+ * pocas unidades no se reclama (regla de Emiliano 3/12/2026). Aparea cada
+ * faltante con un sobrante (solo si los números cuadran), deja el control
+ * FINALIZADO — al operario se le cierra la ASN en el link — y dispara el mail
+ * de cierre con los IMEIs corregidos (hoja "Cambios" en el Excel).
+ */
+export async function canjearSobrantesAsn(controlId: number): Promise<{ ok?: true; error?: string }> {
+  const supabase = createAdminClient()
+  const { data: c } = await supabase.from('asn_controles').select('*').eq('id', controlId).maybeSingle()
+  if (!c) return { error: 'Control inexistente' }
+  if ((c.cambios ?? []).length > 0) return { error: 'Este control ya tiene un canje aplicado' }
+
+  const esperados = await imeisDeAsn(c.asn_id)
+  const r = compararLectura(esperados, c.leidos ?? [], c.sobrantes ?? [])
+  const cambios = armarCambios(r.faltantes, r.sobrantes)
+  if (!cambios) {
+    return { error: `Los números no cuadran: ${r.faltantes.length} faltante(s) vs ${r.sobrantes.length} sobrante(s) — el canje tiene que ser 1 a 1` }
+  }
+
+  const { error } = await supabase
+    .from('asn_controles')
+    .update({
+      cambios,
+      estado: 'finalizado',
+      finalizado_at: c.finalizado_at ?? new Date().toISOString(),
+    })
+    .eq('id', controlId)
+  if (error) return { error: error.message }
+
+  // Mail de cierre con los IMEIs corregidos (best-effort, no bloquea el canje)
+  const efectivo = aplicarCambios(r, cambios)
+  await mailarCierreControl(c.asn_id, c.asn_transaccion, efectivo, c.nota ?? null, cambios)
+
   revalidatePath('/compras/envios')
   return { ok: true }
 }

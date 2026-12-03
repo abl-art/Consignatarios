@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizarScan, compararLectura, textoNovedadDiferencias, mergeEscaneos, esImeiPlausible } from '@/lib/asn-control'
+import { normalizarScan, compararLectura, textoNovedadDiferencias, mergeEscaneos, esImeiPlausible, armarCambios, aplicarCambios } from '@/lib/asn-control'
 
 describe('normalizarScan', () => {
   it('limpia espacios, guiones y case', () => {
@@ -74,5 +74,43 @@ describe('esImeiPlausible', () => {
     expect(esImeiPlausible('1234')).toBe(false)
     expect(esImeiPlausible('')).toBe(false)
     expect(esImeiPlausible('86213008029851890123')).toBe(false)
+  })
+})
+
+describe('armarCambios', () => {
+  it('aparea faltantes con sobrantes (ordenados) cuando los números cuadran', () => {
+    expect(armarCambios(['222', '111'], ['999', '888'])).toEqual([
+      { faltante: '111', sobrante: '888' },
+      { faltante: '222', sobrante: '999' },
+    ])
+  })
+
+  it('devuelve null si los números no cuadran o no hay nada que canjear', () => {
+    expect(armarCambios(['111', '222'], ['999'])).toBeNull()
+    expect(armarCambios([], [])).toBeNull()
+    expect(armarCambios([], ['999'])).toBeNull()
+  })
+})
+
+describe('aplicarCambios', () => {
+  const r = { ok: ['100'], faltantes: ['111'], sobrantes: ['999'] }
+
+  it('consume el faltante y el sobrante del canje y suma el sobrante a los tomados', () => {
+    const efectivo = aplicarCambios(r, [{ faltante: '111', sobrante: '999' }])
+    expect(efectivo.faltantes).toEqual([])
+    expect(efectivo.sobrantes).toEqual([])
+    expect(efectivo.ok).toEqual(['100', '999'])
+  })
+
+  it('sin cambios devuelve el resultado tal cual', () => {
+    expect(aplicarCambios(r, [])).toEqual(r)
+    expect(aplicarCambios(r, null)).toEqual(r)
+  })
+
+  it('ignora pares que ya no aplican (faltante inexistente)', () => {
+    const efectivo = aplicarCambios(r, [{ faltante: '555', sobrante: '999' }])
+    expect(efectivo.faltantes).toEqual(['111'])
+    expect(efectivo.sobrantes).toEqual(['999'])
+    expect(efectivo.ok).toEqual(['100'])
   })
 })
