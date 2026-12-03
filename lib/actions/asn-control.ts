@@ -11,7 +11,7 @@ import { createHash, randomUUID } from 'crypto'
 import { revalidatePath } from 'next/cache'
 import { getPool } from '@/lib/db-pool'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { compararLectura, normalizarScan, textoNovedadDiferencias, type ResultadoControl } from '@/lib/asn-control'
+import { compararLectura, normalizarScan, textoNovedadDiferencias, mergeEscaneos, esImeiPlausible, MAX_ESCANEOS, type ResultadoControl } from '@/lib/asn-control'
 import { enviarNovedadGocelular } from '@/lib/actions/novedades'
 import { enviarMail } from '@/lib/mailer'
 
@@ -184,6 +184,8 @@ export interface AsnPendiente {
   transaccion: string
   fecha: string
   imeis: number
+  /** Escaneos ya guardados de un control en curso (0 = todavía no se empezó) */
+  escaneados: number
 }
 
 /** ASNs con celulares (IMEIs) de los ultimos 60 dias que aun no tienen
@@ -204,15 +206,21 @@ export async function getAsnsPendientesPublico(token: string): Promise<AsnPendie
      ORDER BY t.created_at DESC`,
   )
   const supabase = createAdminClient()
-  const { data: finalizados } = await supabase
+  const { data: controles } = await supabase
     .from('asn_controles')
-    .select('asn_id')
-    .eq('estado', 'finalizado')
+    .select('asn_id, estado, leidos')
     .in('asn_id', rows.map(r => r.id))
-  const ya = new Set((finalizados ?? []).map(f => f.asn_id))
+  const ya = new Set((controles ?? []).filter(c => c.estado === 'finalizado').map(c => c.asn_id))
+  const enCurso = new Map((controles ?? []).filter(c => c.estado === 'pendiente').map(c => [c.asn_id, (c.leidos ?? []).length]))
   return rows
     .filter(r => !ya.has(r.id))
-    .map(r => ({ asnId: r.id, transaccion: r.id_transaccion, fecha: r.created_at, imeis: Number(r.imeis) }))
+    .map(r => ({
+      asnId: r.id,
+      transaccion: r.id_transaccion,
+      fecha: r.created_at,
+      imeis: Number(r.imeis),
+      escaneados: enCurso.get(r.id) ?? 0,
+    }))
 }
 
 export interface ChecklistAsn {
@@ -227,6 +235,9 @@ export interface ChecklistAsn {
   finalizado: boolean
   /** solo CANTIDADES para el operario (los IMEIs del detalle los ve Emiliano en la pestaña ASN) */
   resumenFinal: { ok: number; faltantes: number } | null
+  /** Avance guardado de un escaneo SIN finalizar (control pendiente): el
+   *  operario retoma donde quedó aunque haya cerrado la pestaña */
+  avancePrevio: { leidos: string[]; sobrantes: string[] } | null
 }
 
 function hashImei(token: string, imei: string): string {
@@ -275,7 +286,57 @@ export async function getChecklistAsn(token: string, asnId: string): Promise<Che
     totalEsperados: items.length,
     finalizado,
     resumenFinal,
+    avancePrevio:
+      c && c.estado === 'pendiente'
+        ? { leidos: c.leidos ?? [], sobrantes: c.sobrantes ?? [] }
+        : null,
   }
+}
+
+/**
+ * Guarda el AVANCE de un escaneo sin finalizar (control 'pendiente'): el
+ * cliente lo llama con debounce después de cada lectura, así los escaneos
+ * persisten aunque se cierre la pestaña (bug reportado por el depósito
+ * 3/12/2026: 159 Nubia Air escaneados y perdidos por no finalizar). El merge
+ * es unión con lo ya guardado — nunca se pierde avance, ni con dos
+ * dispositivos escaneando a la vez.
+ */
+export async function guardarAvanceControlAsn(
+  token: string,
+  asnId: string,
+  leidos: string[],
+  sobrantes: string[],
+): Promise<{ ok?: true; guardados?: number; error?: string }> {
+  if (!(await tokenValido(token))) return { error: 'Link invalido' }
+  if (leidos.length > MAX_ESCANEOS || sobrantes.length > MAX_ESCANEOS) return { error: 'Demasiados escaneos' }
+  const pool = getPool()
+  if (!pool) return { error: 'Base no disponible' }
+  const { rows } = await pool.query<{ id_transaccion: string }>(
+    `SELECT id_transaccion FROM andreani_wh_transactions WHERE id = $1 AND tipo = 'abastecimiento'`,
+    [asnId],
+  )
+  if (!rows[0]) return { error: 'ASN inexistente' }
+  const supabase = createAdminClient()
+  const { data: previo } = await supabase
+    .from('asn_controles')
+    .select('estado, leidos, sobrantes')
+    .eq('asn_id', asnId)
+    .maybeSingle()
+  if (previo?.estado === 'finalizado') return { error: 'Este control ya fue finalizado' }
+  const leidosMerge = mergeEscaneos(previo?.leidos ?? [], leidos)
+  const sobrantesMerge = mergeEscaneos(previo?.sobrantes ?? [], sobrantes).filter(esImeiPlausible)
+  const { error } = await supabase.from('asn_controles').upsert(
+    {
+      asn_id: asnId,
+      asn_transaccion: rows[0].id_transaccion,
+      estado: 'pendiente',
+      leidos: leidosMerge,
+      sobrantes: sobrantesMerge,
+    },
+    { onConflict: 'asn_id' },
+  )
+  if (error) return { error: error.message }
+  return { ok: true, guardados: leidosMerge.length }
 }
 
 export async function finalizarControlAsn(
@@ -295,10 +356,11 @@ export async function finalizarControlAsn(
   )
   if (!rows[0]) return { error: 'ASN inexistente' }
   const supabase = createAdminClient()
-  const { data: previo } = await supabase.from('asn_controles').select('estado').eq('asn_id', asnId).maybeSingle()
+  const { data: previo } = await supabase.from('asn_controles').select('estado, leidos, sobrantes').eq('asn_id', asnId).maybeSingle()
   if (previo?.estado === 'finalizado') return { error: 'Este control ya fue finalizado' }
-  const leidosNorm = leidos.map(normalizarScan).slice(0, 5000)
-  const sobrantesNorm = sobrantes.map(normalizarScan).slice(0, 5000)
+  // Unión con el avance persistido: finalizar nunca pierde escaneos guardados
+  const leidosNorm = mergeEscaneos(previo?.leidos ?? [], leidos)
+  const sobrantesNorm = mergeEscaneos(previo?.sobrantes ?? [], sobrantes).filter(esImeiPlausible)
   const notaLimpia = nota.trim().slice(0, 500) || null
   const { error } = await supabase.from('asn_controles').upsert(
     {

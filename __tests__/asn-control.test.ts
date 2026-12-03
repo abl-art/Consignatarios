@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizarScan, compararLectura, textoNovedadDiferencias } from '@/lib/asn-control'
+import { normalizarScan, compararLectura, textoNovedadDiferencias, mergeEscaneos, esImeiPlausible } from '@/lib/asn-control'
 
 describe('normalizarScan', () => {
   it('limpia espacios, guiones y case', () => {
@@ -41,5 +41,38 @@ describe('textoNovedadDiferencias', () => {
     expect(t.detalle).toContain('FALTANTES (no escaneados): 2, 3')
     expect(t.detalle).not.toContain('SOBRANTES')
     expect(t.detalle).toContain('caja mojada')
+  })
+})
+
+describe('mergeEscaneos', () => {
+  it('une previos y nuevos sin duplicados, normalizando, previos primero', () => {
+    expect(mergeEscaneos(['111111111111111'], [' 222222-222222222 ', '111111111111111'])).toEqual([
+      '111111111111111',
+      '222222222222222',
+    ])
+  })
+
+  it('sin previos devuelve los nuevos normalizados y deduplicados', () => {
+    expect(mergeEscaneos([], ['333333333333333', '333333333333333'])).toEqual(['333333333333333'])
+  })
+
+  it('respeta el tope de escaneos', () => {
+    const previos = Array.from({ length: 3 }, (_, i) => `11111111111111${i}`)
+    expect(mergeEscaneos(previos, ['999999999999999'], 3)).toHaveLength(3)
+  })
+})
+
+describe('esImeiPlausible', () => {
+  it('acepta 14 a 16 dígitos (IMEI con o sin verificador)', () => {
+    expect(esImeiPlausible('862130080298518')).toBe(true)
+    expect(esImeiPlausible('86213008029851')).toBe(true)
+    expect(esImeiPlausible(' 862130-080298518 ')).toBe(true)
+  })
+
+  it('rechaza códigos de caja, series internas y basura', () => {
+    expect(esImeiPlausible('PBAT0006AR')).toBe(false)
+    expect(esImeiPlausible('1234')).toBe(false)
+    expect(esImeiPlausible('')).toBe(false)
+    expect(esImeiPlausible('86213008029851890123')).toBe(false)
   })
 })

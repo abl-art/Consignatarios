@@ -16,6 +16,32 @@ export function normalizarScan(s: string): string {
   return s.trim().toUpperCase().replace(/[^0-9A-Z]/g, '')
 }
 
+/** Tope de escaneos por control (sanidad; una ASN real no pasa de cientos). */
+export const MAX_ESCANEOS = 5000
+
+/** Unión de escaneos previos (persistidos) y nuevos, normalizada y sin
+ *  duplicados — previos primero, para que el avance guardado nunca se pierda
+ *  aunque dos dispositivos escaneen el mismo control. */
+export function mergeEscaneos(previos: string[], nuevos: string[], cap = MAX_ESCANEOS): string[] {
+  const vistos = new Set<string>()
+  const out: string[] = []
+  for (const s of [...previos, ...nuevos]) {
+    const v = normalizarScan(s)
+    if (!v || vistos.has(v)) continue
+    vistos.add(v)
+    out.push(v)
+    if (out.length >= cap) break
+  }
+  return out
+}
+
+/** Un escaneo que no matchea la ASN se persiste como sobrante SOLO si parece un
+ *  IMEI (14-16 dígitos): un equipo real que vino en lugar de otro (caso Nubia
+ *  862130080298518, 2/12/2026). Códigos de caja o series internas se descartan. */
+export function esImeiPlausible(s: string): boolean {
+  return /^[0-9]{14,16}$/.test(normalizarScan(s))
+}
+
 export function compararLectura(esperados: string[], leidos: string[], sobrantesLeidos: string[] = []): ResultadoControl {
   const setEsperados = new Set(esperados.map(normalizarScan))
   const setLeidos = new Set(leidos.map(normalizarScan))

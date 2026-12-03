@@ -4,12 +4,19 @@
 // (anti-trampa) — cada escaneo se valida contra sha256(token + imei) y suma al
 // contador de su modelo, que se tilda en verde al completarse. "Finalizar"
 // tiene doble confirmacion cuando cierra con diferencias.
+//
+// Persistencia (3/12/2026, pedido de Emiliano tras perderse 159 escaneos):
+// cada lectura se guarda con debounce en asn_controles (estado 'pendiente');
+// al reabrir el link se retoma donde quedó. Los escaneos que no corresponden
+// a la ASN pero parecen IMEIs quedan registrados como sobrantes (equipo
+// cambiado por el proveedor — caso Nubia 862130080298518).
 
-import { useRef, useState } from 'react'
-import { finalizarControlAsn, type ChecklistAsn } from '@/lib/actions/asn-control'
-import { normalizarScan } from '@/lib/asn-control'
+import { useEffect, useRef, useState } from 'react'
+import { finalizarControlAsn, guardarAvanceControlAsn, type ChecklistAsn } from '@/lib/actions/asn-control'
+import { normalizarScan, esImeiPlausible } from '@/lib/asn-control'
 
-type Flash = { tipo: 'ok' | 'nocorresponde' | 'repetido'; valor: string; modelo?: string } | null
+type Flash = { tipo: 'ok' | 'nocorresponde' | 'sobrante' | 'repetido'; valor: string; modelo?: string } | null
+type Guardado = 'guardado' | 'guardando' | 'error' | null
 
 async function sha256Hex(s: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))
@@ -17,7 +24,8 @@ async function sha256Hex(s: string): Promise<string> {
 }
 
 export default function ChecklistClient({ token, checklist }: { token: string; checklist: ChecklistAsn }) {
-  const [leidos, setLeidos] = useState<string[]>([])
+  const [leidos, setLeidos] = useState<string[]>(checklist.avancePrevio?.leidos ?? [])
+  const [sobrantes, setSobrantes] = useState<string[]>(checklist.avancePrevio?.sobrantes ?? [])
   const [porModelo, setPorModelo] = useState<Record<string, number>>({})
   const [valor, setValor] = useState('')
   const [flash, setFlash] = useState<Flash>(null)
@@ -26,8 +34,42 @@ export default function ChecklistClient({ token, checklist }: { token: string; c
   const [enviando, setEnviando] = useState(false)
   const [hecho, setHecho] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [guardado, setGuardado] = useState<Guardado>(checklist.avancePrevio ? 'guardado' : null)
   const hashesLeidos = useRef(new Set<string>())
+  const leidosRef = useRef(leidos)
+  const sobrantesRef = useRef(sobrantes)
+  const timerGuardar = useRef<ReturnType<typeof setTimeout> | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+
+  // Rehidratar el avance guardado: hashes para dedupe + contadores por modelo
+  useEffect(() => {
+    const previos = checklist.avancePrevio?.leidos ?? []
+    if (previos.length === 0) return
+    let vivo = true
+    ;(async () => {
+      const conteo: Record<string, number> = {}
+      for (const imei of previos) {
+        const h = await sha256Hex(`${token}:${normalizarScan(imei)}`)
+        hashesLeidos.current.add(h)
+        const modelo = checklist.hashes[h]
+        if (modelo) conteo[modelo] = (conteo[modelo] ?? 0) + 1
+      }
+      if (vivo) setPorModelo(conteo)
+    })()
+    return () => { vivo = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Guardado con debounce: ~1,2 s después del último escaneo. El server hace
+  // unión con lo ya persistido, así que mandar el estado completo es idempotente.
+  const programarGuardado = () => {
+    if (timerGuardar.current) clearTimeout(timerGuardar.current)
+    timerGuardar.current = setTimeout(async () => {
+      setGuardado('guardando')
+      const r = await guardarAvanceControlAsn(token, checklist.asnId, leidosRef.current, sobrantesRef.current)
+      setGuardado(r.error ? 'error' : 'guardado')
+    }, 1200)
+  }
 
   if (checklist.finalizado || hecho) {
     const r = checklist.resumenFinal
@@ -56,13 +98,20 @@ export default function ChecklistClient({ token, checklist }: { token: string; c
     const modelo = checklist.hashes[h]
     if (modelo) {
       hashesLeidos.current.add(h)
-      setLeidos(prev => [...prev, v])
+      leidosRef.current = [...leidosRef.current, v]
+      setLeidos(leidosRef.current)
       setPorModelo(prev => ({ ...prev, [modelo]: (prev[modelo] ?? 0) + 1 }))
       setFlash({ tipo: 'ok', valor: v, modelo })
+      programarGuardado()
+    } else if (esImeiPlausible(v) && !sobrantesRef.current.includes(v)) {
+      // Es un IMEI real que no pertenece a la ASN: equipo que vino en lugar de
+      // otro — queda registrado como sobrante (no suma al avance)
+      sobrantesRef.current = [...sobrantesRef.current, v]
+      setSobrantes(sobrantesRef.current)
+      setFlash({ tipo: 'sobrante', valor: v })
+      programarGuardado()
     } else {
-      // No matchea: suele ser un codigo equivocado (caja, serie interna) — se
-      // avisa y NO se registra (decision de Emiliano: solo importa que esten
-      // los que deben estar)
+      // Codigo de caja / serie interna: se avisa y no se registra
       setFlash({ tipo: 'nocorresponde', valor: v })
     }
   }
@@ -71,8 +120,9 @@ export default function ChecklistClient({ token, checklist }: { token: string; c
   const conDiferencias = faltan > 0
 
   const finalizar = async () => {
+    if (timerGuardar.current) clearTimeout(timerGuardar.current)
     setEnviando(true); setErr(null)
-    const r = await finalizarControlAsn(token, checklist.asnId, leidos, [], nota)
+    const r = await finalizarControlAsn(token, checklist.asnId, leidosRef.current, sobrantesRef.current, nota)
     if (r.error) setErr(r.error)
     else setHecho(true)
     setEnviando(false)
@@ -83,7 +133,12 @@ export default function ChecklistClient({ token, checklist }: { token: string; c
       <div className="bg-white border border-gray-200 rounded-xl p-5 sticky top-2 z-10 shadow-sm">
         <div className="flex items-baseline justify-between flex-wrap gap-1">
           <h1 className="text-lg font-bold text-gray-900">ASN {checklist.transaccion} — GOCUOTAS</h1>
-          <span className="text-sm font-semibold text-gray-700">{leidos.length} de {checklist.totalEsperados}</span>
+          <span className="text-sm font-semibold text-gray-700">
+            {leidos.length} de {checklist.totalEsperados}
+            {guardado === 'guardado' && <span className="ml-2 text-xs font-medium text-emerald-600" title="El avance queda guardado aunque cierres la página">💾 guardado</span>}
+            {guardado === 'guardando' && <span className="ml-2 text-xs font-medium text-gray-400">guardando…</span>}
+            {guardado === 'error' && <span className="ml-2 text-xs font-medium text-amber-600" title="Se reintenta con el próximo escaneo">⚠ sin guardar</span>}
+          </span>
         </div>
         <div className="h-3 bg-gray-100 rounded-full overflow-hidden mt-2">
           <div
@@ -104,13 +159,18 @@ export default function ChecklistClient({ token, checklist }: { token: string; c
         {flash && (
           <div className={`mt-2 rounded-lg px-3 py-2 text-sm font-semibold ${
             flash.tipo === 'ok' ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-            : flash.tipo === 'nocorresponde' ? 'bg-amber-50 text-amber-800 border border-amber-200'
             : 'bg-amber-50 text-amber-800 border border-amber-200'
           }`}>
             {flash.tipo === 'ok' && <>✓ {flash.valor} — {flash.modelo}</>}
+            {flash.tipo === 'sobrante' && <>{flash.valor} no está en esta ASN — quedó registrado como sobrante (equipo que vino de más o en lugar de otro)</>}
             {flash.tipo === 'nocorresponde' && <>{flash.valor} no corresponde a esta ASN — verificá que estés escaneando el IMEI de la caja</>}
             {flash.tipo === 'repetido' && <>⟳ {flash.valor} — ya lo escaneaste</>}
           </div>
+        )}
+        {sobrantes.length > 0 && (
+          <p className="mt-2 text-xs text-amber-700">
+            {sobrantes.length} sobrante{sobrantes.length > 1 ? 's' : ''} registrado{sobrantes.length > 1 ? 's' : ''} (IMEIs que no están en la ASN)
+          </p>
         )}
       </div>
 

@@ -64,8 +64,13 @@ export default async function ShareAsnPage({ searchParams }: { searchParams: { t
                   <span className="block text-xs text-gray-500">
                     enviada el {new Date(a.fecha).toLocaleDateString('es-AR')} · {a.imeis} celulares
                   </span>
+                  {a.escaneados > 0 && (
+                    <span className="inline-block mt-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-700">
+                      escaneo en curso: {a.escaneados} de {a.imeis} guardados
+                    </span>
+                  )}
                 </div>
-                <span className="text-emerald-600 font-semibold text-sm">Controlar →</span>
+                <span className="text-emerald-600 font-semibold text-sm">{a.escaneados > 0 ? 'Retomar →' : 'Controlar →'}</span>
               </Link>
             ))}
           </div>
