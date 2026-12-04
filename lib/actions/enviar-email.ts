@@ -1,6 +1,7 @@
 'use server'
 
 import { getGoogleAccessToken } from '@/lib/google'
+import { actualizarEstadoPedido } from '@/lib/actions/compras'
 
 interface ItemPedidoEmail {
   codigo: string
@@ -10,13 +11,18 @@ interface ItemPedidoEmail {
 
 // Envia la nota de pedido por Gmail al proveedor, SIN precios.
 // Usa la conexion Google del admin (misma que el calendario, scope gmail.send).
+// Si viene pedidoId, el pedido queda marcado 'enviado' ACA MISMO al salir el
+// mail — antes lo marcaba el cliente al recibir la respuesta, y un timeout en
+// mobile dejaba el mail mandado pero el pedido en 'confirmado' (caso real
+// 3/12/2026: 250 A17 a Mirgor).
 export async function enviarPedidoEmail(input: {
   proveedorEmail: string
   proveedorNombre: string
   fecha: string
   items: ItemPedidoEmail[]
+  pedidoId?: string
 }): Promise<{ ok?: boolean; error?: string }> {
-  const { proveedorEmail, proveedorNombre, fecha, items } = input
+  const { proveedorEmail, proveedorNombre, fecha, items, pedidoId } = input
 
   if (!proveedorEmail || !proveedorEmail.includes('@')) {
     return { error: 'El proveedor no tiene un email cargado. Agregalo en Compras > Proveedores.' }
@@ -92,6 +98,13 @@ export async function enviarPedidoEmail(input: {
       }
     }
     return { error: `Gmail respondió ${res.status}: ${detail.slice(0, 200)}` }
+  }
+
+  // El mail ya salió: dejar el estado consistente sin depender del cliente.
+  // Si esta marca fallara, el mail NO se reintenta (saldría duplicado) — el
+  // estado se corrige a mano, como siempre.
+  if (pedidoId) {
+    await actualizarEstadoPedido(pedidoId, 'enviado', 'email').catch(() => undefined)
   }
 
   return { ok: true }

@@ -7,6 +7,7 @@ import {
 import ExistenciasMensuales from '@/components/inventario/ExistenciasMensuales'
 import type { CierreMensual } from '@/lib/actions/accesorios-ventas'
 import type { VentaDia } from '@/lib/inventario-indicadores'
+import type { VentaGomarketProducto } from '@/lib/gocelular'
 
 export interface ProductoChart {
   key: string
@@ -22,8 +23,11 @@ interface Props {
   celulares: { fecha: string; modelo: string; ventas: number }[]
   /** Accesorios y kits (vista de línea) */
   productos: ProductoChart[]
+  /** Ventas GOmarket por producto y día (vista de barras del negocio GOmarket) */
+  gomarket?: VentaGomarketProducto[]
 }
 
+type Negocio = 'gocelular' | 'gomarket'
 type Tiempo = '30d' | '7d' | 'ayer' | 'hoy' | 'personalizado'
 type Agrupacion = 'diarias' | 'semanales' | 'mensuales'
 type Metrica = 'cantidad' | 'pesos'
@@ -84,7 +88,8 @@ function Pill({ label, active, onClick }: { label: string; active: boolean; onCl
   )
 }
 
-export default function InventarioChart({ celulares, productos }: Props) {
+export default function InventarioChart({ celulares, productos, gomarket = [] }: Props) {
+  const [negocio, setNegocio] = useState<Negocio>('gocelular')
   const [producto, setProducto] = useState<string>('celulares')
   const [tiempo, setTiempo] = useState<Tiempo>('30d')
   const [desde, setDesde] = useState(daysAgo(30))
@@ -103,9 +108,10 @@ export default function InventarioChart({ celulares, productos }: Props) {
     }
   }, [tiempo, desde, hasta])
 
+  const esGomarket = negocio === 'gomarket'
   const seleccionado = productos.find(p => p.key === producto)
-  const esCelulares = producto === 'celulares'
-  const metricaEfectiva: Metrica = seleccionado?.sinMonto ? 'cantidad' : metrica
+  const esCelulares = !esGomarket && producto === 'celulares'
+  const metricaEfectiva: Metrica = !esGomarket && seleccionado?.sinMonto ? 'cantidad' : metrica
 
   // Vista celulares: barras por modelo
   const dataModelos = useMemo(() => {
@@ -123,9 +129,27 @@ export default function InventarioChart({ celulares, productos }: Props) {
       .map(([modelo, ventas]) => ({ modelo, ventas }))
   }, [esCelulares, celulares, rango])
 
+  // Vista GOmarket: barras por producto vendido (commerce), cantidad o pesos
+  const dataGomarket = useMemo(() => {
+    if (!esGomarket) return []
+    const [f0, f1] = rango
+    const groups = new Map<string, { ventas: number; monto: number }>()
+    for (const row of gomarket) {
+      if (row.fecha < f0 || row.fecha > f1) continue
+      const g = groups.get(row.producto) ?? { ventas: 0, monto: 0 }
+      g.ventas += row.ventas
+      g.monto += row.monto
+      groups.set(row.producto, g)
+    }
+    return Array.from(groups.entries())
+      .map(([producto, g]) => ({ modelo: producto, ventas: metrica === 'pesos' ? g.monto : g.ventas }))
+      .sort((a, b) => b.ventas - a.ventas)
+      .slice(0, 25)
+  }, [esGomarket, gomarket, rango, metrica])
+
   // Vista accesorios/kits: línea con agrupación
   const dataLinea = useMemo(() => {
-    if (esCelulares || !seleccionado) return []
+    if (esGomarket || esCelulares || !seleccionado) return []
     const [f0, f1] = rango
     const groups = new Map<string, { cantidad: number; monto: number }>()
     for (const row of seleccionado.ventasDiarias) {
@@ -149,8 +173,12 @@ export default function InventarioChart({ celulares, productos }: Props) {
   }, [esCelulares, seleccionado, rango, agrupacion, metricaEfectiva])
 
   const formatValor = (n: number) => (metricaEfectiva === 'pesos' ? `$${fmtNumber.format(n)}` : fmtNumber.format(n))
-  const chartHeightModelos = Math.max(256, dataModelos.length * 30 + 40)
-  const sinDatos = esCelulares ? dataModelos.length === 0 : dataLinea.length === 0
+  // Barras horizontales: celulares (GOcelular) o productos vendidos (GOmarket)
+  const dataBarras = esGomarket ? dataGomarket : dataModelos
+  const esBarras = esGomarket || esCelulares
+  const formatBarra = (n: number) => (esGomarket && metrica === 'pesos' ? `$${abbreviate(n)}` : fmtNumber.format(n))
+  const chartHeightModelos = Math.max(256, dataBarras.length * 30 + 40)
+  const sinDatos = esBarras ? dataBarras.length === 0 : dataLinea.length === 0
 
   return (
     <div className="space-y-4">
@@ -158,13 +186,21 @@ export default function InventarioChart({ celulares, productos }: Props) {
         <h2 className="text-base font-semibold text-gray-900 mb-4">Ventas por producto</h2>
 
         <div className="flex flex-wrap items-center gap-4 mb-4">
-          {/* Producto */}
-          <div className="flex flex-wrap items-center gap-1">
-            <Pill label="Celulares" active={esCelulares} onClick={() => setProducto('celulares')} />
-            {productos.map(p => (
-              <Pill key={p.key} label={p.label} active={producto === p.key} onClick={() => setProducto(p.key)} />
-            ))}
+          {/* Unidad de negocio */}
+          <div className="flex items-center gap-1">
+            <Pill label="GOcelular" active={!esGomarket} onClick={() => setNegocio('gocelular')} />
+            <Pill label="GOmarket" active={esGomarket} onClick={() => setNegocio('gomarket')} />
           </div>
+
+          {/* Producto (solo GOcelular) */}
+          {!esGomarket && (
+            <div className="flex flex-wrap items-center gap-1">
+              <Pill label="Celulares" active={esCelulares} onClick={() => setProducto('celulares')} />
+              {productos.map(p => (
+                <Pill key={p.key} label={p.label} active={producto === p.key} onClick={() => setProducto(p.key)} />
+              ))}
+            </div>
+          )}
 
           {/* Período */}
           <div className="flex items-center gap-1">
@@ -182,40 +218,43 @@ export default function InventarioChart({ celulares, productos }: Props) {
             </div>
           )}
 
-          {/* Agrupación + métrica (solo vista de línea) */}
-          {!esCelulares && (
-            <>
-              <div className="flex items-center gap-1">
-                <Pill label="Diarias" active={agrupacion === 'diarias'} onClick={() => setAgrupacion('diarias')} />
-                <Pill label="Semanales" active={agrupacion === 'semanales'} onClick={() => setAgrupacion('semanales')} />
-                <Pill label="Mensuales" active={agrupacion === 'mensuales'} onClick={() => setAgrupacion('mensuales')} />
-              </div>
-              {!seleccionado?.sinMonto && (
-                <div className="flex items-center gap-1">
-                  <Pill label="Cantidad" active={metrica === 'cantidad'} onClick={() => setMetrica('cantidad')} />
-                  <Pill label="Pesos" active={metrica === 'pesos'} onClick={() => setMetrica('pesos')} />
-                </div>
-              )}
-            </>
+          {/* Agrupación (solo vista de línea GOcelular) */}
+          {!esGomarket && !esCelulares && (
+            <div className="flex items-center gap-1">
+              <Pill label="Diarias" active={agrupacion === 'diarias'} onClick={() => setAgrupacion('diarias')} />
+              <Pill label="Semanales" active={agrupacion === 'semanales'} onClick={() => setAgrupacion('semanales')} />
+              <Pill label="Mensuales" active={agrupacion === 'mensuales'} onClick={() => setAgrupacion('mensuales')} />
+            </div>
+          )}
+
+          {/* Métrica: vista de línea con monto, o barras GOmarket */}
+          {((esGomarket) || (!esCelulares && !seleccionado?.sinMonto)) && (
+            <div className="flex items-center gap-1">
+              <Pill label="Cantidad" active={metrica === 'cantidad'} onClick={() => setMetrica('cantidad')} />
+              <Pill label="Pesos" active={metrica === 'pesos'} onClick={() => setMetrica('pesos')} />
+            </div>
           )}
         </div>
 
         {sinDatos ? (
           <div className="py-12 text-center text-gray-400 text-sm">Sin datos para el filtro seleccionado</div>
-        ) : esCelulares ? (
+        ) : esBarras ? (
           <div className="w-full" style={{ height: chartHeightModelos }}>
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={dataModelos} layout="vertical" margin={{ top: 5, right: 40, bottom: 5, left: 10 }}>
+              <BarChart data={dataBarras} layout="vertical" margin={{ top: 5, right: 60, bottom: 5, left: 10 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
-                <XAxis type="number" stroke="#6b7280" fontSize={11} tickFormatter={(v) => fmtNumber.format(v)} />
+                <XAxis type="number" stroke="#6b7280" fontSize={11} tickFormatter={(v) => formatBarra(Number(v))} />
                 <YAxis type="category" dataKey="modelo" stroke="#6b7280" fontSize={11} width={180} tickFormatter={(v) => truncate(v, 28)} />
                 <Tooltip
-                  formatter={(value) => [fmtNumber.format(Number(value)), 'Ventas']}
+                  formatter={(value) => [
+                    esGomarket && metrica === 'pesos' ? `$${fmtNumber.format(Number(value))}` : fmtNumber.format(Number(value)),
+                    esGomarket && metrica === 'pesos' ? 'Monto' : 'Ventas',
+                  ]}
                   labelStyle={{ color: '#374151' }}
                   contentStyle={{ backgroundColor: '#ffffff', border: '1px solid #e5e7eb', borderRadius: 8, fontSize: 12 }}
                 />
-                <Bar dataKey="ventas" radius={[0, 4, 4, 0]} label={{ position: 'right', fontSize: 11, fill: '#6b7280' }}>
-                  {dataModelos.map((_, index) => (
+                <Bar dataKey="ventas" radius={[0, 4, 4, 0]} label={{ position: 'right', fontSize: 11, fill: '#6b7280', formatter: (v: unknown) => formatBarra(Number(v)) }}>
+                  {dataBarras.map((_, index) => (
                     <Cell key={index} fill="#E91E7B" />
                   ))}
                 </Bar>
@@ -254,7 +293,7 @@ export default function InventarioChart({ celulares, productos }: Props) {
       </div>
 
       {/* Existencias mensuales del producto seleccionado */}
-      {!esCelulares && seleccionado && (
+      {!esGomarket && !esCelulares && seleccionado && (
         <ExistenciasMensuales cierres={seleccionado.cierres} categoria={seleccionado.label.toLowerCase()} />
       )}
     </div>

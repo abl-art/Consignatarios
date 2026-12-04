@@ -444,9 +444,14 @@ export default function GestorClient({
           nombre: i.producto.nombre,
           cantidad: i.cantidad,
         })),
+        pedidoId: nota.id,
       })
       if (result.ok) {
-        await marcarEnviada(nota.id, 'email')
+        // El server ya dejó el pedido como 'enviado' junto con el mail — acá
+        // solo se refleja en pantalla (si esta respuesta se pierde por un
+        // timeout en mobile, el estado en la base igual quedó bien)
+        setNotas((prev) => prev.map((n) => (n.id === nota.id ? { ...n, estado: 'enviado' } : n)))
+        setSendModal(null)
       } else {
         setEmailError(result.error ?? 'Error al enviar el email')
       }

@@ -210,6 +210,38 @@ async function fetchVentasGomarketLive(): Promise<VentasGomarket> {
   }
 }
 
+export interface VentaGomarketProducto {
+  fecha: string
+  producto: string
+  ventas: number
+  monto: number
+}
+
+// Ventas GOmarket por producto y día (commerce_order_items de órdenes pagas no
+// anuladas), fechas en hora ART. GOmarket vende desde dic 2026: se trae todo el
+// historial y el gráfico de /inventario filtra el rango en el cliente.
+async function fetchVentasGomarketPorProductoLive(): Promise<VentaGomarketProducto[]> {
+  const pool = getPool()
+  if (!pool) return []
+  const client = await pool.connect()
+  try {
+    const { rows } = await client.query<{ fecha: string; producto: string; ventas: string; monto: string }>(
+      `SELECT to_char(o.paid_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS fecha,
+              i.title AS producto,
+              SUM(i.quantity)::text AS ventas,
+              SUM(i.line_total)::text AS monto
+       FROM commerce_orders o
+       JOIN commerce_order_items i ON i.order_id = o.id
+       WHERE o.paid_at IS NOT NULL AND o.status NOT IN ('cancelled', 'returned', 'payment_expired')
+       GROUP BY 1, 2
+       ORDER BY 1`
+    )
+    return rows.map(r => ({ fecha: r.fecha, producto: r.producto, ventas: Number(r.ventas), monto: Number(r.monto) }))
+  } finally {
+    client.release()
+  }
+}
+
 import { armarAsns, type AsnResumen } from './asn'
 import { armarAlertasEnvios, type AlertaEnvio, type AlertaEnvioRaw } from './alertas-envios'
 import { armarComprasMismoDia, type CasoMismoDia, type StoreMismoDia } from './compras-mismo-dia'
@@ -3898,6 +3930,7 @@ export async function fetchCostoPorImei(imeis: string[]): Promise<Map<string, nu
 export const fetchVentasGeografia = cachear(fetchVentasGeografiaLive, 'ventas-geografia', UNA_HORA)
 export const fetchVentasUlt30d = cachear(fetchVentasUlt30dLive, 'ventas-ult30d', UNA_HORA)
 export const fetchVentasGomarket = cachear(fetchVentasGomarketLive, 'ventas-gomarket', CINCO_MIN)
+export const fetchVentasGomarketPorProducto = cachear(fetchVentasGomarketPorProductoLive, 'ventas-gomarket-producto', CINCO_MIN)
 export const fetchVentasMensualesMarca13m = cachear(fetchVentasMensualesMarca13mLive, 'ventas-mensuales-marca13m', UNA_HORA)
 export const fetchVentasMensuales13m = cachear(fetchVentasMensuales13mLive, 'ventas-mensuales13m', UNA_HORA)
 export const fetchVentasHistoricas = cachear(fetchVentasHistoricasLive, 'ventas-historicas', UNA_HORA)
