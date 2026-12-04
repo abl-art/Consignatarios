@@ -6,6 +6,13 @@
 
 export const CLIENT_IDS_PROPIOS = ['2026134', '2461631']
 
+// GOmarket (tienda GM-*, commerce de Pedro) opera con su PROPIO client de
+// GOcuotas desde dic 2026. OJO: NO está en CLIENT_IDS_PROPIOS — hoy toda la
+// analítica de finanzas/canales lo clasifica como tercero por exclusión;
+// sumarlo a propios es una decisión de Emiliano pendiente. Por ahora solo lo
+// usan las tarjetas del Dashboard 360 con píldora por unidad de negocio.
+export const CLIENT_ID_GOMARKET = '7110111'
+
 // Filtro de clientes para queries de finanzas: lista explícita (IN) o
 // exclusión (NOT IN). { notIn: [] } = todos, sin filtro.
 export type FiltroClientes = string[] | { notIn: string[] }

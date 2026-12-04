@@ -9,6 +9,7 @@ interface VentaHistorica {
   client_id: string
   ventas: number
   monto: number
+  negocio: 'gocelular' | 'gomarket'
 }
 
 const CLIENT_IDS_PROPIOS = ['2026134', '2461631']
@@ -26,8 +27,11 @@ interface Props {
 type Granularidad = 'mensual' | 'diario'
 type Canal = 'total' | 'gocelular' | 'consignatarios' | 'terceros'
 type Metrica = 'pesos' | 'cantidad' | 'ticket'
+type NegocioFiltro = 'todos' | 'gocelular' | 'gomarket'
 
-function classifyCanal(storeName: string, clientId: string, prefixes: StorePrefix[]): Canal {
+function classifyCanal(storeName: string, clientId: string, prefixes: StorePrefix[], negocio: 'gocelular' | 'gomarket'): Canal {
+  // La tienda GOmarket es venta PROPIA (nuestra otra unidad de negocio)
+  if (negocio === 'gomarket') return 'gocelular'
   if (CLIENT_IDS_PROPIOS.includes(clientId)) return 'gocelular'
   const lower = storeName.toLowerCase()
   if (prefixes.some((p) => lower.startsWith(p.prefix.toLowerCase()))) return 'consignatarios'
@@ -69,12 +73,14 @@ export default function VentasHistoricasChart({ data, prefixes }: Props) {
   const [granularidad, setGranularidad] = useState<Granularidad>('mensual')
   const [canal, setCanal] = useState<Canal>('total')
   const [metrica, setMetrica] = useState<Metrica>('pesos')
+  const [negocio, setNegocio] = useState<NegocioFiltro>('todos')
 
   const chartData = useMemo(() => {
     // Classify and filter by canal
     const filtered = data.filter((row) => {
+      if (negocio !== 'todos' && row.negocio !== negocio) return false
       if (canal === 'total') return true
-      return classifyCanal(row.store_name, row.client_id, prefixes) === canal
+      return classifyCanal(row.store_name, row.client_id, prefixes, row.negocio) === canal
     })
 
     // Group
@@ -97,7 +103,7 @@ export default function VentasHistoricasChart({ data, prefixes }: Props) {
           : metrica === 'ticket' ? (vals.ventas > 0 ? Math.round(vals.monto / vals.ventas) : 0)
           : vals.ventas,
       }))
-  }, [data, prefixes, granularidad, canal, metrica])
+  }, [data, prefixes, granularidad, canal, metrica, negocio])
 
   const formatYAxis = (n: number) => {
     if (metrica === 'pesos' || metrica === 'ticket') return `$${fmtNumber.format(n)}`
@@ -133,6 +139,13 @@ export default function VentasHistoricasChart({ data, prefixes }: Props) {
           <Pill label="GOcelular" active={canal === 'gocelular'} onClick={() => setCanal('gocelular')} />
           <Pill label="Consignatarios" active={canal === 'consignatarios'} onClick={() => setCanal('consignatarios')} />
           <Pill label="Terceros" active={canal === 'terceros'} onClick={() => setCanal('terceros')} />
+        </div>
+
+        {/* Unidad de negocio (misma píldora que /inventario) */}
+        <div className="flex items-center gap-1">
+          <Pill label="Todos" active={negocio === 'todos'} onClick={() => setNegocio('todos')} />
+          <Pill label="GOcelular" active={negocio === 'gocelular'} onClick={() => setNegocio('gocelular')} />
+          <Pill label="GOmarket" active={negocio === 'gomarket'} onClick={() => setNegocio('gomarket')} />
         </div>
 
         {/* Métrica */}

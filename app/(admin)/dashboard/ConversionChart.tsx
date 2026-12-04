@@ -5,6 +5,7 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, Responsi
 import type { ConversionGocuotas } from '@/lib/gocelular'
 
 type Granularidad = 'mensual' | 'diario'
+type NegocioFiltro = 'todos' | 'gocelular' | 'gomarket'
 
 // Paleta validada (dataviz): magenta de marca para la serie principal y el
 // azul del repo para la de referencia — PASS en CVD y contraste sobre blanco.
@@ -40,17 +41,20 @@ function formatDay(yyyyMmDd: string): string {
 
 export default function ConversionChart({ data }: { data: ConversionGocuotas }) {
   const [granularidad, setGranularidad] = useState<Granularidad>('mensual')
+  const [negocio, setNegocio] = useState<NegocioFiltro>('todos')
 
   // La serie mensual viene con DISTINCT real por mes desde la query — acá no
   // se re-agrega nada, solo se calculan los porcentajes de cada punto.
   const chartData = useMemo(() => {
-    const filas = granularidad === 'mensual' ? data.mensual : data.diaria
+    // Cada punto viene POR unidad de negocio desde la query (GROUPING SETS):
+    // acá solo se elige la serie — los distinct no se re-agregan en el cliente.
+    const filas = (granularidad === 'mensual' ? data.mensual : data.diaria).filter(p => p.negocio === negocio)
     return filas.map(p => ({
       label: granularidad === 'mensual' ? formatMonth(p.fecha) : formatDay(p.fecha),
       pctUsuarios: p.usuarios > 0 ? Math.round((p.usuariosConf / p.usuarios) * 10000) / 100 : 0,
       pctOrdenes: p.total > 0 ? Math.round((p.delivered / p.total) * 10000) / 100 : 0,
     }))
-  }, [data, granularidad])
+  }, [data, granularidad, negocio])
 
   const etiquetaPunto =
     granularidad === 'mensual'
@@ -76,9 +80,17 @@ export default function ConversionChart({ data }: { data: ConversionGocuotas }) 
         usuarios que confirman / usuarios que llegan al checkout · la línea azul (por orden) baja cuando la gente necesita más intentos
       </p>
 
-      <div className="flex items-center gap-1 mb-4">
-        <Pill label="Mensual" active={granularidad === 'mensual'} onClick={() => setGranularidad('mensual')} />
-        <Pill label="Diario" active={granularidad === 'diario'} onClick={() => setGranularidad('diario')} />
+      <div className="flex flex-wrap items-center gap-4 mb-4">
+        <div className="flex items-center gap-1">
+          <Pill label="Mensual" active={granularidad === 'mensual'} onClick={() => setGranularidad('mensual')} />
+          <Pill label="Diario" active={granularidad === 'diario'} onClick={() => setGranularidad('diario')} />
+        </div>
+        {/* Unidad de negocio (misma píldora que /inventario): GOmarket vende con su propio client de GOcuotas */}
+        <div className="flex items-center gap-1">
+          <Pill label="Todos" active={negocio === 'todos'} onClick={() => setNegocio('todos')} />
+          <Pill label="GOcelular" active={negocio === 'gocelular'} onClick={() => setNegocio('gocelular')} />
+          <Pill label="GOmarket" active={negocio === 'gomarket'} onClick={() => setNegocio('gomarket')} />
+        </div>
       </div>
 
       <div className="w-full h-72">
