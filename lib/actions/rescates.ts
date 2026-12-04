@@ -36,7 +36,14 @@ async function getSeguimientos(): Promise<SeguimientoRescate[]> {
  * no gastan requests; Pedro informa rescates pedidos desde el 28/10/2026,
  * las anteriores vienen null).
  */
-export async function getRescatesCompletos(): Promise<RescateConPedro[]> {
+/**
+ * Lista completa de rescates. `conPedro: false` saltea la consulta en vivo a
+ * Pedro por cada rescate sin resolver (~2-3 s): alcanza para el badge de la
+ * pestaña, el buscador transversal y la exclusión de Demoras — el estado de
+ * Pedro solo se muestra dentro de la pestaña Rescates.
+ */
+export async function getRescatesCompletos(opts: { conPedro?: boolean } = {}): Promise<RescateConPedro[]> {
+  const conPedro = opts.conPedro ?? true
   const ahora = new Date()
   const seguimientos = await getSeguimientos()
   const autos = await fetchRescates(ahora, seguimientos)
@@ -45,6 +52,9 @@ export async function getRescatesCompletos(): Promise<RescateConPedro[]> {
   const manualesRaw = await fetchEnviosPorTracking(faltantes)
   const manuales = armarRescatesManuales(manualesRaw, seguimientos, ahora, yaListados)
   const todos = [...manuales, ...autos]
+  if (!conPedro) {
+    return todos.map(r => ({ ...r, pedroEstado: null, pedroRazon: null }))
+  }
   return Promise.all(
     todos.map(async (r): Promise<RescateConPedro> => {
       if (r.resueltoAt || !r.orderNumber) return { ...r, pedroEstado: null, pedroRazon: null }

@@ -1,12 +1,12 @@
 import Link from 'next/link'
+import type { ReactNode } from 'react'
 import { getFacturasEnvios } from '@/lib/actions/envios'
 import { getFacturasWarehouse } from '@/lib/actions/warehouse-factura'
-import { fetchAsns, fetchAlertasEnvios, fetchProductosStock, fetchDemorasEntrega, fetchConfirmacionOrdenes, fetchOrdenesPreparacion, type AsnResumen, type AlertaEnvio, type Rescate, type Siniestro, type ProductoStock } from '@/lib/gocelular'
+import { fetchAsns, fetchAlertasEnvios, fetchProductosStock, fetchDemorasEntrega, fetchConfirmacionOrdenes, fetchOrdenesPreparacion, type AsnResumen, type AlertaEnvio, type Siniestro } from '@/lib/gocelular'
 import { estadisticaDemoraArrepentimiento } from '@/lib/arrepentimientos'
 import { armarDemorasPreparacion } from '@/lib/demoras-preparacion'
 import { normalizarModelo } from '@/lib/inventario-indicadores'
 import DemorasPreparacionTable from './DemorasPreparacionTable'
-import type { DemoraEntrega } from '@/lib/demoras'
 import { getSiniestrosStock } from '@/lib/actions/siniestros-stock'
 import type { SiniestroStock } from '@/lib/siniestros-stock'
 import { getCortesControlStock, type CorteControlStock } from '@/lib/actions/control-stock'
@@ -20,6 +20,7 @@ import PendienteRegresoTable from './PendienteRegresoTable'
 import { separarResueltos } from '@/lib/devoluciones'
 import { getDemorasDescartadas } from '@/lib/actions/demoras'
 import { formatearMoneda } from '@/lib/utils'
+import type { DemoraEntrega } from '@/lib/demoras'
 import type { FuentesBusqueda } from '@/lib/buscador-envios'
 import EnviosClient from './EnviosClient'
 import EnviosTabs from './EnviosTabs'
@@ -29,7 +30,7 @@ import WarehouseFacturaUpload from './WarehouseFacturaUpload'
 import FacturasWarehouseTable from './FacturasWarehouseTable'
 import WarehouseAndreani from './WarehouseAndreani'
 import AsnTable from './AsnTable'
-import { getControlesAsn, getShareAsnToken, getMailsControlAsn, type ControlConResultado } from '@/lib/actions/asn-control'
+import { getControlesAsn, getShareAsnToken, getMailsControlAsn } from '@/lib/actions/asn-control'
 import ControlStockTable from './ControlStockTable'
 import AlertasTable from './AlertasTable'
 import RescatesTable from './RescatesTable'
@@ -39,10 +40,27 @@ import DevolucionesTable from './DevolucionesTable'
 import SiniestrosTable from './SiniestrosTable'
 import SiniestrosStockTable from './SiniestrosStockTable'
 
-// Margen sobre el default de 10s de Vercel: la página junta muchas fuentes
-// (réplica + Supabase). Devoluciones ya NO consulta Andreani en vivo — lee el
-// cache que refresca /api/cron/devoluciones.
+// Margen sobre el default de 10s de Vercel: la página junta varias fuentes
+// (réplica + Supabase). Desde la carga por pestaña (dic 2026) solo se fetchea
+// la pestaña activa + un set liviano para badges y buscador.
 export const maxDuration = 30
+
+const TABS: { id: string; base: string }[] = [
+  { id: 'carga', base: 'Carga de Factura' },
+  { id: 'costos', base: 'Costos' },
+  { id: 'warehouse', base: 'Warehouse Andreani' },
+  { id: 'control-stock', base: 'Control Stock' },
+  { id: 'asn', base: 'ASN' },
+  { id: 'alertas', base: 'Alertas' },
+  { id: 'demoras', base: 'Demoras de entrega' },
+  { id: 'demoras-preparacion', base: 'Demoras preparación' },
+  { id: 'arrepentimientos', base: 'Arrepentimientos' },
+  { id: 'rescates', base: 'Rescates' },
+  { id: 'devoluciones', base: 'Devoluciones' },
+  { id: 'pendiente-regreso', base: 'Pendiente de regreso' },
+  { id: 'siniestros', base: 'Siniestros Distribución' },
+  { id: 'siniestros-warehouse', base: 'Siniestros Warehouse' },
+]
 
 // Instrumentación TEMPORAL de diagnóstico (dic 2026): tiempos por fetch en los
 // logs de la función. BORRAR al cerrar la investigación de la página lenta.
@@ -60,67 +78,56 @@ export default async function EnviosPage({
 }: {
   searchParams: { tab?: string }
 }) {
+  const tab = TABS.some(x => x.id === searchParams.tab) ? (searchParams.tab as string) : 'carga'
   const inicioTotal = Date.now()
-  const [facturas, facturasWarehouse] = await Promise.all([
-    t('getFacturasEnvios', getFacturasEnvios()),
-    t('getFacturasWarehouse', getFacturasWarehouse()),
-  ])
-  let asns: AsnResumen[] = []
-  let controlesAsn: Record<string, ControlConResultado> = {}
-  let shareAsnToken = ''
-  let mailsControlAsn = ''
-  let alertas: { requierenAtencion: AlertaEnvio[]; expedidosSinImei: AlertaEnvio[] } = { requierenAtencion: [], expedidosSinImei: [] }
-  let rescates: RescateConPedro[] = []
-  let siniestros: Siniestro[] = []
-  let productosStock: ProductoStock[] = []
-  let demoras: DemoraEntrega[] = []
-  try {
-    ;[asns, alertas, rescates, siniestros, productosStock, controlesAsn, shareAsnToken, mailsControlAsn] = await Promise.all([
-      t('fetchAsns', fetchAsns()),
-      t('fetchAlertasEnvios', fetchAlertasEnvios()),
-      t('getRescatesCompletos', getRescatesCompletos()),
-      t('getSiniestrosCompletos', getSiniestrosCompletos()),
-      t('fetchProductosStock', fetchProductosStock()),
-      t('getControlesAsn', getControlesAsn().catch(() => ({}))),
-      t('getShareAsnToken', getShareAsnToken().catch(() => '')),
-      t('getMailsControlAsn', getMailsControlAsn().catch(() => '')),
-    ])
-    // Después de rescates: sus trackings (incluidos los cargados a mano) se
-    // excluyen de Demoras, igual que los descartes manuales (verificados
-    // entregados en Andreani pese a traces congelados)
-    const descartadas = await t('getDemorasDescartadas', getDemorasDescartadas().catch(() => new Set<string>()))
-    const excluir = new Set(rescates.map(r => r.tracking).filter((t): t is string => Boolean(t)))
-    for (const s of siniestros) if (s.tracking) excluir.add(s.tracking) // incluye los cargados a mano
-    for (const t of descartadas) excluir.add(t)
-    demoras = await t('fetchDemorasEntrega', fetchDemorasEntrega(new Date(), excluir))
-  } catch {
-    // GOcelular no disponible
-  }
-  // Fuentes independientes entre sí: en paralelo (eran ~3,4 s encadenadas).
-  // siniestrosStock = almacenamiento (Supabase); arrepentimientos = cola del
-  // Botón; prep = demoras de preparación; cortes = control de stock;
-  // devoluciones = cache del cron; regresos = pendiente de regreso.
-  const [siniestrosStock, arrepentimientos, prep, cortesControlStock, devoluciones, regresos]: [
-    SiniestroStock[],
+
+  // ----- Set liviano: se fetchea SIEMPRE — alimenta los contadores de las
+  // pestañas y el buscador transversal. Lo pesado (Pedro por rescate, controles
+  // ASN, facturas, cortes completos) se fetchea solo en su pestaña.
+  const [
+    alertas,
+    rescates,
+    siniestros,
+    descartadas,
+    arrepentimientos,
+    siniestrosStock,
+    regresos,
+    devoluciones,
+    prep,
+    cortesControlStock,
+  ]: [
+    { requierenAtencion: AlertaEnvio[]; expedidosSinImei: AlertaEnvio[] },
+    RescateConPedro[],
+    Siniestro[],
+    Set<string>,
     SolicitudArrepentimiento[],
+    SiniestroStock[],
+    FilaRegreso[],
+    FilaDevolucion[],
     Awaited<ReturnType<typeof fetchOrdenesPreparacion>>,
     CorteControlStock[],
-    FilaDevolucion[],
-    FilaRegreso[],
   ] = await Promise.all([
-    t('getSiniestrosStock', getSiniestrosStock().catch(() => [])),
+    t('fetchAlertasEnvios', fetchAlertasEnvios().catch(() => ({ requierenAtencion: [], expedidosSinImei: [] }))),
+    // El estado de Pedro por rescate (~2-3 s) solo se consulta dentro de la pestaña Rescates
+    t('getRescatesCompletos', getRescatesCompletos({ conPedro: tab === 'rescates' }).catch(() => [])),
+    t('getSiniestrosCompletos', getSiniestrosCompletos().catch(() => [])),
+    t('getDemorasDescartadas', getDemorasDescartadas().catch(() => new Set<string>())),
     t('getArrepentimientos', getArrepentimientos().catch(() => [])),
-    t('fetchOrdenesPreparacion', fetchOrdenesPreparacion().catch(() => ({ ordenes: [], disponiblesPorNombre: [] }))),
-    t('getCortesControlStock', getCortesControlStock().catch(() => [])),
-    t('getDevoluciones', getDevoluciones().catch(() => [])),
+    t('getSiniestrosStock', getSiniestrosStock().catch(() => [])),
     t('getPendientesRegreso', getPendientesRegreso().catch(() => [])),
+    t('getDevoluciones', getDevoluciones().catch(() => [])),
+    t('fetchOrdenesPreparacion', fetchOrdenesPreparacion().catch(() => ({ ordenes: [], disponiblesPorNombre: [] }))),
+    // Fuera de la pestaña Control Stock solo hace falta el último corte (badge)
+    t('getCortesControlStock', getCortesControlStock(tab === 'control-stock' ? undefined : 1).catch(() => [])),
   ])
-  const arrepPendientes = arrepentimientos.filter(a => a.estado === 'pendiente').length
-  // Confirmación → arrepentimiento en expedidos: cuánto tardó el cliente en escribir
-  const confirmadasArrep = await t('fetchConfirmacionOrdenes', fetchConfirmacionOrdenes(
-    arrepentimientos.filter(a => a.fulfillment === 'expedido' && a.orderNumber).map(a => a.orderNumber as string),
-  ).catch(() => ({})))
-  const demoraArrep = estadisticaDemoraArrepentimiento(arrepentimientos, confirmadasArrep)
+
+  // Demoras: excluye rescates (incluidos los cargados a mano), siniestros y
+  // descartes manuales (verificados entregados en Andreani pese a traces congelados)
+  const excluir = new Set(rescates.map(r => r.tracking).filter((x): x is string => Boolean(x)))
+  for (const s of siniestros) if (s.tracking) excluir.add(s.tracking)
+  for (const x of descartadas) excluir.add(x)
+  const demoras: DemoraEntrega[] = await t('fetchDemorasEntrega', fetchDemorasEntrega(new Date(), excluir).catch(() => []))
+
   // Demoras de PREPARACIÓN: confirmadas hace +48h hábiles sin tracking
   // pendiente = retenida a propósito; confirmada = rescate en curso (caso 20466792)
   const arrepGestionadosPorOrden = new Set(
@@ -146,7 +153,9 @@ export default async function EnviosPage({
     })),
     new Date().toISOString(),
   )
-  console.log(`[envios-timing] TOTAL fetches: ${Date.now() - inicioTotal}ms`)
+
+  // ----- Contadores de pestañas (badges)
+  const arrepPendientes = arrepentimientos.filter(a => a.estado === 'pendiente').length
   const regresosPendientes = regresos.filter(r => r.recibidoAt === null && !r.regresoAuto).length
   // Pendientes de gestión = las que nadie cerró a mano con el botón Resolver
   // (badge de la pestaña) — ninguna devolución se archiva sola por su estado de Andreani.
@@ -159,6 +168,19 @@ export default async function EnviosPage({
   const modelosConDif = cortesControlStock[0]
     ? netoPorModelo(cortesControlStock[0].filas, cortesControlStock[0].enCola).filter(m => m.dif !== 0).length
     : 0
+  const badges: Record<string, number> = {
+    'control-stock': modelosConDif,
+    alertas: totalAlertas,
+    demoras: demoras.length,
+    'demoras-preparacion': demorasPreparacion.length,
+    arrepentimientos: arrepPendientes,
+    rescates: rescatesActivos,
+    devoluciones: devolucionesPendientes,
+    'pendiente-regreso': regresosPendientes,
+    siniestros: siniestrosPendientes,
+    'siniestros-warehouse': siniestrosWhAbiertos,
+  }
+  const tabs = TABS.map(x => ({ id: x.id, label: badges[x.id] ? `${x.base} (${badges[x.id]})` : x.base }))
 
   // Índice liviano para el buscador transversal: solo los campos que usa,
   // armado con los datos ya fetcheados (sin queries extra)
@@ -193,6 +215,141 @@ export default async function EnviosPage({
     })),
   }
 
+  // ----- Contenido de la pestaña ACTIVA (lo único que se fetchea/renderiza pesado)
+  let contenido: ReactNode = null
+  switch (tab) {
+    case 'carga': {
+      const [facturas, facturasWarehouse] = await Promise.all([
+        t('getFacturasEnvios', getFacturasEnvios().catch(() => [])),
+        t('getFacturasWarehouse', getFacturasWarehouse().catch(() => [])),
+      ])
+      contenido = (
+        <div>
+          <EnviosClient />
+          {facturas.length > 0 && (
+            <div className="bg-white border border-gray-200 rounded-xl overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 border-b border-gray-200">
+                  <tr>
+                    <th className="text-left px-6 py-3 font-medium text-gray-600">Nro. Legal</th>
+                    <th className="text-left px-6 py-3 font-medium text-gray-600">Fecha</th>
+                    <th className="text-left px-6 py-3 font-medium text-gray-600">Período</th>
+                    <th className="text-right px-6 py-3 font-medium text-gray-600">Envíos</th>
+                    <th className="text-right px-6 py-3 font-medium text-gray-600">Total facturado</th>
+                    <th className="text-right px-6 py-3 font-medium text-gray-600">Conciliados</th>
+                    <th className="text-right px-6 py-3 font-medium text-gray-600">Sobrantes</th>
+                    <th className="text-right px-6 py-3 font-medium text-gray-600">Monto sobrante</th>
+                    <th className="px-6 py-3"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {facturas.map((f) => {
+                    const tieneProblemas = f.envios_sobrantes > 0
+                    return (
+                      <tr key={f.id} className="hover:bg-gray-50">
+                        <td className="px-6 py-3 font-medium text-gray-900">{f.nro_legal}</td>
+                        <td className="px-6 py-3 text-gray-600">
+                          {new Date(f.fecha_comprobante).toLocaleDateString('es-AR')}
+                        </td>
+                        <td className="px-6 py-3 text-gray-600">
+                          {new Date(f.fecha_desde).toLocaleDateString('es-AR')} — {new Date(f.fecha_hasta).toLocaleDateString('es-AR')}
+                        </td>
+                        <td className="px-6 py-3 text-right text-gray-900">{f.total_envios}</td>
+                        <td className="px-6 py-3 text-right text-gray-900">{formatearMoneda(f.total_facturado)}</td>
+                        <td className="px-6 py-3 text-right text-green-700 font-medium">{f.envios_conciliados}</td>
+                        <td className="px-6 py-3 text-right">
+                          <span className={tieneProblemas ? 'text-red-600 font-semibold' : 'text-gray-500'}>
+                            {f.envios_sobrantes}
+                          </span>
+                        </td>
+                        <td className="px-6 py-3 text-right">
+                          <span className={tieneProblemas ? 'text-red-600 font-semibold' : 'text-gray-500'}>
+                            {f.monto_sobrante > 0 ? formatearMoneda(f.monto_sobrante) : '—'}
+                          </span>
+                        </td>
+                        <td className="px-6 py-3 text-right">
+                          <Link href={`/compras/envios/${f.id}`}
+                            className="text-magenta-600 hover:text-magenta-800 text-xs font-medium">
+                            Ver detalle →
+                          </Link>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <div className="mt-8">
+            <WarehouseFacturaUpload />
+            <FacturasWarehouseTable facturas={facturasWarehouse} />
+          </div>
+        </div>
+      )
+      break
+    }
+    case 'costos':
+      contenido = <CostosResumen />
+      break
+    case 'warehouse':
+      contenido = <WarehouseAndreani />
+      break
+    case 'control-stock':
+      contenido = <ControlStockTable cortes={cortesControlStock} />
+      break
+    case 'asn': {
+      const [asns, controlesAsn, shareAsnToken, mailsControlAsn]: [
+        AsnResumen[],
+        Awaited<ReturnType<typeof getControlesAsn>>,
+        string,
+        string,
+      ] = await Promise.all([
+        t('fetchAsns', fetchAsns().catch(() => [])),
+        t('getControlesAsn', getControlesAsn().catch(() => ({}))),
+        getShareAsnToken().catch(() => ''),
+        getMailsControlAsn().catch(() => ''),
+      ])
+      contenido = <AsnTable asns={asns} controles={controlesAsn} shareToken={shareAsnToken} mailsControl={mailsControlAsn} />
+      break
+    }
+    case 'alertas':
+      contenido = <AlertasTable requierenAtencion={alertas.requierenAtencion} expedidosSinImei={alertas.expedidosSinImei} />
+      break
+    case 'demoras':
+      contenido = <DemorasTable demoras={demoras} />
+      break
+    case 'demoras-preparacion':
+      contenido = <DemorasPreparacionTable demoras={demorasPreparacion} />
+      break
+    case 'arrepentimientos': {
+      // Confirmación → arrepentimiento en expedidos: cuánto tardó el cliente en escribir
+      const confirmadasArrep = await t('fetchConfirmacionOrdenes', fetchConfirmacionOrdenes(
+        arrepentimientos.filter(a => a.fulfillment === 'expedido' && a.orderNumber).map(a => a.orderNumber as string),
+      ).catch(() => ({})))
+      const demoraArrep = estadisticaDemoraArrepentimiento(arrepentimientos, confirmadasArrep)
+      contenido = <ArrepentimientosTable solicitudes={arrepentimientos} demoraExpedidos={demoraArrep} />
+      break
+    }
+    case 'rescates':
+      contenido = <RescatesTable rescates={rescates} />
+      break
+    case 'devoluciones':
+      contenido = <DevolucionesTable devoluciones={devoluciones} />
+      break
+    case 'pendiente-regreso':
+      contenido = <PendienteRegresoTable filas={regresos} />
+      break
+    case 'siniestros':
+      contenido = <SiniestrosTable siniestros={siniestros} />
+      break
+    case 'siniestros-warehouse': {
+      const productosStock = await t('fetchProductosStock', fetchProductosStock().catch(() => []))
+      contenido = <SiniestrosStockTable siniestros={siniestrosStock} productos={productosStock} />
+      break
+    }
+  }
+  console.log(`[envios-timing] TOTAL fetches (tab=${tab}): ${Date.now() - inicioTotal}ms`)
+
   return (
     <div className="p-4 md:p-6 max-w-full mx-auto">
       <Link href="/compras" className="text-gray-400 hover:text-gray-600 text-sm">← Compras</Link>
@@ -212,142 +369,9 @@ export default async function EnviosPage({
 
       <BuscadorEnvios fuentes={fuentesBusqueda} />
 
-      <EnviosTabs tabs={[
-        {
-          id: 'carga',
-          label: 'Carga de Factura',
-          content: (
-            <div>
-              <EnviosClient />
-
-              {facturas.length > 0 && (
-                <div className="bg-white border border-gray-200 rounded-xl overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="bg-gray-50 border-b border-gray-200">
-                      <tr>
-                        <th className="text-left px-6 py-3 font-medium text-gray-600">Nro. Legal</th>
-                        <th className="text-left px-6 py-3 font-medium text-gray-600">Fecha</th>
-                        <th className="text-left px-6 py-3 font-medium text-gray-600">Período</th>
-                        <th className="text-right px-6 py-3 font-medium text-gray-600">Envíos</th>
-                        <th className="text-right px-6 py-3 font-medium text-gray-600">Total facturado</th>
-                        <th className="text-right px-6 py-3 font-medium text-gray-600">Conciliados</th>
-                        <th className="text-right px-6 py-3 font-medium text-gray-600">Sobrantes</th>
-                        <th className="text-right px-6 py-3 font-medium text-gray-600">Monto sobrante</th>
-                        <th className="px-6 py-3"></th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {facturas.map((f) => {
-                        const tieneProblemas = f.envios_sobrantes > 0
-                        return (
-                          <tr key={f.id} className="hover:bg-gray-50">
-                            <td className="px-6 py-3 font-medium text-gray-900">{f.nro_legal}</td>
-                            <td className="px-6 py-3 text-gray-600">
-                              {new Date(f.fecha_comprobante).toLocaleDateString('es-AR')}
-                            </td>
-                            <td className="px-6 py-3 text-gray-600">
-                              {new Date(f.fecha_desde).toLocaleDateString('es-AR')} — {new Date(f.fecha_hasta).toLocaleDateString('es-AR')}
-                            </td>
-                            <td className="px-6 py-3 text-right text-gray-900">{f.total_envios}</td>
-                            <td className="px-6 py-3 text-right text-gray-900">{formatearMoneda(f.total_facturado)}</td>
-                            <td className="px-6 py-3 text-right text-green-700 font-medium">{f.envios_conciliados}</td>
-                            <td className="px-6 py-3 text-right">
-                              <span className={tieneProblemas ? 'text-red-600 font-semibold' : 'text-gray-500'}>
-                                {f.envios_sobrantes}
-                              </span>
-                            </td>
-                            <td className="px-6 py-3 text-right">
-                              <span className={tieneProblemas ? 'text-red-600 font-semibold' : 'text-gray-500'}>
-                                {f.monto_sobrante > 0 ? formatearMoneda(f.monto_sobrante) : '—'}
-                              </span>
-                            </td>
-                            <td className="px-6 py-3 text-right">
-                              <Link href={`/compras/envios/${f.id}`}
-                                className="text-magenta-600 hover:text-magenta-800 text-xs font-medium">
-                                Ver detalle →
-                              </Link>
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              <div className="mt-8">
-                <WarehouseFacturaUpload />
-                <FacturasWarehouseTable facturas={facturasWarehouse} />
-              </div>
-            </div>
-          ),
-        },
-        {
-          id: 'costos',
-          label: 'Costos',
-          content: <CostosResumen />,
-        },
-        {
-          id: 'warehouse',
-          label: 'Warehouse Andreani',
-          content: <WarehouseAndreani />,
-        },
-        {
-          id: 'control-stock',
-          label: modelosConDif > 0 ? `Control Stock (${modelosConDif})` : 'Control Stock',
-          content: <ControlStockTable cortes={cortesControlStock} />,
-        },
-        {
-          id: 'asn',
-          label: 'ASN',
-          content: <AsnTable asns={asns} controles={controlesAsn} shareToken={shareAsnToken} mailsControl={mailsControlAsn} />,
-        },
-        {
-          id: 'alertas',
-          label: totalAlertas > 0 ? `Alertas (${totalAlertas})` : 'Alertas',
-          content: <AlertasTable requierenAtencion={alertas.requierenAtencion} expedidosSinImei={alertas.expedidosSinImei} />,
-        },
-        {
-          id: 'demoras',
-          label: demoras.length > 0 ? `Demoras de entrega (${demoras.length})` : 'Demoras de entrega',
-          content: <DemorasTable demoras={demoras} />,
-        },
-        {
-          id: 'demoras-preparacion',
-          label: demorasPreparacion.length > 0 ? `Demoras preparación (${demorasPreparacion.length})` : 'Demoras preparación',
-          content: <DemorasPreparacionTable demoras={demorasPreparacion} />,
-        },
-        {
-          id: 'arrepentimientos',
-          label: arrepPendientes > 0 ? `Arrepentimientos (${arrepPendientes})` : 'Arrepentimientos',
-          content: <ArrepentimientosTable solicitudes={arrepentimientos} demoraExpedidos={demoraArrep} />,
-        },
-        {
-          id: 'rescates',
-          label: rescatesActivos > 0 ? `Rescates (${rescatesActivos})` : 'Rescates',
-          content: <RescatesTable rescates={rescates} />,
-        },
-        {
-          id: 'devoluciones',
-          label: devolucionesPendientes > 0 ? `Devoluciones (${devolucionesPendientes})` : 'Devoluciones',
-          content: <DevolucionesTable devoluciones={devoluciones} />,
-        },
-        {
-          id: 'pendiente-regreso',
-          label: regresosPendientes > 0 ? `Pendiente de regreso (${regresosPendientes})` : 'Pendiente de regreso',
-          content: <PendienteRegresoTable filas={regresos} />,
-        },
-        {
-          id: 'siniestros',
-          label: siniestrosPendientes > 0 ? `Siniestros Distribución (${siniestrosPendientes})` : 'Siniestros Distribución',
-          content: <SiniestrosTable siniestros={siniestros} />,
-        },
-        {
-          id: 'siniestros-warehouse',
-          label: siniestrosWhAbiertos > 0 ? `Siniestros Warehouse (${siniestrosWhAbiertos})` : 'Siniestros Warehouse',
-          content: <SiniestrosStockTable siniestros={siniestrosStock} productos={productosStock} />,
-        },
-      ]} />
+      <EnviosTabs tabs={tabs} active={tab}>
+        {contenido}
+      </EnviosTabs>
     </div>
   )
 }
