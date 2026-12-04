@@ -11,9 +11,10 @@ import { createHash, randomUUID } from 'crypto'
 import { revalidatePath } from 'next/cache'
 import { getPool } from '@/lib/db-pool'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { compararLectura, normalizarScan, textoNovedadDiferencias, mergeEscaneos, esImeiPlausible, armarCambios, aplicarCambios, MAX_ESCANEOS, type ResultadoControl, type CambioAsn } from '@/lib/asn-control'
+import { compararLectura, normalizarScan, textoNovedadDiferencias, mergeEscaneos, esImeiPlausible, armarCambios, aplicarCambios, textoAvisoCambio, MAX_ESCANEOS, type ResultadoControl, type CambioAsn } from '@/lib/asn-control'
 import { enviarNovedadGocelular } from '@/lib/actions/novedades'
 import { enviarMail } from '@/lib/mailer'
+import { crearTareaBacklog } from '@/lib/actions/backlog-operaciones'
 
 export interface ControlAsn {
   id: number
@@ -27,6 +28,8 @@ export interface ControlAsn {
   novedad_enviada_at: string | null
   /** Canje "equipo cambiado" aplicado (null = sin canje) */
   cambios: CambioAsn[] | null
+  /** Cuándo se le avisó a Yami el equipo cambiado (null = sin avisar) */
+  aviso_cambio_at: string | null
 }
 
 // --- Token unico -----------------------------------------------------------
@@ -262,6 +265,8 @@ export interface ChecklistAsn {
   /** Avance guardado de un escaneo SIN finalizar (control pendiente): el
    *  operario retoma donde quedó aunque haya cerrado la pestaña */
   avancePrevio: { leidos: string[]; sobrantes: string[] } | null
+  /** Cuándo se avisó a GOCUOTAS un "equipo cambiado" desde esta pantalla */
+  avisoCambioAt: string | null
 }
 
 function hashImei(token: string, imei: string): string {
@@ -317,7 +322,56 @@ export async function getChecklistAsn(token: string, asnId: string): Promise<Che
       c && c.estado === 'pendiente'
         ? { leidos: c.leidos ?? [], sobrantes: c.sobrantes ?? [] }
         : null,
+    avisoCambioAt: c?.aviso_cambio_at ?? null,
   }
+}
+
+// Núcleo del aviso a Yami por "equipo cambiado": valida que los números
+// cuadren, crea la tarea de Backlog (mail automático) y estampa el aviso en el
+// control para que no se duplique. Lo comparten la pantalla del operador y la
+// pestaña ASN del admin.
+async function avisarYamiNucleo(control: {
+  id: number
+  asn_id: string
+  asn_transaccion: string
+  leidos: string[] | null
+  sobrantes: string[] | null
+  cambios: CambioAsn[] | null
+  aviso_cambio_at: string | null
+}): Promise<{ ok?: true; error?: string }> {
+  if ((control.cambios ?? []).length > 0) return { error: 'El canje ya fue aplicado — la ASN está cerrada' }
+  if (control.aviso_cambio_at) return { error: 'Ya se avisó este cambio' }
+  const esperados = await imeisDeAsn(control.asn_id)
+  const r = compararLectura(esperados, control.leidos ?? [], control.sobrantes ?? [])
+  const pares = armarCambios(r.faltantes, r.sobrantes)
+  if (!pares) {
+    return { error: `Los números no cuadran: ${r.faltantes.length} faltante(s) vs ${r.sobrantes.length} sobrante(s)` }
+  }
+  const { titulo, detalle } = textoAvisoCambio(control.asn_transaccion, pares)
+  const tarea = await crearTareaBacklog(titulo, detalle, 'durante_dia')
+  if (tarea.error) return { error: tarea.error }
+  const supabase = createAdminClient()
+  await supabase.from('asn_controles').update({ aviso_cambio_at: new Date().toISOString() }).eq('id', control.id)
+  revalidatePath('/compras/envios')
+  return { ok: true }
+}
+
+/** Aviso del OPERADOR desde el link de escaneo (valida el token del link). */
+export async function avisarCambioAsnOperario(token: string, asnId: string): Promise<{ ok?: true; error?: string }> {
+  if (!(await tokenValido(token))) return { error: 'Link invalido' }
+  const supabase = createAdminClient()
+  const { data: c } = await supabase.from('asn_controles').select('*').eq('asn_id', asnId).maybeSingle()
+  if (!c) return { error: 'Todavia no hay escaneos guardados de esta ASN' }
+  if (c.estado === 'finalizado') return { error: 'Este control ya fue finalizado' }
+  return avisarYamiNucleo(c)
+}
+
+/** Aviso desde la pestaña ASN del admin, por id de control. */
+export async function avisarYamiCambio(controlId: number): Promise<{ ok?: true; error?: string }> {
+  const supabase = createAdminClient()
+  const { data: c } = await supabase.from('asn_controles').select('*').eq('id', controlId).maybeSingle()
+  if (!c) return { error: 'Control inexistente' }
+  return avisarYamiNucleo(c)
 }
 
 /**

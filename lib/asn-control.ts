@@ -62,6 +62,18 @@ export function armarCambios(faltantes: string[], sobrantes: string[]): CambioAs
   return f.map((faltante, i) => ({ faltante, sobrante: s[i] }))
 }
 
+/** Texto de la tarea de Backlog que le avisa a Yami un "equipo cambiado":
+ *  ella entra a la pestaña ASN y confirma el canje para cerrar la ASN. */
+export function textoAvisoCambio(transaccion: string, pares: CambioAsn[]): { titulo: string; detalle: string } {
+  return {
+    titulo: `Cerrar ASN ${transaccion} — equipo cambiado`,
+    detalle:
+      `El control de ingreso de la ASN ${transaccion} cerró con equipo cambiado: ` +
+      pares.map(p => `ingresó ${p.sobrante} en lugar de ${p.faltante}`).join('; ') +
+      '. Por pocas unidades no se reclama al proveedor. Confirmá el canje en GOcelular360 → Compras → Envíos → pestaña ASN (botón «Cambiar sobrantes por faltantes y cerrar»).',
+  }
+}
+
 /** Resultado EFECTIVO después del canje: cada par consume su faltante y su
  *  sobrante, y el sobrante pasa a contar como tomado. Pares que ya no aplican
  *  (datos cambiaron desde que se armó el canje) se ignoran. */

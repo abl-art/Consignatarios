@@ -12,7 +12,7 @@
 // cambiado por el proveedor — caso Nubia 862130080298518).
 
 import { useEffect, useRef, useState } from 'react'
-import { finalizarControlAsn, guardarAvanceControlAsn, type ChecklistAsn } from '@/lib/actions/asn-control'
+import { finalizarControlAsn, guardarAvanceControlAsn, avisarCambioAsnOperario, type ChecklistAsn } from '@/lib/actions/asn-control'
 import { normalizarScan, esImeiPlausible } from '@/lib/asn-control'
 
 type Flash = { tipo: 'ok' | 'nocorresponde' | 'sobrante' | 'repetido'; valor: string; modelo?: string } | null
@@ -35,6 +35,9 @@ export default function ChecklistClient({ token, checklist }: { token: string; c
   const [hecho, setHecho] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [guardado, setGuardado] = useState<Guardado>(checklist.avancePrevio ? 'guardado' : null)
+  const [avisado, setAvisado] = useState(!!checklist.avisoCambioAt)
+  const [avisando, setAvisando] = useState(false)
+  const [errAviso, setErrAviso] = useState<string | null>(null)
   const hashesLeidos = useRef(new Set<string>())
   const leidosRef = useRef(leidos)
   const sobrantesRef = useRef(sobrantes)
@@ -118,6 +121,24 @@ export default function ChecklistClient({ token, checklist }: { token: string; c
 
   const faltan = checklist.totalEsperados - leidos.length
   const conDiferencias = faltan > 0
+  // "Equipo cambiado": escaneó todo lo físico y los números cuadran — vino un
+  // IMEI por cada declarado que falta. El operador avisa a GOCUOTAS (Yami
+  // recibe la tarea por mail, entra a la ASN y confirma el cambio).
+  const equipoCambiado = sobrantes.length > 0 && faltan === sobrantes.length
+
+  const avisarCambio = async () => {
+    setAvisando(true); setErrAviso(null)
+    if (timerGuardar.current) clearTimeout(timerGuardar.current)
+    // Primero asegurar que el último escaneo esté persistido: el aviso se
+    // valida contra lo guardado en la base
+    const g = await guardarAvanceControlAsn(token, checklist.asnId, leidosRef.current, sobrantesRef.current)
+    if (g.error) { setErrAviso(g.error); setAvisando(false); return }
+    setGuardado('guardado')
+    const r = await avisarCambioAsnOperario(token, checklist.asnId)
+    if (r.error) setErrAviso(r.error)
+    else setAvisado(true)
+    setAvisando(false)
+  }
 
   const finalizar = async () => {
     if (timerGuardar.current) clearTimeout(timerGuardar.current)
@@ -201,6 +222,32 @@ export default function ChecklistClient({ token, checklist }: { token: string; c
           })}
         </div>
       </div>
+
+      {equipoCambiado && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-5 space-y-2">
+          <p className="text-sm font-semibold text-amber-900">
+            ⇄ Vino {sobrantes.length === 1 ? 'un equipo distinto' : `${sobrantes.length} equipos distintos`} a lo declarado en la ASN
+          </p>
+          <p className="text-sm text-amber-800">
+            Escaneaste todo y {faltan === 1 ? 'falta 1 IMEI declarado pero sobra 1 no declarado' : `faltan ${faltan} IMEIs declarados pero sobran ${sobrantes.length} no declarados`}:
+            los números cuadran. Avisale a GOCUOTAS así confirman el cambio y te cierran la ASN — no hace falta que la finalices vos.
+          </p>
+          {avisado ? (
+            <p className="text-sm font-semibold text-emerald-700">
+              ✓ Aviso enviado — GOCUOTAS va a confirmar el cambio y cerrar esta ASN.
+            </p>
+          ) : (
+            <button
+              onClick={avisarCambio}
+              disabled={avisando}
+              className="w-full px-5 py-3 bg-amber-600 text-white text-base font-semibold rounded-xl hover:bg-amber-700 disabled:opacity-50"
+            >
+              {avisando ? 'Avisando…' : '→ Avisar a GOCUOTAS (equipo cambiado)'}
+            </button>
+          )}
+          {errAviso && <p className="text-sm text-red-600">{errAviso}</p>}
+        </div>
+      )}
 
       <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-3">
         <textarea

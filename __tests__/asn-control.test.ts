@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizarScan, compararLectura, textoNovedadDiferencias, mergeEscaneos, esImeiPlausible, armarCambios, aplicarCambios } from '@/lib/asn-control'
+import { normalizarScan, compararLectura, textoNovedadDiferencias, mergeEscaneos, esImeiPlausible, armarCambios, aplicarCambios, textoAvisoCambio } from '@/lib/asn-control'
 
 describe('normalizarScan', () => {
   it('limpia espacios, guiones y case', () => {
@@ -112,5 +112,14 @@ describe('aplicarCambios', () => {
     expect(efectivo.faltantes).toEqual(['111'])
     expect(efectivo.sobrantes).toEqual(['999'])
     expect(efectivo.ok).toEqual(['100'])
+  })
+})
+
+describe('textoAvisoCambio', () => {
+  it('arma título y detalle con los pares del canje', () => {
+    const { titulo, detalle } = textoAvisoCambio('17844690', [{ faltante: '111', sobrante: '999' }])
+    expect(titulo).toBe('Cerrar ASN 17844690 — equipo cambiado')
+    expect(detalle).toContain('ingresó 999 en lugar de 111')
+    expect(detalle).toContain('no se reclama al proveedor')
   })
 })

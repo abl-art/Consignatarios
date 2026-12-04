@@ -3,9 +3,8 @@
 import { useState, Fragment } from 'react'
 import { useRouter } from 'next/navigation'
 import type { AsnResumen } from '@/lib/gocelular'
-import { avisarDiferenciasAsn, setMailsControlAsn, canjearSobrantesAsn, type ControlConResultado } from '@/lib/actions/asn-control'
+import { avisarDiferenciasAsn, setMailsControlAsn, canjearSobrantesAsn, avisarYamiCambio, type ControlConResultado } from '@/lib/actions/asn-control'
 import { armarCambios } from '@/lib/asn-control'
-import { crearTareaBacklog } from '@/lib/actions/backlog-operaciones'
 
 const ESTADOS: Record<string, { label: string; cls: string }> = {
   accepted: { label: 'Aceptado', cls: 'bg-green-50 text-green-700 border-green-200' },
@@ -215,19 +214,18 @@ export default function AsnTable({ asns, controles = {}, shareToken = '', mailsC
                               onClick={async (e) => {
                                 e.stopPropagation()
                                 setAvisandoYami(control.id); setError(null)
-                                const r = await crearTareaBacklog(
-                                  `Cerrar ASN ${asn.id_transaccion} — equipo cambiado`,
-                                  `El control de ingreso de la ASN ${asn.id_transaccion} cerró con equipo cambiado: ${pares.map(par => `ingresó ${par.sobrante} en lugar de ${par.faltante}`).join('; ')}. Por pocas unidades no se reclama al proveedor. El canje y el cierre están en GOcelular360 → Compras → Envíos → pestaña ASN.`,
-                                  'durante_dia',
-                                )
+                                const r = await avisarYamiCambio(control.id)
                                 if (r.error) setError(r.error)
                                 else setYamiAvisada(prev => new Set(prev).add(control.id))
+                                router.refresh()
                                 setAvisandoYami(null)
                               }}
-                              disabled={avisandoYami === control.id || yamiAvisada.has(control.id)}
+                              disabled={avisandoYami === control.id || yamiAvisada.has(control.id) || !!control.aviso_cambio_at}
                               className="px-3 py-1.5 rounded-lg border border-amber-400 text-amber-800 text-xs font-semibold hover:bg-amber-100 disabled:opacity-50"
                             >
-                              {yamiAvisada.has(control.id) ? '✓ Yami avisada' : avisandoYami === control.id ? 'Avisando…' : '→ Avisar a Yami (Backlog)'}
+                              {control.aviso_cambio_at || yamiAvisada.has(control.id)
+                                ? `✓ Yami avisada${control.aviso_cambio_at ? ` ${new Date(control.aviso_cambio_at).toLocaleDateString('es-AR')}` : ''}`
+                                : avisandoYami === control.id ? 'Avisando…' : '→ Avisar a Yami (Backlog)'}
                             </button>
                           </div>
                         </div>
