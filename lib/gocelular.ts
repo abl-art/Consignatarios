@@ -3502,13 +3502,19 @@ async function fetchStockGomarketLive(): Promise<StockWarehouseRow[]> {
 }
 
 /**
- * Pendientes de entrega de GOmarket por SKU y depósito: reservas ACTIVAS de
- * órdenes PAGAS (status firm/committed — las temporary son carritos sin pagar
- * y expiran solas, misma semántica que los pendientes de picking de GOcelular:
- * orden paga sin entregar). Alimenta las columnas Pend. GO / Pend. Andreani y
- * el Disponible real de las filas gomarket en /inventario/stock — sin esto el
- * stock físico reservado se mostraba como vendible (bug 5/12/2026, SKUs como
- * LMPH21132BN con 9 físicas y 9 reservadas figuraban 9 disponibles).
+ * Pendientes de entrega de GOmarket por SKU y depósito: reservas en 'firm' =
+ * orden PAGA que todavía no se despachó. Las otras dos NO cuentan, por la
+ * misma regla anti doble descuento de los pendientes GOcelular:
+ *  - 'temporary': carritos sin pagar, expiran solos.
+ *  - 'committed': al despachar, el sistema de Pedro hace el movimiento 'ship'
+ *    (ledger_on_hand −1) y pasa la reserva a committed EN EL MISMO instante
+ *    (verificado con el trail de movements, caso Lavarropas Enova 8kg
+ *    GM-Q8PU8K 3/12) — la unidad ya salió del físico, restarla de nuevo
+ *    daba Disponible real −1.
+ * Alimenta las columnas Pend. GO / Pend. Andreani y el Disponible real de las
+ * filas gomarket en /inventario/stock — sin esto el stock físico reservado se
+ * mostraba como vendible (bug 5/12/2026, LMPH21132BN 9 físicas/9 reservadas
+ * figuraba 9 disponibles).
  */
 async function fetchPendientesGomarketLive(): Promise<{ gocuotas: Record<string, number>; andreani: Record<string, number> }> {
   const vacio = { gocuotas: {}, andreani: {} }
@@ -3522,7 +3528,7 @@ async function fetchPendientesGomarketLive(): Promise<{ gocuotas: Record<string,
      FROM commerce_inventory_reservations res
      JOIN commerce_skus s ON s.id = res.sku_id
      JOIN commerce_inventory_locations l ON l.id = res.location_id
-     WHERE res.status IN ('firm', 'committed')
+     WHERE res.status = 'firm'
      GROUP BY 1, 2`,
   )
   const out: { gocuotas: Record<string, number>; andreani: Record<string, number> } = { gocuotas: {}, andreani: {} }
