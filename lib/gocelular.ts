@@ -3502,6 +3502,35 @@ async function fetchStockGomarketLive(): Promise<StockWarehouseRow[]> {
 }
 
 /**
+ * Pendientes de entrega de GOmarket por SKU y depósito: reservas ACTIVAS de
+ * órdenes PAGAS (status firm/committed — las temporary son carritos sin pagar
+ * y expiran solas, misma semántica que los pendientes de picking de GOcelular:
+ * orden paga sin entregar). Alimenta las columnas Pend. GO / Pend. Andreani y
+ * el Disponible real de las filas gomarket en /inventario/stock — sin esto el
+ * stock físico reservado se mostraba como vendible (bug 5/12/2026, SKUs como
+ * LMPH21132BN con 9 físicas y 9 reservadas figuraban 9 disponibles).
+ */
+async function fetchPendientesGomarketLive(): Promise<{ gocuotas: Record<string, number>; andreani: Record<string, number> }> {
+  const vacio = { gocuotas: {}, andreani: {} }
+  const pool = getPool()
+  if (!pool) return vacio
+
+  const { rows } = await pool.query<{ via: 'andreani' | 'gocuotas'; sku: string; unidades: string }>(
+    `SELECT CASE WHEN l.kind = 'andreani_wh' THEN 'andreani' ELSE 'gocuotas' END AS via,
+            s.sku,
+            SUM(res.quantity)::text AS unidades
+     FROM commerce_inventory_reservations res
+     JOIN commerce_skus s ON s.id = res.sku_id
+     JOIN commerce_inventory_locations l ON l.id = res.location_id
+     WHERE res.status IN ('firm', 'committed')
+     GROUP BY 1, 2`,
+  )
+  const out: { gocuotas: Record<string, number>; andreani: Record<string, number> } = { gocuotas: {}, andreani: {} }
+  for (const r of rows) out[r.via][r.sku] = Number(r.unidades)
+  return out
+}
+
+/**
  * PVP publicado en GOmarket por SKU (commerce_listing_skus.price, EN PESOS —
  * verificado 11/11/2026 contra listings reales: JBL Charge 6 = 521100 ✓).
  * Solo filas activas de listings published; si un SKU tuviera varios listings
@@ -4003,6 +4032,7 @@ export const fetchStockPropioDetalle = cachear(fetchStockPropioDetalleLive, 'sto
 export const fetchStockPropio = cachear(fetchStockPropioLive, 'stock-propio', CINCO_MIN)
 export const fetchAddonStock = cachear(fetchAddonStockLive, 'addon-stock', CINCO_MIN)
 export const fetchStockGomarket = cachear(fetchStockGomarketLive, 'stock-gomarket', CINCO_MIN)
+export const fetchPendientesGomarket = cachear(fetchPendientesGomarketLive, 'pendientes-gomarket', CINCO_MIN)
 export const fetchPreciosListingGomarket = cachear(fetchPreciosListingGomarketLive, 'precios-listing-gomarket', UNA_HORA)
 export const fetchAsns = cachear(fetchAsnsLive, 'asns', CINCO_MIN)
 export const fetchOrdenesPreparacion = cachear(fetchOrdenesPreparacionLive, 'ordenes-preparacion', CINCO_MIN)

@@ -1,7 +1,7 @@
 export const dynamic = 'force-dynamic'
 
 import Link from 'next/link'
-import { fetchStockPorWarehouse, fetchStockGomarket, fetchPendientesPicking } from '@/lib/gocelular'
+import { fetchStockPorWarehouse, fetchStockGomarket, fetchPendientesPicking, fetchPendientesGomarket } from '@/lib/gocelular'
 import { completarDisponibilidad } from '@/lib/disponibilidad'
 import { aplicarPedidos } from '@/lib/pedidos-pendientes'
 import { getPedidos, getProductos } from '@/lib/actions/compras'
@@ -17,10 +17,13 @@ export default async function StockPage() {
   // un pedido informado cuyas unidades ya llegaron queda hasta 24h como
   // "en tránsito" fantasma (doble conteo con el stock — caso A27/A37 19/10)
   await sincronizarIngresosGocelular()
-  const [baseRows, gomarketRows, pendientes, pedidos, productosCompras, descartes] = await Promise.all([
+  const [baseRows, gomarketRows, pendientes, pendientesGm, pedidos, productosCompras, descartes] = await Promise.all([
     fetchStockPorWarehouse(),
     fetchStockGomarket().catch(() => []),
     fetchPendientesPicking().catch(() => ({ gocuotas: {}, andreani: {} })),
+    // Reservas de órdenes GM pagas sin despachar (commerce) — el equivalente
+    // gomarket de los pendientes de picking
+    fetchPendientesGomarket().catch(() => ({ gocuotas: {}, andreani: {} })),
     getPedidos().catch(() => []),
     getProductos().catch(() => []),
     getDescartesTransito().catch(() => []),
@@ -42,7 +45,7 @@ export default async function StockPage() {
       ...r,
       negocio: negocioDe(r.sku, r.nombre, mapaNegocio),
     })),
-    ...completarDisponibilidad(aplicarDescartesTransito(aplicarPedidos(gomarketRows, porPlataforma.gomarket, { confiarTransitoBase: true }), descartes), pendientes).map((r) => ({
+    ...completarDisponibilidad(aplicarDescartesTransito(aplicarPedidos(gomarketRows, porPlataforma.gomarket, { confiarTransitoBase: true }), descartes), pendientesGm).map((r) => ({
       ...r,
       negocio: 'gomarket' as const,
       // Categoría REAL del catálogo GOmarket (heladeras, aires, notebooks…):
