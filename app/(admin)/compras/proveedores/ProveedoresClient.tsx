@@ -17,7 +17,9 @@ interface Proveedor {
   limite_cuenta_corriente: number | null
 }
 
-const TIPOS_PRODUCTO = ['Celulares', 'Tablets', 'Smartwatches', 'Parlantes', 'Auriculares', 'Kits de Seguridad']
+// Mantener en sync con CATEGORIAS de ModelosClient: un tipo que falte acá no se
+// puede asignar al proveedor y lo deja fuera de la grilla de precios de Modelos
+const TIPOS_PRODUCTO = ['Celulares', 'Tablets', 'Smartwatches', 'Parlantes', 'Auriculares', 'Accesorios', 'Kits de Seguridad']
 const MARCAS_CELULARES = ['Motorola', 'Samsung', 'Nubia', 'Xiaomi', 'Honor']
 const PLAZOS_OPTIONS = [
   '30 días',
