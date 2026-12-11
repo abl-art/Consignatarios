@@ -1,6 +1,11 @@
 'use server'
 
 import { getPool } from '@/lib/db-pool'
+import { fetchPedidosGomarket, fetchPedidosGomarketRaw } from '@/lib/gocelular'
+import type { PedidoGomarket } from '@/lib/envios-gomarket'
+import {
+  armarReporteWarehouseGomarket, combinarReportesWarehouse, parseNegocioWarehouse, type NegocioWarehouse,
+} from '@/lib/warehouse-gomarket'
 
 export interface EtapaPromedio {
   minutos: number | null
@@ -79,7 +84,7 @@ function promedio(valores: number[]): EtapaPromedio {
  * - Serie de expedidos: historia completa por día de expedición, independiente
  *   del período (el gráfico muestra "desde que empezamos").
  */
-export async function getWarehouseReport(desdeISO: string, hastaISO: string): Promise<WarehouseReport> {
+async function getWarehouseReportGocelular(desdeISO: string, hastaISO: string): Promise<WarehouseReport> {
   const vacio: WarehouseReport = {
     snapshot: {
       enCola: { cantidad: 0, promHoras: null, maxHoras: null, vencidos: 0 },
@@ -340,4 +345,41 @@ export async function getWarehouseReport(desdeISO: string, hastaISO: string): Pr
   } finally {
     client.release()
   }
+}
+
+/**
+ * Reporte del warehouse según el negocio. El default 'gocelular' deja intacto
+ * al informe diario (lib/actions/informe-diario.ts). Si la lectura de GOmarket
+ * falla en 'total', se devuelve igual el reporte de GOcelular.
+ */
+export async function getWarehouseReport(
+  desdeISO: string,
+  hastaISO: string,
+  negocio: NegocioWarehouse = 'gocelular',
+): Promise<WarehouseReport> {
+  const modo = parseNegocioWarehouse(negocio)
+  if (modo === 'gocelular') return getWarehouseReportGocelular(desdeISO, hastaISO)
+
+  const gomarket = async (): Promise<WarehouseReport> =>
+    armarReporteWarehouseGomarket(await fetchPedidosGomarketRaw(), desdeISO, hastaISO, new Date().toISOString())
+
+  if (modo === 'gomarket') return gomarket()
+
+  const [gocelular, gm] = await Promise.allSettled([getWarehouseReportGocelular(desdeISO, hastaISO), gomarket()])
+  if (gocelular.status === 'rejected') throw gocelular.reason
+  if (gm.status === 'rejected') {
+    // Sin datos del cliente: solo el motivo técnico
+    console.error('[warehouse] falló la lectura de GOmarket, se muestra solo GOcelular:', gm.reason instanceof Error ? gm.reason.message : 'error desconocido')
+    return gocelular.value
+  }
+  return combinarReportesWarehouse(gocelular.value, gm.value)
+}
+
+/**
+ * Pedidos GOmarket con su etapa de despacho (tabla de la pestaña). Incluye
+ * nombre, DNI y teléfono del cliente: no loguear. Igual que getWarehouseReport,
+ * el acceso lo controla el middleware de la sección admin.
+ */
+export async function getPedidosGomarket(): Promise<PedidoGomarket[]> {
+  return fetchPedidosGomarket()
 }

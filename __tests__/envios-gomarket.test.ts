@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { raw } from './helpers/pedido-gomarket-raw'
-import { etapaDe, expedidoEstimadoDe, armarPedidosGomarket, contarPorEtapa } from '@/lib/envios-gomarket'
+import { etapaDe, expedidoEstimadoDe, armarPedidosGomarket, contarPorEtapa, filtrarPedidosGomarket } from '@/lib/envios-gomarket'
 
 describe('envios-gomarket', () => {
   it('etapas del embudo', () => {
@@ -82,5 +82,32 @@ describe('envios-gomarket', () => {
       expect(p.demoraEntrega).toBe(true)
       expect(p.etapaDesde).toBe('2026-11-25T12:00:00Z')
     })
+  })
+})
+
+describe('filtrarPedidosGomarket', () => {
+  const AHORA = '2026-12-11T15:00:00Z'
+  const pedidos = armarPedidosGomarket([
+    raw({ orderNumber: 'A', groupStatus: 'accepted', acceptedAt: '2026-12-10T10:00:00Z' }),
+    raw({ orderNumber: 'B', groupStatus: 'delivered', deliveredAt: '2026-12-05T10:00:00Z' }),
+    raw({ orderNumber: 'C', groupStatus: 'delivered', deliveredAt: '2026-10-01T10:00:00Z' }),
+    raw({ orderNumber: 'D', groupStatus: 'cancelled', paidAt: '2026-09-01T10:00:00Z', holdReleasedAt: null }),
+    raw({ orderNumber: 'E', groupStatus: 'cancelled', paidAt: '2026-12-09T10:00:00Z', holdReleasedAt: null }),
+  ], AHORA)
+  const nums = (r: { orderNumber: string }[]) => r.map(p => p.orderNumber).sort()
+
+  it('sin etapa: oculta entregados y cancelados de hace más de 30 días', () => {
+    expect(nums(filtrarPedidosGomarket(pedidos, { etapa: null, verHistoricos: false }, AHORA))).toEqual(['A', 'B', 'E'])
+  })
+  it('verHistoricos muestra todo', () => {
+    expect(nums(filtrarPedidosGomarket(pedidos, { etapa: null, verHistoricos: true }, AHORA))).toEqual(['A', 'B', 'C', 'D', 'E'])
+  })
+  it('con etapa: filtra por esa etapa y respeta la ocultación', () => {
+    expect(nums(filtrarPedidosGomarket(pedidos, { etapa: 'entregado', verHistoricos: false }, AHORA))).toEqual(['B'])
+    expect(nums(filtrarPedidosGomarket(pedidos, { etapa: 'entregado', verHistoricos: true }, AHORA))).toEqual(['B', 'C'])
+  })
+  it('las etapas en curso nunca se ocultan por antigüedad', () => {
+    const viejo = armarPedidosGomarket([raw({ orderNumber: 'V', groupStatus: 'accepted', acceptedAt: '2026-08-01T10:00:00Z' })], AHORA)
+    expect(filtrarPedidosGomarket(viejo, { etapa: null, verHistoricos: false }, AHORA)).toHaveLength(1)
   })
 })

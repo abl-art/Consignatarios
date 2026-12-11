@@ -175,3 +175,24 @@ export function contarPorEtapa(pedidos: PedidoGomarket[]): Record<EtapaGomarket,
   for (const p of pedidos) cuenta[p.etapa]++
   return cuenta
 }
+
+/** Días tras los cuales un pedido entregado o cancelado se considera histórico. */
+export const DIAS_HISTORICO = 30
+
+/**
+ * Pedidos visibles en la tabla: filtra por etapa (null = todas) y oculta, salvo
+ * que se pidan los históricos, los entregados/cancelados cuyo hito (etapaDesde)
+ * es de hace más de DIAS_HISTORICO días.
+ */
+export function filtrarPedidosGomarket(
+  pedidos: PedidoGomarket[],
+  { etapa, verHistoricos }: { etapa: EtapaGomarket | null; verHistoricos: boolean },
+  ahoraISO: string,
+): PedidoGomarket[] {
+  const corte = new Date(ahoraISO).getTime() - DIAS_HISTORICO * MS_DIA
+  return pedidos.filter(p => {
+    if (etapa && p.etapa !== etapa) return false
+    const cerrado = p.etapa === 'entregado' || p.etapa === 'cancelado'
+    return verHistoricos || !cerrado || new Date(p.etapaDesde).getTime() >= corte
+  })
+}
