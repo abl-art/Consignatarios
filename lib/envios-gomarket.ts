@@ -196,3 +196,41 @@ export function filtrarPedidosGomarket(
     return verHistoricos || !cerrado || new Date(p.etapaDesde).getTime() >= corte
   })
 }
+
+export interface PedidosGomarketPorTab {
+  alertas: PedidoGomarket[]
+  demorasPreparacion: PedidoGomarket[]
+  demoras: PedidoGomarket[]
+  arrepentimientos: PedidoGomarket[]
+  /** Cantidades que suman a los badges de cada pestaña. */
+  pendientes: { alertas: number; demorasPreparacion: number; demoras: number; arrepentimientos: number }
+}
+
+/**
+ * Qué pedidos GOmarket van en cada pestaña de Envíos. Demoras de entrega
+ * excluye los tracking descartados a mano; Arrepentimientos lista también los
+ * resueltos pero con los pendientes arriba (orden estable), y solo los
+ * pendientes suman al badge.
+ */
+export function pedidosGomarketPorTab(pedidos: PedidoGomarket[], descartadas: Set<string>): PedidosGomarketPorTab {
+  const alertas = pedidos.filter(p => p.requiereAtencion)
+  const demorasPreparacion = pedidos.filter(p => p.demoraPreparacion)
+  const demoras = pedidos.filter(p => p.demoraEntrega && !(p.tracking && descartadas.has(p.tracking)))
+  const conArrep = pedidos.filter(p => p.arrepentimiento !== null)
+  const arrepentimientos = [
+    ...conArrep.filter(p => p.arrepentimiento === 'pendiente'),
+    ...conArrep.filter(p => p.arrepentimiento !== 'pendiente'),
+  ]
+  return {
+    alertas,
+    demorasPreparacion,
+    demoras,
+    arrepentimientos,
+    pendientes: {
+      alertas: alertas.length,
+      demorasPreparacion: demorasPreparacion.length,
+      demoras: demoras.length,
+      arrepentimientos: conArrep.filter(p => p.arrepentimiento === 'pendiente').length,
+    },
+  }
+}

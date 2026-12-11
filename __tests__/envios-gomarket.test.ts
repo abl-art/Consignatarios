@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { raw } from './helpers/pedido-gomarket-raw'
-import { etapaDe, expedidoEstimadoDe, armarPedidosGomarket, contarPorEtapa, filtrarPedidosGomarket } from '@/lib/envios-gomarket'
+import { etapaDe, expedidoEstimadoDe, armarPedidosGomarket, contarPorEtapa, filtrarPedidosGomarket, pedidosGomarketPorTab, type PedidoGomarket } from '@/lib/envios-gomarket'
 
 describe('envios-gomarket', () => {
   it('etapas del embudo', () => {
@@ -109,5 +109,56 @@ describe('filtrarPedidosGomarket', () => {
   it('las etapas en curso nunca se ocultan por antigüedad', () => {
     const viejo = armarPedidosGomarket([raw({ orderNumber: 'V', groupStatus: 'accepted', acceptedAt: '2026-08-01T10:00:00Z' })], AHORA)
     expect(filtrarPedidosGomarket(viejo, { etapa: null, verHistoricos: false }, AHORA)).toHaveLength(1)
+  })
+})
+
+describe('pedidosGomarketPorTab', () => {
+  const base = armarPedidosGomarket([raw({ orderNumber: 'X' })], '2026-12-11T15:00:00Z')[0]
+  // Sin ninguna marca salvo las que pida cada caso
+  const ped = (orderNumber: string, sobre: Partial<PedidoGomarket>): PedidoGomarket => ({
+    ...base, orderNumber, requiereAtencion: false, demoraPreparacion: false, demoraEntrega: false, arrepentimiento: null, tracking: null, ...sobre,
+  })
+  const nums = (l: PedidoGomarket[]) => l.map(p => p.orderNumber)
+
+  it('reparte cada pedido a su pestaña según sus marcas', () => {
+    const r = pedidosGomarketPorTab([
+      ped('A', { requiereAtencion: true }),
+      ped('P', { demoraPreparacion: true }),
+      ped('D', { demoraEntrega: true, tracking: 'T1' }),
+      ped('R', { arrepentimiento: 'pendiente' }),
+      ped('N', {}),
+    ], new Set())
+    expect(nums(r.alertas)).toEqual(['A'])
+    expect(nums(r.demorasPreparacion)).toEqual(['P'])
+    expect(nums(r.demoras)).toEqual(['D'])
+    expect(nums(r.arrepentimientos)).toEqual(['R'])
+  })
+
+  it('demoras excluye los tracking descartados; sin tracking no se descarta', () => {
+    const r = pedidosGomarketPorTab([
+      ped('D1', { demoraEntrega: true, tracking: 'T1' }),
+      ped('D2', { demoraEntrega: true, tracking: 'T2' }),
+      ped('D3', { demoraEntrega: true, tracking: null }),
+    ], new Set(['T1']))
+    expect(nums(r.demoras)).toEqual(['D2', 'D3'])
+    expect(r.pendientes.demoras).toBe(2)
+  })
+
+  it('arrepentimientos: pendientes arriba, orden estable; el badge cuenta solo pendientes', () => {
+    const r = pedidosGomarketPorTab([
+      ped('R1', { arrepentimiento: 'resuelto' }),
+      ped('R2', { arrepentimiento: 'pendiente' }),
+      ped('R3', { arrepentimiento: 'resuelto' }),
+      ped('R4', { arrepentimiento: 'pendiente' }),
+    ], new Set())
+    expect(nums(r.arrepentimientos)).toEqual(['R2', 'R4', 'R1', 'R3'])
+    expect(r.pendientes.arrepentimientos).toBe(2)
+  })
+
+  it('pendientes de alertas y demoras de preparación son el total de cada lista', () => {
+    const r = pedidosGomarketPorTab([
+      ped('A', { requiereAtencion: true }), ped('B', { requiereAtencion: true, demoraPreparacion: true }),
+    ], new Set())
+    expect(r.pendientes).toMatchObject({ alertas: 2, demorasPreparacion: 1, demoras: 0, arrepentimientos: 0 })
   })
 })

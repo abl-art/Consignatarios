@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buscarEnvios, type FuentesBusqueda } from '@/lib/buscador-envios'
+import { buscarEnvios, LABEL_TAB, type FuentesBusqueda } from '@/lib/buscador-envios'
 
 function fuentes(sobre: Partial<FuentesBusqueda> = {}): FuentesBusqueda {
   return {
@@ -10,6 +10,7 @@ function fuentes(sobre: Partial<FuentesBusqueda> = {}): FuentesBusqueda {
     siniestros: [],
     siniestrosWh: [],
     regresos: [],
+    pedidosGomarket: [],
     ...sobre,
   }
 }
@@ -133,5 +134,19 @@ describe('pendiente de regreso en el buscador', () => {
   it('los recibidos se marcan en el estado', () => {
     const r = buscarEnvios('SO-WXCWYW', fuentes({ regresos: [{ ...regreso, recibido: true }] }))
     expect(r[0].estado).toContain('recibido')
+  })
+
+  it('encuentra un pedido GOmarket por número, DNI o tracking', () => {
+    const f = fuentes({ pedidosGomarket: [{ orderNumber: 'GM-HQ6ACT', cliente: 'Juan Pérez', dni: '30111222', tracking: '360003288505280', productos: '1× JBL Go 5', etapa: 'Aceptado' }] })
+    for (const q of ['GM-HQ6ACT', 'gm-hq6act', '30111222', '360003288505280']) {
+      const r = buscarEnvios(q, f)
+      expect(r).toHaveLength(1)
+      expect(r[0].tab).toBe('warehouse')
+      expect(r[0].accion).toBeNull()
+    }
+  })
+
+  it('la etiqueta de la pestaña warehouse es Warehouse Andreani · GOmarket', () => {
+    expect(LABEL_TAB.warehouse).toBe('Warehouse Andreani · GOmarket')
   })
 })
