@@ -65,9 +65,10 @@ export const SQL_IDS_NUESTROS = CLIENT_IDS_NUESTROS.map(id => `'${id}'`).join(',
  * Exclusión de GOmarket para queries de VENTAS sobre la réplica gocuotas_orders:
  * sus ventas salen de commerce_orders, así que sin esto se duplican cuando la
  * réplica sincronice el client. `col` ya viene casteada a text por el caller.
+ * IS DISTINCT FROM (no <>): un client_id NULL sigue contando como tercero.
  * NO usar en queries financieras (cuotas, PD/DPD, vintage): esas lo incluyen.
  */
-export const SQL_SIN_GOMARKET = (col: string) => `${col} <> '${CLIENT_ID_GOMARKET}'`
+export const SQL_SIN_GOMARKET = (col: string) => `${col} IS DISTINCT FROM '${CLIENT_ID_GOMARKET}'`
 
 export type Unidad = 'gocelular' | 'gomarket' | 'terceros'
 

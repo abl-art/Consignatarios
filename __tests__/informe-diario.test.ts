@@ -486,9 +486,8 @@ describe('sqlVentasDiaPorCanal', () => {
   })
 
   it('GOmarket no cae en terceros: el universo es solo propia + terceros', () => {
-    expect(sql).toContain(
-      "AND (o.client_id::text IN ('2026134', '2461631') OR o.client_id::text NOT IN ('2026134', '2461631', '7110111'))"
-    )
+    expect(sql).toContain("AND o.client_id::text IS DISTINCT FROM '7110111'")
+    expect(sql).not.toContain('NOT IN')
   })
 
   it('aplica la condición de fecha recibida y excluye órdenes anuladas', () => {

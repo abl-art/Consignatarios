@@ -75,5 +75,5 @@ it('SQL_IDS_NUESTROS', () => {
 })
 
 it('SQL_SIN_GOMARKET', () => {
-  expect(SQL_SIN_GOMARKET('o.client_id::text')).toBe("o.client_id::text <> '7110111'")
+  expect(SQL_SIN_GOMARKET('o.client_id::text')).toBe("o.client_id::text IS DISTINCT FROM '7110111'")
 })
