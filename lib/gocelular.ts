@@ -1,7 +1,7 @@
 import { unstable_cache } from 'next/cache'
 import { getPool, getGocuotasPool } from './db-pool'
 import type { VentaMensualDim, PuntoMensual } from './proyeccion-ventas'
-import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, SQL_IDS_TODOS, SQL_IDS_PROPIOS, CLIENTES_TODOS, sqlCondicionClientes, type FiltroClientes } from './client-ids'
+import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, SQL_IDS_TODOS, SQL_IDS_PROPIOS, SQL_IDS_NUESTROS, SQL_SIN_GOMARKET, esTercero as esTerceroClient, CLIENTES_TODOS, sqlCondicionClientes, type FiltroClientes } from './client-ids'
 import type { OrdenDeDni } from './arrepentimientos'
 import type { VentaAsegurable } from './seguros'
 
@@ -131,6 +131,7 @@ export async function fetchVentasHoy(): Promise<VentaDiaria[]> {
        FROM gocuotas_orders go
        WHERE go.order_discarded_at IS NULL
          AND go.created_at::date = CURRENT_DATE
+         AND ${SQL_SIN_GOMARKET('go.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
        GROUP BY go.store_name, go.client_id
        ORDER BY ventas DESC`
     )
@@ -162,6 +163,7 @@ async function fetchVentasUlt30dLive(): Promise<VentaDiaria[]> {
        WHERE go.order_discarded_at IS NULL
          AND go.created_at::date >= CURRENT_DATE - 30
          AND go.created_at::date < CURRENT_DATE
+         AND ${SQL_SIN_GOMARKET('go.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
        GROUP BY go.store_name, go.client_id`
     )
     return res.rows.map((r) => ({
@@ -243,6 +245,7 @@ async function fetchVentasGomarketPorProductoLive(): Promise<VentaGomarketProduc
 }
 
 import { armarAsns, armarAsnsGomarket, unirAsns, type AsnResumen } from './asn'
+import { armarPedidosGomarket, type PedidoGomarket, type PedidoGomarketRaw } from './envios-gomarket'
 import { armarAlertasEnvios, type AlertaEnvio, type AlertaEnvioRaw } from './alertas-envios'
 import { armarComprasMismoDia, type CasoMismoDia, type StoreMismoDia } from './compras-mismo-dia'
 import { armarRescates, type Rescate, type RescateRaw, type SeguimientoRescate } from './rescates'
@@ -938,7 +941,7 @@ async function fetchContracargosLive(clientes?: FiltroClientes): Promise<Contrac
   const gocelularPool = getPool()
   if (!gocuotasPool) return { monto_contracargos: 0, monto_total_ventas: 0, porcentaje: 0, cantidad: 0, ordenes_afectadas: 0 }
 
-  // Filtro opcional por canal (propia = lista, terceros = NOT IN propios);
+  // Filtro opcional por canal (propia = lista, terceros = NOT IN nuestros (propios + GOmarket));
   // sin argumento = todos los clients
   const numeros = (ids: string[]) => ids.filter(id => /^\d+$/.test(id))
   let clientFilter = ''
@@ -954,9 +957,12 @@ async function fetchContracargosLive(clientes?: FiltroClientes): Promise<Contrac
 
   const gocuotasClient = await gocuotasPool.connect()
   try {
-    // Get GOcelular store IDs from GOcuotas
+    // Get GOcelular store IDs from GOcuotas. GOmarket se suma por los stores de su
+    // client_id (la tienda se llama "GOmarket 2.2" y no matchea '%gocelular%'); se evita
+    // el OR sobre orders porque duplicaba el tiempo de la consulta (medido 11/12/2026).
     const storesRes = await gocuotasClient.query<{ id: string }>(
-      "SELECT id FROM stores WHERE LOWER(name) LIKE '%gocelular%'"
+      "SELECT id FROM stores WHERE LOWER(name) LIKE '%gocelular%' UNION SELECT DISTINCT store_id AS id FROM orders WHERE client_id = $1",
+      [Number(CLIENT_ID_GOMARKET)]
     )
     const storeIds = storesRes.rows.map(r => Number(r.id))
     if (storeIds.length === 0) return { monto_contracargos: 0, monto_total_ventas: 0, porcentaje: 0, cantidad: 0, ordenes_afectadas: 0 }
@@ -1026,6 +1032,9 @@ async function fetchContracargosLive(clientes?: FiltroClientes): Promise<Contrac
 // Order IDs con contracargo (para marcar como incobrable en Vintage/DPD)
 // ---------------------------------------------------------------------------
 
+// GOmarket se suma por los stores de su client_id (la tienda se llama "GOmarket 2.2" y
+// no matchea '%gocelular%'); se evita el OR sobre orders porque duplicaba el tiempo de
+// la consulta (medido 11/12/2026).
 async function fetchOrderIdsConContracargoLive(): Promise<string[]> {
   const gocuotasPool = getGocuotasPool()
   if (!gocuotasPool) return []
@@ -1037,7 +1046,8 @@ async function fetchOrderIdsConContracargoLive(): Promise<string[]> {
        FROM chargebacks c
        JOIN installments i ON c.chargebackeable_id = i.id AND c.chargebackeable_type = 'Installment'
        JOIN orders o ON i.order_id = o.id
-       WHERE o.store_id IN (SELECT id FROM stores WHERE LOWER(name) LIKE '%gocelular%')`
+       WHERE o.store_id IN (SELECT id FROM stores WHERE LOWER(name) LIKE '%gocelular%' UNION SELECT DISTINCT store_id FROM orders WHERE client_id = $1)`,
+      [Number(CLIENT_ID_GOMARKET)]
     )
     return res.rows.map(r => String(r.order_id))
   } finally {
@@ -1132,6 +1142,7 @@ async function fetchVentasHistoricasLive(): Promise<VentaHistorica[]> {
       FROM gocuotas_orders o
       WHERE o.order_delivered_at IS NOT NULL
         AND o.order_discarded_at IS NULL
+        AND ${SQL_SIN_GOMARKET('o.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
       GROUP BY 1, 2, 3
       ORDER BY 1`
     )
@@ -1572,6 +1583,7 @@ async function fetchVentasTercerosLive(): Promise<VentaTercero[]> {
        FROM gocuotas_orders o
        WHERE o.order_delivered_at IS NOT NULL
          AND o.order_discarded_at IS NULL
+         AND ${SQL_SIN_GOMARKET('o.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
        GROUP BY o.store_name, o.client_id, fecha
        ORDER BY fecha DESC`
     )
@@ -2559,14 +2571,14 @@ async function fetchAlertasTiendaDNILive(): Promise<AlertaTiendaDNI[]> {
 
   const client = await pool.connect()
   try {
-    // Solo terceros (excluir client_ids propios)
+    // Solo terceros (excluir client_ids nuestros: GOcelular y GOmarket)
     const res = await client.query<{
       store_name: string; client_id: string; user_dni: string; user_name: string; ordenes: string; bloqueados: string
     }>(
       `WITH multi AS (
         SELECT user_dni FROM gocuotas_orders
         WHERE order_delivered_at IS NOT NULL AND order_discarded_at IS NULL AND user_dni IS NOT NULL
-          AND client_id::text NOT IN (${SQL_IDS_PROPIOS})
+          AND client_id::text NOT IN (${SQL_IDS_NUESTROS})
         GROUP BY user_dni HAVING COUNT(*) >= 2
       )
       SELECT o.store_name, o.client_id::text AS client_id,
@@ -2577,7 +2589,7 @@ async function fetchAlertasTiendaDNILive(): Promise<AlertaTiendaDNI[]> {
       JOIN multi m ON o.user_dni = m.user_dni
       LEFT JOIN devices d ON d.order_id = o.order_id::text
       WHERE o.order_delivered_at IS NOT NULL AND o.order_discarded_at IS NULL
-        AND o.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+        AND o.client_id::text NOT IN (${SQL_IDS_NUESTROS})
       GROUP BY o.store_name, o.client_id, o.user_dni, o.user_name
       ORDER BY o.store_name, COUNT(*) DESC`
     )
@@ -2644,7 +2656,7 @@ async function fetchComprasMismoDiaLive(): Promise<StoreMismoDia[]> {
         LEFT JOIN dev d ON d.order_id = o.order_id::text
         WHERE o.order_delivered_at IS NOT NULL AND o.order_discarded_at IS NULL
           AND o.user_dni IS NOT NULL AND o.store_name IS NOT NULL
-          AND o.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+          AND o.client_id::text NOT IN (${SQL_IDS_NUESTROS})
       )
       SELECT store_name, client_id, user_dni, MAX(user_name) AS user_name, fecha::text AS fecha,
         COUNT(DISTINCT order_id)::text AS ordenes, ROUND(SUM(monto))::text AS monto,
@@ -2718,7 +2730,7 @@ async function fetchAlertasSinImeiLive(): Promise<AlertaSinImeiTienda[]> {
                      WHERE gi.order_id = o.order_id
                        AND gi.installment_collected_at IS NOT NULL))
         AND o.order_discarded_at IS NULL
-        AND o.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+        AND o.client_id::text NOT IN (${SQL_IDS_NUESTROS})
         AND d.imei IS NULL
       ORDER BY o.store_name, o.order_created_at DESC`
     )
@@ -2753,7 +2765,7 @@ async function fetchAlertasSinImeiLive(): Promise<AlertaSinImeiTienda[]> {
                       WHERE gi.order_id = o.order_id
                         AND gi.installment_collected_at IS NOT NULL))
          AND o.order_discarded_at IS NULL
-         AND o.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+         AND o.client_id::text NOT IN (${SQL_IDS_NUESTROS})
        GROUP BY o.store_name`
     )
     for (const r of totRes.rows) {
@@ -2830,8 +2842,8 @@ async function fetchAlertaCuotasPagadasLive(): Promise<AlertaCuotasPagadas> {
       userName: r.user_name ?? '',
       storeName: r.store_name,
       clientId: r.client_id,
-      // Regla de canales: todo client que no es propio es tercero
-      esTercero: !CLIENT_IDS_PROPIOS.includes(r.client_id),
+      // Regla de canales: todo client que no es nuestro (GOcelular ni GOmarket) es tercero
+      esTercero: esTerceroClient(r.client_id),
       totalCuotas: Number(r.total_cuotas),
       fechaOrden: r.fecha_orden?.slice(0, 10) ?? '',
       fechaUltimoPago: r.fecha_ultimo_pago?.slice(0, 10) ?? '',
@@ -3054,7 +3066,7 @@ async function fetchTiempoAsignacionLive(): Promise<TiempoAsignacionTienda[]> {
         AND go.order_delivered_at IS NOT NULL
         AND d.created_at > go.order_delivered_at
         AND (d.is_test_device = false OR d.is_test_device IS NULL)
-        AND go.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+        AND go.client_id::text NOT IN (${SQL_IDS_NUESTROS})
         AND go.order_delivered_at >= CURRENT_DATE - 90
       GROUP BY go.store_name, go.client_id
       ORDER BY COUNT(*) DESC`
@@ -3122,7 +3134,7 @@ async function fetchOrdenesConImeiLive(): Promise<OrdenConImei[]> {
                      WHERE gi.order_id = go.order_id
                        AND gi.installment_collected_at IS NOT NULL))
         AND go.order_discarded_at IS NULL
-        AND go.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+        AND go.client_id::text NOT IN (${SQL_IDS_NUESTROS})
         AND (d.is_test_device = false OR d.is_test_device IS NULL)
       ORDER BY COALESCE(go.order_delivered_at, go.order_created_at) DESC`
     )
@@ -3566,6 +3578,76 @@ async function fetchPendientesGomarketLive(): Promise<{ gocuotas: Record<string,
   for (const r of rows) out[r.via][r.sku] = Number(r.unidades)
   return out
 }
+
+/**
+ * Pedidos GOmarket para la sección Envíos: una fila por grupo de despacho
+ * (o por orden paga sin grupo todavía). Historia completa: GOmarket vende desde
+ * el 14/11/2026 y la serie de expedidos necesita todo. Solo lectura.
+ * Cuando el volumen crezca (decenas de miles de grupos), mover los agregados
+ * del reporte a SQL en vez de traer todas las filas.
+ */
+export async function fetchPedidosGomarket(ahora: Date = new Date()): Promise<PedidoGomarket[]> {
+  const rows = await fetchPedidosGomarketRaw()
+  return armarPedidosGomarket(rows, ahora.toISOString())
+}
+
+// Solo la query se cachea: `ahora` cambia en cada llamada y rompería la clave
+export const fetchPedidosGomarketRaw = cachear(async (): Promise<PedidoGomarketRaw[]> => {
+  const pool = getPool()
+  if (!pool) return []
+
+  type Fila = Omit<PedidoGomarketRaw, 'resendCount' | 'items' | 'productos'> & {
+    resendCount: number | string | null
+    items: { titulo: string; cantidad: number | string }[] | null
+  }
+  const client = await pool.connect()
+  try {
+    const { rows } = await client.query<Fila>(
+      `SELECT o.order_number AS "orderNumber", o.status::text AS "orderStatus",
+              o.attention_previous_status::text AS "attentionPreviousStatus",
+              o.attention_reason AS "attentionReason",
+              o.customer_name AS "clienteNombre", o.customer_dni AS "clienteDni",
+              o.delivery_type::text AS "deliveryType",
+              o.paid_at::text AS "paidAt", o.hold_released_at::text AS "holdReleasedAt",
+              o.gocuotas_order_id::text AS "gocuotasOrderId",
+              o.withdrawal_requested_at::text AS "withdrawalRequestedAt",
+              o.withdrawal_cleared_at::text AS "withdrawalClearedAt",
+              g.id::text AS "groupId", g.status::text AS "groupStatus",
+              g.resend_count AS "resendCount", l.kind::text AS deposito,
+              a.orden_wh AS "ordenWh", a.tracking,
+              a.sent_at::text AS "sentAt", a.accepted_at::text AS "acceptedAt",
+              a.picking_at::text AS "pickingAt", a.expedido_at::text AS "expedidoAt",
+              a.admitted_at::text AS "admittedAt", a.delivered_at::text AS "deliveredAt",
+              g.status_changed_at::text AS "statusChangedAt",
+              COALESCE(gr.items, od.items, '[]'::jsonb) AS items
+       FROM commerce_orders o
+       LEFT JOIN commerce_fulfillment_groups g ON g.order_id = o.id
+       LEFT JOIN commerce_fulfillment_attempts a ON a.id = g.current_attempt_id
+       LEFT JOIN commerce_inventory_locations l ON l.id = g.location_id
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(jsonb_build_object('titulo', oi.title, 'cantidad', gi.quantity)) AS items
+         FROM commerce_fulfillment_group_items gi
+         JOIN commerce_order_items oi ON oi.id = gi.order_item_id
+         WHERE gi.group_id = g.id
+       ) gr ON true
+       LEFT JOIN LATERAL (
+         -- orden paga sin grupo de despacho todavía: sus ítems salen de la orden
+         SELECT jsonb_agg(jsonb_build_object('titulo', oi.title, 'cantidad', oi.quantity)) AS items
+         FROM commerce_order_items oi
+         WHERE g.id IS NULL AND oi.order_id = o.id
+       ) od ON true
+       WHERE o.paid_at IS NOT NULL`
+    )
+    return rows.map(r => ({
+      ...r,
+      resendCount: Number(r.resendCount ?? 0),
+      items: (r.items ?? []).map(i => ({ titulo: i.titulo, cantidad: Number(i.cantidad) })),
+      productos: null,
+    }))
+  } finally {
+    client.release()
+  }
+}, 'pedidos-gomarket', CINCO_MIN)
 
 /**
  * PVP publicado en GOmarket por SKU (commerce_listing_skus.price, EN PESOS —

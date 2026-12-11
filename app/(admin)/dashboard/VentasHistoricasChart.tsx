@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useMemo } from 'react'
+import { CLIENT_IDS_PROPIOS } from '@/lib/client-ids'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 
 interface VentaHistorica {
@@ -11,8 +12,6 @@ interface VentaHistorica {
   monto: number
   negocio: 'gocelular' | 'gomarket'
 }
-
-const CLIENT_IDS_PROPIOS = ['2026134', '2461631']
 
 interface StorePrefix {
   nombre: string

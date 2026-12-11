@@ -11,7 +11,8 @@ import { getPool, getSupabasePool } from '@/lib/db-pool'
 import { requierePermiso } from '@/lib/permisos-server'
 import { CLIENTES_TODOS, sqlCondicionClientes } from '@/lib/client-ids'
 import { sqlFiltrosIndicadores } from '@/lib/bloqueo'
-import { resolverFiltro, fetchPDIndicadores, fetchVintageAnalysis } from './finanzas'
+import { resolverFiltro, fetchPDIndicadores, fetchVintageAnalysis, gomarketSincronizado } from './finanzas'
+import { filtrosDeCanal, AVISO_GOMARKET_NO_SINCRONIZADO } from '@/lib/indicadores-canal'
 import { fetchOrderIdsConContracargo } from '@/lib/gocelular'
 import {
   MAX_ORDENES_COSECHA,
@@ -61,9 +62,17 @@ async function resolverMiembros(def: DefCosecha): Promise<ResultadoMiembros> {
   const errorValidacion = validarDefCosecha(def)
   if (errorValidacion) return { ok: false, error: errorValidacion }
 
+  // Guard del server (el botón deshabilitado del form no alcanza): sin
+  // GOmarket en la réplica no se puede armar ni crear su cosecha.
+  if (def.filtros.canal === 'gomarket' && !(await gomarketSincronizado())) {
+    return { ok: false, error: AVISO_GOMARKET_NO_SINCRONIZADO }
+  }
+
   const pool = getPool()
   if (!pool) return { ok: false, error: 'No se pudo conectar a la base de GOcelular' }
 
+  // resolverFiltro arma los clientes con clientesDeCanal: GOmarket = su lista
+  // explícita de client_ids, nunca una consulta sin acotar.
   const { clientes, filtros } = await resolverFiltro(def.filtros)
   const condClientes = sqlCondicionClientes(clientes, 'o.client_id::text')
   if (!condClientes) return { ok: false, error: 'La cosecha no tiene órdenes para esos filtros' }
@@ -76,7 +85,9 @@ async function resolverMiembros(def: DefCosecha): Promise<ResultadoMiembros> {
 
     // Estado Trustonic actual: multi-select contra la whitelist — la orden
     // entra si ALGÚN device matchea.
-    const estadosElegidos = (def.filtros.trustonic ?? []).filter(
+    // GOmarket no tiene devices: se saltean los EXISTS contra devices.
+    const admite = filtrosDeCanal(def.filtros.canal)
+    const estadosElegidos = (admite.trustonic ? def.filtros.trustonic ?? [] : []).filter(
       (e): e is (typeof ESTADOS_TRUSTONIC)[number] => (ESTADOS_TRUSTONIC as readonly string[]).includes(e)
     )
     if (estadosElegidos.length > 0) {
@@ -87,7 +98,7 @@ async function resolverMiembros(def: DefCosecha): Promise<ResultadoMiembros> {
     }
 
     // Modelos: labels normalizados elegidos → variantes crudas de devices.model
-    const modelosElegidos = def.filtros.modelos ?? []
+    const modelosElegidos = admite.modelos ? def.filtros.modelos ?? [] : []
     if (modelosElegidos.length > 0) {
       const modelosRes = await client.query<{ model: string; n: number }>(
         `SELECT model, COUNT(*)::int AS n FROM devices WHERE model IS NOT NULL GROUP BY 1`

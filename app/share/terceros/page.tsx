@@ -2,7 +2,8 @@ export const dynamic = 'force-dynamic'
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { formatearMoneda } from '@/lib/utils'
-import { fetchVentasTerceros, CLIENT_IDS_PROPIOS } from '@/lib/gocelular'
+import { fetchVentasTerceros } from '@/lib/gocelular'
+import { esTercero } from '@/lib/client-ids'
 import { createClient } from '@/lib/supabase/server'
 import ShareTercerosChart from './ShareTercerosChart'
 
@@ -55,7 +56,7 @@ export default async function ShareTercerosPage({
 
   // Filtrar terceros y luego solo el merchant permitido
   const terceros = ventas.filter(v => {
-    if (CLIENT_IDS_PROPIOS.includes(v.client_id)) return false
+    if (!esTercero(v.client_id)) return false
     const lower = v.store_name.toLowerCase()
     if (lower.startsWith('ecommerce')) return false
     if (prefixes.some(p => lower.startsWith(p))) return false

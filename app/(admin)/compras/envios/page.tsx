@@ -2,11 +2,12 @@ import Link from 'next/link'
 import type { ReactNode } from 'react'
 import { getFacturasEnvios } from '@/lib/actions/envios'
 import { getFacturasWarehouse } from '@/lib/actions/warehouse-factura'
-import { fetchAsns, fetchAlertasEnvios, fetchProductosStock, fetchDemorasEntrega, fetchConfirmacionOrdenes, fetchOrdenesPreparacion, type AsnResumen, type AlertaEnvio, type Siniestro } from '@/lib/gocelular'
+import { fetchAsns, fetchAlertasEnvios, fetchProductosStock, fetchDemorasEntrega, fetchConfirmacionOrdenes, fetchOrdenesPreparacion, fetchPedidosGomarket, type AsnResumen, type AlertaEnvio, type Siniestro } from '@/lib/gocelular'
 import { estadisticaDemoraArrepentimiento } from '@/lib/arrepentimientos'
 import { armarDemorasPreparacion } from '@/lib/demoras-preparacion'
 import { normalizarModelo } from '@/lib/inventario-indicadores'
 import DemorasPreparacionTable from './DemorasPreparacionTable'
+import GomarketEnTab from './GomarketEnTab'
 import { getSiniestrosStock } from '@/lib/actions/siniestros-stock'
 import type { SiniestroStock } from '@/lib/siniestros-stock'
 import { getCortesControlStock, type CorteControlStock } from '@/lib/actions/control-stock'
@@ -21,6 +22,7 @@ import { separarResueltos } from '@/lib/devoluciones'
 import { getDemorasDescartadas } from '@/lib/actions/demoras'
 import { formatearMoneda } from '@/lib/utils'
 import type { DemoraEntrega } from '@/lib/demoras'
+import { LABEL_ETAPA, pedidosGomarketPorTab, type PedidoGomarket } from '@/lib/envios-gomarket'
 import type { FuentesBusqueda } from '@/lib/buscador-envios'
 import EnviosClient from './EnviosClient'
 import EnviosTabs from './EnviosTabs'
@@ -95,6 +97,7 @@ export default async function EnviosPage({
     devoluciones,
     prep,
     cortesControlStock,
+    pedidosGomarket,
   ]: [
     { requierenAtencion: AlertaEnvio[]; expedidosSinImei: AlertaEnvio[] },
     RescateConPedro[],
@@ -106,6 +109,7 @@ export default async function EnviosPage({
     FilaDevolucion[],
     Awaited<ReturnType<typeof fetchOrdenesPreparacion>>,
     CorteControlStock[],
+    PedidoGomarket[],
   ] = await Promise.all([
     t('fetchAlertasEnvios', fetchAlertasEnvios().catch(() => ({ requierenAtencion: [], expedidosSinImei: [] }))),
     // El estado de Pedro por rescate (~2-3 s) solo se consulta dentro de la pestaña Rescates
@@ -119,6 +123,8 @@ export default async function EnviosPage({
     t('fetchOrdenesPreparacion', fetchOrdenesPreparacion().catch(() => ({ ordenes: [], disponiblesPorNombre: [] }))),
     // Fuera de la pestaña Control Stock solo hace falta el último corte (badge)
     t('getCortesControlStock', getCortesControlStock(tab === 'control-stock' ? undefined : 1).catch(() => [])),
+    // Query cacheada 5 min; si falla la página queda como sin GOmarket
+    t('fetchPedidosGomarket', fetchPedidosGomarket().catch(() => [])),
   ])
 
   // Demoras: excluye rescates (incluidos los cargados a mano), siniestros y
@@ -154,13 +160,16 @@ export default async function EnviosPage({
     new Date().toISOString(),
   )
 
+  // GOmarket por pestaña (bloque aditivo debajo de las tablas de GOcelular)
+  const gm = pedidosGomarketPorTab(pedidosGomarket, descartadas)
+
   // ----- Contadores de pestañas (badges)
   const arrepPendientes = arrepentimientos.filter(a => a.estado === 'pendiente').length
   const regresosPendientes = regresos.filter(r => r.recibidoAt === null && !r.regresoAuto).length
   // Pendientes de gestión = las que nadie cerró a mano con el botón Resolver
   // (badge de la pestaña) — ninguna devolución se archiva sola por su estado de Andreani.
   const devolucionesPendientes = separarResueltos(devoluciones).pendientes.length
-  const totalAlertas = alertas.requierenAtencion.length + alertas.expedidosSinImei.length
+  const totalAlertas = alertas.requierenAtencion.length + alertas.expedidosSinImei.length + gm.pendientes.alertas
   const siniestrosWhAbiertos = siniestrosStock.filter(s => s.estado === 'abierto').length
   const siniestrosPendientes = siniestros.filter(s => !s.resueltoAt).length
   // Ningún rescate se archiva solo: el badge cuenta los sin resolver a mano
@@ -171,9 +180,9 @@ export default async function EnviosPage({
   const badges: Record<string, number> = {
     'control-stock': modelosConDif,
     alertas: totalAlertas,
-    demoras: demoras.length,
-    'demoras-preparacion': demorasPreparacion.length,
-    arrepentimientos: arrepPendientes,
+    demoras: demoras.length + gm.pendientes.demoras,
+    'demoras-preparacion': demorasPreparacion.length + gm.pendientes.demorasPreparacion,
+    arrepentimientos: arrepPendientes + gm.pendientes.arrepentimientos,
     rescates: rescatesActivos,
     devoluciones: devolucionesPendientes,
     'pendiente-regreso': regresosPendientes,
@@ -212,6 +221,10 @@ export default async function EnviosPage({
     regresos: regresos.map(r => ({
       orderNumber: r.orderNumber, cliente: r.cliente, dni: r.dni, tracking: r.tracking,
       producto: r.producto, imei: r.imei, recibido: r.recibidoAt !== null || r.regresoAuto,
+    })),
+    pedidosGomarket: pedidosGomarket.map(g => ({
+      orderNumber: g.orderNumber, cliente: g.cliente, dni: g.dni, tracking: g.tracking,
+      productos: g.productos, etapa: LABEL_ETAPA[g.etapa],
     })),
   }
 
@@ -313,13 +326,28 @@ export default async function EnviosPage({
       break
     }
     case 'alertas':
-      contenido = <AlertasTable requierenAtencion={alertas.requierenAtencion} expedidosSinImei={alertas.expedidosSinImei} />
+      contenido = (
+        <>
+          <AlertasTable requierenAtencion={alertas.requierenAtencion} expedidosSinImei={alertas.expedidosSinImei} />
+          <GomarketEnTab pedidos={gm.alertas} columnaExtra="razon" />
+        </>
+      )
       break
     case 'demoras':
-      contenido = <DemorasTable demoras={demoras} />
+      contenido = (
+        <>
+          <DemorasTable demoras={demoras} />
+          <GomarketEnTab pedidos={gm.demoras} columnaExtra="dias" />
+        </>
+      )
       break
     case 'demoras-preparacion':
-      contenido = <DemorasPreparacionTable demoras={demorasPreparacion} />
+      contenido = (
+        <>
+          <DemorasPreparacionTable demoras={demorasPreparacion} />
+          <GomarketEnTab pedidos={gm.demorasPreparacion} columnaExtra="horas" />
+        </>
+      )
       break
     case 'arrepentimientos': {
       // Confirmación → arrepentimiento en expedidos: cuánto tardó el cliente en escribir
@@ -327,7 +355,12 @@ export default async function EnviosPage({
         arrepentimientos.filter(a => a.fulfillment === 'expedido' && a.orderNumber).map(a => a.orderNumber as string),
       ).catch(() => ({})))
       const demoraArrep = estadisticaDemoraArrepentimiento(arrepentimientos, confirmadasArrep)
-      contenido = <ArrepentimientosTable solicitudes={arrepentimientos} demoraExpedidos={demoraArrep} />
+      contenido = (
+        <>
+          <ArrepentimientosTable solicitudes={arrepentimientos} demoraExpedidos={demoraArrep} />
+          <GomarketEnTab pedidos={gm.arrepentimientos} columnaExtra="arrepentimiento" />
+        </>
+      )
       break
     }
     case 'rescates':

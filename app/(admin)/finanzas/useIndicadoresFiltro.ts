@@ -4,14 +4,16 @@ import { useEffect, useRef, useState } from 'react'
 import type { Canal } from './CanalPills'
 import type { BloqueoFiltro } from './BloqueoPills'
 import type { FiltroIndicadores } from '@/lib/actions/finanzas'
+import { filtrosDeCanal, mostrarAvisoGomarket } from '@/lib/indicadores-canal'
 
 // Estado compartido de los filtros de PD/DPD/Vintage. Las variantes por canal
 // vienen precargadas del server (canales); cualquier combinación con bloqueo
 // o merchant/store se fetchea on-demand vía server action y se cachea en
 // memoria — volver a una combinación ya vista es instantáneo.
 export function useIndicadoresFiltro<T>(
-  canales: { total: T; propia: T; terceros: T },
+  canales: Record<Canal, T>,
   fetcher: (f: FiltroIndicadores) => Promise<T>,
+  gomarketSincronizado: boolean,
 ) {
   const [canal, setCanalRaw] = useState<Canal>('total')
   const [bloqueo, setBloqueo] = useState<BloqueoFiltro>('todas')
@@ -24,10 +26,12 @@ export function useIndicadoresFiltro<T>(
   const cache = useRef(new Map<string, T>())
 
   const esDefault = bloqueo === 'todas' && !merchantId && !storeId && !segmentoLetra && !segmentoNumero
+  // GOmarket sin sincronizar: no se le pide nada al server, la tab muestra el aviso
+  const sinDatos = mostrarAvisoGomarket(canal, gomarketSincronizado)
   const key = `${canal}|${bloqueo}|${merchantId}|${storeId}|${segmentoLetra}|${segmentoNumero}`
 
   useEffect(() => {
-    if (esDefault) {
+    if (esDefault || sinDatos) {
       setDataFiltrada(null)
       setCargando(false)
       return
@@ -63,14 +67,18 @@ export function useIndicadoresFiltro<T>(
       vivo = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, esDefault])
+  }, [key, esDefault, sinDatos])
 
+  // Al cambiar de canal se limpian los filtros que ese canal no admite
+  // (no solo se ocultan), así no viaja un filtro viejo al server.
   const setCanal = (c: Canal) => {
     setCanalRaw(c)
-    if (c !== 'terceros') {
+    const admite = filtrosDeCanal(c)
+    if (!admite.merchant) {
       setMerchantId('')
       setStoreId('')
     }
+    if (!admite.bloqueo) setBloqueo('todas')
   }
 
   const setMerchant = (m: string) => {
@@ -78,7 +86,7 @@ export function useIndicadoresFiltro<T>(
     setStoreId('')
   }
 
-  const data = esDefault ? canales[canal] : dataFiltrada ?? canales[canal]
+  const data = esDefault || sinDatos ? canales[canal] : dataFiltrada ?? canales[canal]
 
   return {
     canal,
@@ -95,5 +103,6 @@ export function useIndicadoresFiltro<T>(
     setSegmentoNumero,
     data,
     cargando,
+    mostrarAviso: sinDatos,
   }
 }

@@ -26,7 +26,7 @@
 
 import { getPool, getGocuotasPool, getSupabasePool } from '@/lib/db-pool'
 import { databricksQuery, dbNum } from '@/lib/databricks'
-import { CLIENT_IDS_PROPIOS } from '@/lib/client-ids'
+import { CLIENT_IDS_PROPIOS, CLIENT_IDS_NUESTROS } from '@/lib/client-ids'
 
 const BATCH_DATABRICKS = 5000
 const BATCH_UPSERT = 1000
@@ -159,10 +159,11 @@ export async function sincronizarSegmentos(): Promise<ResultadoSync> {
 
     // Universo + canal por comprador, desde la réplica (solo lectura)
     const propiosSql = CLIENT_IDS_PROPIOS.map(id => `'${id}'`).join(',')
+    const nuestrosSql = CLIENT_IDS_NUESTROS.map(id => `'${id}'`).join(',')
     const resUsuarios = await replica.query<{ user_id: string; compro_propia: boolean; compro_terceros: boolean }>(`
       SELECT user_id::text AS user_id,
         BOOL_OR(client_id::text IN (${propiosSql})) AS compro_propia,
-        BOOL_OR(client_id::text NOT IN (${propiosSql})) AS compro_terceros
+        BOOL_OR(client_id::text NOT IN (${nuestrosSql})) AS compro_terceros
       FROM gocuotas_orders
       WHERE user_id IS NOT NULL AND order_delivered_at IS NOT NULL AND order_discarded_at IS NULL
       GROUP BY 1
@@ -459,7 +460,7 @@ export function condicionesMixSegmentos(f: FiltroMixSegmentos): { where: string;
     condiciones.push(`order_delivered_at >= $1::date AND order_delivered_at < $2::date + 1`)
   }
   if (f.clientId) {
-    if (!/^\d+$/.test(f.clientId) || (CLIENT_IDS_PROPIOS as readonly string[]).includes(f.clientId)) return null
+    if (!/^\d+$/.test(f.clientId) || (CLIENT_IDS_NUESTROS as readonly string[]).includes(f.clientId)) return null
     params.push(f.clientId)
     condiciones.push(`client_id::text = $${params.length}`)
   }
@@ -488,10 +489,11 @@ export async function fetchMixSegmentosFiltrado(filtro: FiltroMixSegmentos): Pro
   if (!replica || !propia) return vacio
 
   const propiosSql = CLIENT_IDS_PROPIOS.map(id => `'${id}'`).join(',')
+  const nuestrosSql = CLIENT_IDS_NUESTROS.map(id => `'${id}'`).join(',')
   const resUsuarios = await replica.query<{ user_id: string; compro_propia: boolean; compro_terceros: boolean }>(
     `SELECT user_id::text AS user_id,
        BOOL_OR(client_id::text IN (${propiosSql})) AS compro_propia,
-       BOOL_OR(client_id::text NOT IN (${propiosSql})) AS compro_terceros
+       BOOL_OR(client_id::text NOT IN (${nuestrosSql})) AS compro_terceros
      FROM gocuotas_orders
      WHERE user_id IS NOT NULL AND order_delivered_at IS NOT NULL AND order_discarded_at IS NULL
        AND ${extra.where}

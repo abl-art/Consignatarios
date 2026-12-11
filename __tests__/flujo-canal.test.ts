@@ -8,6 +8,7 @@ function fuentes(overrides: Partial<FuentesFlujo> = {}): FuentesFlujo {
   return {
     incomePropia: [],
     incomeTerceros: [],
+    incomeGomarket: [],
     vta3ero: [],
     asistencias: [],
     egresos: [],
@@ -118,5 +119,41 @@ describe('armarFlujoPorCanal', () => {
     // in_vencida no suma al neto ni al saldo
     expect(fila(total, '2026-09-14')!.net_flow).toBe(100)
     expect(fila(total, '2026-09-17')!.cash_balance).toBe(150)
+  })
+
+  it('gomarket lleva solo sus cuotas y el egreso de compras GOmarket', () => {
+    const r = armarFlujoPorCanal(fuentes({
+      incomeGomarket: [{ cash_date: '2026-12-15', in_adelantado: 0, in_en_termino: 100, in_atrasado: 0, in_pendiente: 0, in_vencida: 0 }],
+      egresos: [
+        { cash_date: '2026-12-15', column: 'out_descartables', amount: -40 },
+        { cash_date: '2026-12-15', column: 'out_celulares', amount: -70 },
+      ],
+      asistencias: [{ cash_date: '2026-12-15', in_asistencia: 500 }],
+      pagosMayoristas: [{ cash_date: '2026-12-15', in_mayoristas: 70 }],
+    }))
+    const gm = fila(r.gomarket, '2026-12-15')!
+    expect(gm.in_en_termino).toBe(100)
+    expect(gm.out_descartables).toBe(-40)
+    expect(gm.out_celulares).toBe(0)
+    expect(gm.in_asistencia).toBe(0)
+    expect(gm.in_mayoristas).toBe(0)
+    expect(gm.net_flow).toBe(60)
+    const propia = fila(r.propia, '2026-12-15')!
+    expect(propia.in_en_termino).toBe(0)
+    expect(propia.out_descartables).toBe(0)
+    expect(propia.out_celulares).toBe(-70)
+    const total = fila(r.total, '2026-12-15')!
+    expect(total.in_en_termino).toBe(100)
+    expect(total.out_descartables).toBe(-40)
+    expect(total.out_celulares).toBe(-70)
+  })
+
+  it('sin cuotas GOmarket: gomarket queda en cero y el total no cambia', () => {
+    const base = fuentes({
+      incomePropia: [{ cash_date: '2026-09-14', in_adelantado: 100, in_en_termino: 0, in_atrasado: 0, in_pendiente: 0, in_vencida: 0 }],
+    })
+    const r = armarFlujoPorCanal({ ...base, incomeGomarket: [] })
+    expect(r.gomarket.every(d => d.in_en_termino === 0 && d.net_flow === 0)).toBe(true)
+    expect(fila(r.total, '2026-09-14')!.net_flow).toBe(100)
   })
 })

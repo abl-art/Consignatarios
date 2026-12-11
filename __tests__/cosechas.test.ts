@@ -22,6 +22,21 @@ const defBase = (overrides: Partial<DefCosecha> = {}): DefCosecha => ({
 })
 
 describe('validarDefCosecha', () => {
+  it('canal gomarket es válido; con filtros de celulares no', () => {
+    expect(validarDefCosecha(defBase({ filtros: { canal: 'gomarket' } }))).toBeNull()
+    expect(validarDefCosecha(defBase({ filtros: { canal: 'gomarket', trustonic: ['locked'] } }))).toMatch(/no aplica a GOmarket/)
+  })
+
+  it('canal gomarket rechaza bloqueo, modelos, merchantId y storeId', () => {
+    for (const extra of [{ bloqueo: 'knox' as const }, { modelos: ['x'] }, { merchantId: '1' }, { storeId: '1' }]) {
+      expect(validarDefCosecha(defBase({ filtros: { canal: 'gomarket', ...extra } }))).toBe('Ese filtro no aplica a GOmarket')
+    }
+  })
+
+  it('una cosecha vieja con canal propia sigue siendo válida', () => {
+    expect(validarDefCosecha(defBase({ filtros: { canal: 'propia' } }))).toBeNull()
+  })
+
   it('def válida → null', () => {
     expect(validarDefCosecha(defBase())).toBeNull()
   })

@@ -13,7 +13,7 @@ import {
   YAxis,
 } from 'recharts'
 import { useState } from 'react'
-import CanalPills, { type Canal } from '@/app/(admin)/finanzas/CanalPills'
+import CanalPills, { type CanalTres } from '@/app/(admin)/finanzas/CanalPills'
 import type { CanalPartner, DatosPartnerSamsung, SkuVendido } from '@/lib/actions/partner-samsung'
 import { agruparMarcas, type StockPartnerRow, type VentaMarca } from '@/lib/partner-samsung'
 import PieMarcas from './PieMarcas'
@@ -79,7 +79,7 @@ export default function SamsungClient({
   stockSamsung: StockPartnerRow[]
 }) {
   // El acuerdo aplica a la venta propia: es el canal por defecto
-  const [canal, setCanalInterno] = useState<Canal>('propia')
+  const [canal, setCanalInterno] = useState<CanalTres>('propia')
   const [periodoSku, setPeriodoSku] = useState<PeriodoSku>('hoy')
   const [periodoTorta, setPeriodoTorta] = useState<PeriodoTorta>('acuerdo')
   const [rangoFechas, setRangoFechas] = useState({ desde: '', hasta: '' })
@@ -91,7 +91,7 @@ export default function SamsungClient({
   const datos = todos[canal]
 
   // El rango aplicado es por canal: al cambiarlo se vuelve a pedir
-  function setCanal(c: Canal) {
+  function setCanal(c: CanalTres) {
     setCanalInterno(c)
     setTortaRango(null)
   }

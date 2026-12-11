@@ -12,7 +12,9 @@ import {
   ResponsiveContainer,
 } from 'recharts'
 import { formatearMoneda } from '@/lib/utils'
-import FiltrosIndicadores from './FiltrosIndicadores'
+import FiltrosIndicadores, { CANALES_INDICADORES } from './FiltrosIndicadores'
+import AvisoGomarketNoSincronizado from './AvisoGomarketNoSincronizado'
+import type { Canal } from './CanalPills'
 import { useIndicadoresFiltro } from './useIndicadoresFiltro'
 import { fetchDPDFiltrado, type MerchantTercero } from '@/lib/actions/finanzas'
 
@@ -37,7 +39,8 @@ interface DPDData {
 }
 
 interface Props {
-  canales: { total: DPDData; propia: DPDData; terceros: DPDData }
+  canales: Record<Canal, DPDData>
+  gomarketSincronizado: boolean
   merchants: MerchantTercero[]
 }
 
@@ -59,8 +62,8 @@ function pctColor(value: number): string {
   return 'text-red-600'
 }
 
-export default function DPDTab({ canales, merchants }: Props) {
-  const filtro = useIndicadoresFiltro<DPDData>(canales, fetchDPDFiltrado)
+export default function DPDTab({ canales, gomarketSincronizado, merchants }: Props) {
+  const filtro = useIndicadoresFiltro<DPDData>(canales, fetchDPDFiltrado, gomarketSincronizado)
   const { byOrigination, byDueMonth } = filtro.data
   const [view, setView] = useState<'due' | 'orig'>('due')
 
@@ -79,6 +82,7 @@ export default function DPDTab({ canales, merchants }: Props) {
     <div className="space-y-6">
       <FiltrosIndicadores
         canal={filtro.canal}
+        opciones={CANALES_INDICADORES}
         setCanal={filtro.setCanal}
         bloqueo={filtro.bloqueo}
         setBloqueo={filtro.setBloqueo}
@@ -93,6 +97,10 @@ export default function DPDTab({ canales, merchants }: Props) {
         merchants={merchants}
         cargando={filtro.cargando}
       />
+      {filtro.mostrarAviso ? (
+        <AvisoGomarketNoSincronizado />
+      ) : (
+      <>
       {/* View selector */}
       <div className="flex gap-2">
         <button
@@ -180,6 +188,8 @@ export default function DPDTab({ canales, merchants }: Props) {
           </ResponsiveContainer>
         </div>
       </div>
+      </>
+      )}
     </div>
   )
 }

@@ -1,11 +1,16 @@
 // ─── Flujo de fondos por canal (lógica pura) ──────────────────────────────
-// Arma las tres variantes del flujo diario a partir de las mismas fuentes:
+// Arma las cuatro variantes del flujo diario a partir de las mismas fuentes:
 //   - total:    todo, igual que el flujo histórico
 //   - propia:   cuotas de clientes propios + asistencias, mayoristas,
-//               proyección y todos los egresos salvo V3 (regla de Emiliano:
-//               lo que no tiene canal se afecta al flujo propio)
+//               proyección y todos los egresos salvo V3 y las compras
+//               GOmarket (regla de Emiliano: lo que no tiene canal se
+//               afecta al flujo propio)
+//   - gomarket: cuotas de la unidad GOmarket + sus compras (egresos de
+//               columna out_descartables); sin asistencias, mayoristas,
+//               proyección ni V3
 //   - terceros: solo las cuotas de terceros que ingresan + el egreso V3
 import { aDiaHabilSiguiente } from '@/lib/dias-habiles'
+import type { Unidad } from '@/lib/client-ids'
 
 export interface FlujoDiario {
   cash_date: string
@@ -40,9 +45,21 @@ export interface IncomeRow {
   in_vencida: number
 }
 
+/** Reparte filas de ingresos etiquetadas por unidad en las listas por canal. */
+export function repartirIncomePorUnidad(
+  filas: { unidad: Unidad; row: IncomeRow }[],
+): { propia: IncomeRow[]; gomarket: IncomeRow[]; terceros: IncomeRow[] } {
+  return {
+    propia: filas.filter(f => f.unidad === 'gocelular').map(f => f.row),
+    gomarket: filas.filter(f => f.unidad === 'gomarket').map(f => f.row),
+    terceros: filas.filter(f => f.unidad === 'terceros').map(f => f.row),
+  }
+}
+
 export interface FuentesFlujo {
   incomePropia: IncomeRow[]
   incomeTerceros: IncomeRow[]
+  incomeGomarket: IncomeRow[]
   vta3ero: { cash_date: string; out_vta3ero: number }[]
   asistencias: { cash_date: string; in_asistencia: number }[]
   egresos: { cash_date: string; column: keyof FlujoDiario; amount: number }[]
@@ -54,6 +71,7 @@ export interface FuentesFlujo {
 export interface FlujoPorCanal {
   total: FlujoDiario[]
   propia: FlujoDiario[]
+  gomarket: FlujoDiario[]
   terceros: FlujoDiario[]
 }
 
@@ -253,8 +271,11 @@ export function armarFlujoPorCanal(f: FuentesFlujo): FlujoPorCanal {
   const projEnd = new Date(hoy.getFullYear(), hoy.getMonth() + 7, 0)
   const proyecciones = generateProjection(f.proyeccionDiaria, projEnd.toISOString().slice(0, 10), hoy)
 
+  // Las compras GOmarket (out_descartables) son de la unidad GOmarket, no del flujo propio
+  const esCompraGomarket = (e: { column: keyof FlujoDiario }) => e.column === 'out_descartables'
+
   const total = armarFlujo({
-    income: [...f.incomePropia, ...f.incomeTerceros],
+    income: [...f.incomePropia, ...f.incomeGomarket, ...f.incomeTerceros],
     vta3ero: f.vta3ero,
     asistencias: f.asistencias,
     egresos: f.egresos,
@@ -266,9 +287,18 @@ export function armarFlujoPorCanal(f: FuentesFlujo): FlujoPorCanal {
     income: f.incomePropia,
     vta3ero: [],
     asistencias: f.asistencias,
-    egresos: f.egresos,
+    egresos: f.egresos.filter(e => !esCompraGomarket(e)),
     pagosMayoristas: f.pagosMayoristas,
     proyecciones,
+  })
+
+  const gomarket = armarFlujo({
+    income: f.incomeGomarket,
+    vta3ero: [],
+    asistencias: [],
+    egresos: f.egresos.filter(esCompraGomarket),
+    pagosMayoristas: [],
+    proyecciones: [],
   })
 
   const terceros = armarFlujo({
@@ -280,5 +310,5 @@ export function armarFlujoPorCanal(f: FuentesFlujo): FlujoPorCanal {
     proyecciones: [],
   })
 
-  return { total, propia, terceros }
+  return { total, propia, gomarket, terceros }
 }

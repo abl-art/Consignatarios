@@ -1,6 +1,12 @@
 'use server'
 
 import { getPool } from '@/lib/db-pool'
+import { requierePermiso } from '@/lib/permisos-server'
+import { fetchPedidosGomarket, fetchPedidosGomarketRaw } from '@/lib/gocelular'
+import type { PedidoGomarket } from '@/lib/envios-gomarket'
+import {
+  armarReporteWarehouseGomarket, combinarReportesWarehouse, parseNegocioWarehouse, type NegocioWarehouse,
+} from '@/lib/warehouse-gomarket'
 
 export interface EtapaPromedio {
   minutos: number | null
@@ -20,6 +26,8 @@ export interface ModeloCantidad {
 
 export interface WarehouseSnapshot {
   enCola: SnapshotEtapa & { vencidos: number }
+  /** Pedidos pagos en hold (solo GOmarket lo carga; ausente = 0) */
+  enEspera?: number
   pendientesPicking: SnapshotEtapa
   picking: {
     hoy: number
@@ -60,6 +68,8 @@ export interface WarehouseReport {
   }
   /** Serie completa desde el primer expedido — NO se recorta al período */
   expedidosPorDia: { dia: string; cantidad: number }[]
+  /** Solo en 'total': la lectura de GOmarket falló y el reporte es únicamente de GOcelular */
+  gomarketNoDisponible?: boolean
 }
 
 function promedio(valores: number[]): EtapaPromedio {
@@ -77,7 +87,7 @@ function promedio(valores: number[]): EtapaPromedio {
  * - Serie de expedidos: historia completa por día de expedición, independiente
  *   del período (el gráfico muestra "desde que empezamos").
  */
-export async function getWarehouseReport(desdeISO: string, hastaISO: string): Promise<WarehouseReport> {
+async function getWarehouseReportGocelular(desdeISO: string, hastaISO: string): Promise<WarehouseReport> {
   const vacio: WarehouseReport = {
     snapshot: {
       enCola: { cantidad: 0, promHoras: null, maxHoras: null, vencidos: 0 },
@@ -338,4 +348,45 @@ export async function getWarehouseReport(desdeISO: string, hastaISO: string): Pr
   } finally {
     client.release()
   }
+}
+
+/**
+ * Reporte del warehouse según el negocio. El default 'gocelular' deja intacto
+ * al informe diario (lib/actions/informe-diario.ts). Si la lectura de GOmarket
+ * falla en 'total', se devuelve igual el reporte de GOcelular.
+ */
+export async function getWarehouseReport(
+  desdeISO: string,
+  hastaISO: string,
+  negocio: NegocioWarehouse = 'gocelular',
+): Promise<WarehouseReport> {
+  const modo = parseNegocioWarehouse(negocio)
+  if (modo === 'gocelular') return getWarehouseReportGocelular(desdeISO, hastaISO)
+
+  // GOmarket solo con sesión y permiso (el informe diario usa el default sin sesión)
+  await requierePermiso('compras', 'envios', 'ver')
+
+  const gomarket = async (): Promise<WarehouseReport> =>
+    armarReporteWarehouseGomarket(await fetchPedidosGomarketRaw(), desdeISO, hastaISO, new Date().toISOString())
+
+  if (modo === 'gomarket') return gomarket()
+
+  const [gocelular, gm] = await Promise.allSettled([getWarehouseReportGocelular(desdeISO, hastaISO), gomarket()])
+  if (gocelular.status === 'rejected') throw gocelular.reason
+  if (gm.status === 'rejected') {
+    // Sin datos del cliente: solo el motivo técnico
+    console.error('[warehouse] falló la lectura de GOmarket, se muestra solo GOcelular:', gm.reason instanceof Error ? gm.reason.message : 'error desconocido')
+    return { ...gocelular.value, gomarketNoDisponible: true }
+  }
+  return combinarReportesWarehouse(gocelular.value, gm.value)
+}
+
+/**
+ * Pedidos GOmarket con su etapa de despacho (tabla de la pestaña). Incluye
+ * nombre y DNI del cliente: no loguear. Exige permiso
+ * explícito (el middleware decide solo por la ruta).
+ */
+export async function getPedidosGomarket(): Promise<PedidoGomarket[]> {
+  await requierePermiso('compras', 'envios', 'ver')
+  return fetchPedidosGomarket()
 }

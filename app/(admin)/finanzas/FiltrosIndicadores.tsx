@@ -1,13 +1,18 @@
 'use client'
 
 import Link from 'next/link'
-import CanalPills, { type Canal } from './CanalPills'
+import CanalPills, { CANALES_DEFAULT, type Canal, type CanalTres } from './CanalPills'
 import BloqueoPills, { type BloqueoFiltro } from './BloqueoPills'
 import type { MerchantTercero } from '@/lib/actions/finanzas'
+import { filtrosDeCanal } from '@/lib/indicadores-canal'
 
-interface Props {
-  canal: Canal
-  setCanal: (c: Canal) => void
+// Canales de Flujo/Indicadores/PD/DPD/Vintage/Cosechas: los cuatro (total, GOcelular, GOmarket, GOcelular3ros).
+export const CANALES_INDICADORES: Canal[] = ['total', 'propia', 'gomarket', 'terceros']
+
+interface Props<C extends Canal> {
+  canal: C
+  setCanal: (c: C) => void
+  opciones?: C[]
   bloqueo: BloqueoFiltro
   setBloqueo: (b: BloqueoFiltro) => void
   merchantId: string
@@ -24,15 +29,16 @@ interface Props {
 
 // Barra de filtros compartida por PD/DPD/Vintage: canal + solución de bloqueo
 // + segmento de cliente (letra = límite, número = antigüedad; combinables o
-// por separado) y, con Venta de Terceros elegido, desplegables de Merchant y
+// por separado) y, con GOcelular3ros elegido, desplegables de Merchant y
 // Store para mirar incobrabilidad por tienda.
-export default function FiltrosIndicadores({ canal, setCanal, bloqueo, setBloqueo, merchantId, setMerchant, storeId, setStore, segmentoLetra, setSegmentoLetra, segmentoNumero, setSegmentoNumero, merchants, cargando }: Props) {
+export default function FiltrosIndicadores<C extends Canal = CanalTres>({ canal, opciones = CANALES_DEFAULT as C[], setCanal, bloqueo, setBloqueo, merchantId, setMerchant, storeId, setStore, segmentoLetra, setSegmentoLetra, segmentoNumero, setSegmentoNumero, merchants, cargando }: Props<C>) {
   const merchant = merchants.find(m => m.clientId === merchantId)
+  const admite = filtrosDeCanal(canal)
 
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <CanalPills canal={canal} onChange={setCanal} />
-      <BloqueoPills bloqueo={bloqueo} onChange={setBloqueo} />
+      <CanalPills canal={canal} onChange={setCanal} opciones={opciones} />
+      {admite.bloqueo && <BloqueoPills bloqueo={bloqueo} onChange={setBloqueo} />}
       <div className="flex items-center gap-1.5">
         <select
           value={segmentoLetra}
@@ -58,7 +64,7 @@ export default function FiltrosIndicadores({ canal, setCanal, bloqueo, setBloque
           ¿Qué es cada segmento?
         </Link>
       </div>
-      {canal === 'terceros' && (
+      {admite.merchant && (
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={merchantId}

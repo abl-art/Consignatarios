@@ -2,14 +2,14 @@
 
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import CanalPills, { type Canal } from '../finanzas/CanalPills'
+import CanalPills, { type CanalTres } from '../finanzas/CanalPills'
 import { getMixSegmentosFiltrado } from '@/lib/actions/segmentos'
 import { getFiltrosTerceros, type MerchantTercero } from '@/lib/actions/finanzas'
 import type { MixSegmentos } from '@/lib/segmentos'
 
 // Mix de segmentos A1–D4 (Estructura de Crédito GO) de los compradores de
 // GOcelular como cuadro de doble entrada: letra (límite) × número (antigüedad),
-// con píldoras Total / Venta Propia / Venta de Terceros, filtro de fechas de
+// con píldoras Total / GOcelular / GOcelular3ros, filtro de fechas de
 // compra y, con Terceros elegido, desplegables Merchant → Store para ver qué
 // tipo de usuarios trae cada cliente y cada tienda. Headers y totales en
 // magenta GOcuotas; las celdas van de verde (1, historial largo) a rojo
@@ -38,7 +38,7 @@ const COLOR_NUMERO: Record<string, [number, number, number]> = {
 }
 
 export default function SegmentosClientes({ mix: mixHistorico }: { mix: MixSegmentos }) {
-  const [canal, setCanalRaw] = useState<Canal>('total')
+  const [canal, setCanalRaw] = useState<CanalTres>('total')
   // Filtro de fechas: sin filtros aplicados se muestra el histórico precalculado
   const [desde, setDesde] = useState('')
   const [hasta, setHasta] = useState('')
@@ -105,7 +105,7 @@ export default function SegmentosClientes({ mix: mixHistorico }: { mix: MixSegme
   const merchant = merchants?.find(m => m.clientId === merchantId)
   const store = merchant?.stores.find(s => s.id === storeId)
 
-  const setCanal = (c: Canal) => {
+  const setCanal = (c: CanalTres) => {
     setCanalRaw(c)
     if (c !== 'terceros') {
       setMerchantId('')

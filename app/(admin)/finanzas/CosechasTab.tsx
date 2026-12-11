@@ -24,12 +24,14 @@ import type { Cosecha } from '@/lib/cosechas'
 import { borrarCosecha, fetchMetricasCosechas, type MetricasCosecha } from '@/lib/actions/cosechas'
 import type { MerchantTercero } from '@/lib/actions/finanzas'
 import CosechaForm from './CosechaForm'
+import { LABEL_CANAL, type Canal } from './CanalPills'
 import { SEGMENTS } from './VintageTab'
 
 interface Props {
   cosechas: Cosecha[]
   merchants: MerchantTercero[]
   operar: boolean
+  gomarketSincronizado: boolean
 }
 
 const PALETA_CURVA = ['#2563eb', '#e11d48', '#f59e0b', '#10b981', '#8b5cf6', '#0d9488']
@@ -44,7 +46,6 @@ const LABELS_TRUSTONIC: Record<string, string> = {
 }
 
 const LABELS_BLOQUEO: Record<string, string> = { knox: 'Knox', motosafe: 'Motosafe', dlc: 'DLC' }
-const LABELS_CANAL: Record<string, string> = { total: 'Total', propia: 'Venta Propia', terceros: 'Venta de Terceros' }
 
 function formatFecha(fecha: string | null): string {
   if (!fecha) return '—'
@@ -64,7 +65,7 @@ function pdColor(value: number): string {
 // Chips resumen de los filtros de una cosecha, para la fila de la lista.
 function chipsFiltros(c: Cosecha, merchants: MerchantTercero[]): string[] {
   const f = c.filtros
-  const chips: string[] = [LABELS_CANAL[f.canal] ?? f.canal]
+  const chips: string[] = [LABEL_CANAL[f.canal as Canal] ?? f.canal]
 
   if (f.merchantId) {
     const merchant = merchants.find(m => m.clientId === f.merchantId)
@@ -91,7 +92,7 @@ function chipsFiltros(c: Cosecha, merchants: MerchantTercero[]): string[] {
   return chips
 }
 
-export default function CosechasTab({ cosechas, merchants, operar }: Props) {
+export default function CosechasTab({ cosechas, merchants, operar, gomarketSincronizado }: Props) {
   const [lista, setLista] = useState<Cosecha[]>(cosechas)
   const [seleccionadas, setSeleccionadas] = useState<Set<string>>(
     () => new Set(cosechas.slice(0, 2).map(c => c.id)),
@@ -196,7 +197,7 @@ export default function CosechasTab({ cosechas, merchants, operar }: Props) {
           </button>
           {showForm && (
             <div className="border-t border-gray-200 p-5">
-              <CosechaForm merchants={merchants} onCreada={handleCreada} nombresExistentes={lista.map(c => c.nombre)} />
+              <CosechaForm merchants={merchants} onCreada={handleCreada} nombresExistentes={lista.map(c => c.nombre)} gomarketSincronizado={gomarketSincronizado} />
             </div>
           )}
         </div>

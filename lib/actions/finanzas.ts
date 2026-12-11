@@ -2,11 +2,12 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getPool, getGocuotasPool } from '@/lib/db-pool'
-import { CLIENT_IDS_PROPIOS, CLIENTES_TERCEROS, CLIENTES_TODOS, sqlCondicionClientes, condicionClientesNum, type FiltroClientes } from '@/lib/client-ids'
-import { revalidatePath } from 'next/cache'
+import { clientesDeCanal, type CanalId } from '@/lib/canal-clientes'
+import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, CLIENT_IDS_NUESTROS, CLIENTES_TERCEROS, CLIENTES_TODOS, sqlCondicionClientes, condicionClientesNum, esTercero, type FiltroClientes, type Unidad } from '@/lib/client-ids'
+import { revalidatePath, unstable_cache } from 'next/cache'
 import { getPedidos, getMejorPrecio } from './compras'
 import { buscarPrecio, diaHabilSiguiente } from '@/lib/utils'
-import { armarFlujoPorCanal, type FlujoDiario, type FlujoPorCanal, type IncomeRow, type CuotasStats } from '@/lib/flujo-canal'
+import { armarFlujoPorCanal, type FlujoDiario, type FlujoPorCanal, type IncomeRow, type CuotasStats, repartirIncomePorUnidad } from '@/lib/flujo-canal'
 import { sqlFiltrosIndicadores, BLOQUEOS, type Bloqueo, type FiltrosIndicadoresSql } from '@/lib/bloqueo'
 import { fetchSegmentoUserIds } from '@/lib/segmentos'
 import { nombreMerchant, type StoreNombreRow } from '@/lib/merchant-nombre'
@@ -168,11 +169,11 @@ function addMonths(dateStr: string, months: number): string {
 // (gocuotas_stores + gocuotas_orders), que solo contiene nuestros merchants y
 // suma los nuevos sola. OJO: la base DIRECTA de GOcuotas es TODA la
 // plataforma (19,5M de órdenes de comercios ajenos) — cualquier query ahí
-// DEBE filtrar por este universo; un NOT IN propios a secas escanea todo
+// DEBE filtrar por este universo; un NOT IN nuestros a secas escanea todo
 // GOcuotas (bug de prod 17 sep 2026: /finanzas tardaba minutos y moría).
 async function fetchClientIdsUniverso(): Promise<string[]> {
   const pool = getPool()
-  if (!pool) return CLIENT_IDS_PROPIOS
+  if (!pool) return CLIENT_IDS_NUESTROS
   const client = await pool.connect()
   try {
     const res = await client.query<{ client_id: string }>(`
@@ -180,7 +181,8 @@ async function fetchClientIdsUniverso(): Promise<string[]> {
       UNION
       SELECT DISTINCT client_id::text FROM gocuotas_orders WHERE client_id IS NOT NULL
     `)
-    const ids = new Set(CLIENT_IDS_PROPIOS)
+    // GOmarket no está en la réplica: se siembra con los ids nuestros
+    const ids = new Set(CLIENT_IDS_NUESTROS)
     for (const r of res.rows) if (/^\d+$/.test(r.client_id)) ids.add(r.client_id)
     return [...ids]
   } finally {
@@ -188,12 +190,12 @@ async function fetchClientIdsUniverso(): Promise<string[]> {
   }
 }
 
-// UNA sola pasada con el canal como columna (es_propio) — el CASE del
+// UNA sola pasada con la unidad (gocelular/gomarket/terceros) como columna — el CASE del
 // cash_date lleva un generate_series por cuota y es el query más caro de la
 // página: correrlo dos veces en paralelo (una por canal) saturaba el pool de
 // GOcuotas (max 3) y tiraba connect timeouts (bug de prod, 17 sep 2026)
-async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ propia: IncomeRow[]; terceros: IncomeRow[] }> {
-  const vacio = { propia: [], terceros: [] }
+async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ propia: IncomeRow[]; gomarket: IncomeRow[]; terceros: IncomeRow[] }> {
+  const vacio = { propia: [], gomarket: [], terceros: [] }
   const pool = getGocuotasPool()
   if (!pool) return vacio
 
@@ -202,6 +204,7 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
   if (propiosNum.length === 0 || universoNum.length === 0) return vacio
   const placeholders = propiosNum.map((_, i) => `$${i + 1}`).join(',')
   const phUniverso = universoNum.map((_, i) => `$${propiosNum.length + i + 1}`).join(',')
+  const phGomarket = `$${propiosNum.length + universoNum.length + 1}`
 
   const client = await pool.connect()
   try {
@@ -213,7 +216,7 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
     await client.query('SET LOCAL enable_seqscan = off')
     const res = await client.query<{
       cash_date: Date | string
-      es_propio: boolean
+      unidad: Unidad
       in_adelantado: string
       in_en_termino: string
       in_atrasado: string
@@ -224,7 +227,11 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
         SELECT
           i.collected_at, i.collected_on, i.due_on, i.income_on, i.expected_income_on,
           i.discarded_at, i.amount_in_cents / 100.0 AS monto,
-          o.client_id IN (${placeholders}) AS es_propio,
+          CASE
+            WHEN o.client_id IN (${placeholders}) THEN 'gocelular'
+            WHEN o.client_id = ${phGomarket} THEN 'gomarket'
+            ELSE 'terceros'
+          END AS unidad,
           COALESCE(
             i.expected_income_on,
             (SELECT d::date FROM generate_series(
@@ -250,7 +257,7 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
             THEN b.acreditacion_esperada
           ELSE b.due_on
         END AS cash_date,
-        b.es_propio,
+        b.unidad,
         SUM(CASE WHEN b.collected_at IS NOT NULL AND b.collected_on < b.due_on THEN b.monto ELSE 0 END) AS in_adelantado,
         SUM(CASE WHEN b.collected_at IS NOT NULL AND b.collected_on = b.due_on THEN b.monto ELSE 0 END) AS in_en_termino,
         SUM(CASE WHEN b.collected_at IS NOT NULL AND b.collected_on > b.due_on THEN b.monto ELSE 0 END) AS in_atrasado,
@@ -258,12 +265,12 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
         SUM(CASE WHEN b.collected_at IS NULL AND b.discarded_at IS NULL AND b.due_on < CURRENT_DATE AND b.acreditacion_esperada < CURRENT_DATE THEN b.monto ELSE 0 END) AS in_vencida
       FROM base b
       GROUP BY 1, 2
-    `, [...propiosNum, ...universoNum])
+    `, [...propiosNum, ...universoNum, Number(CLIENT_ID_GOMARKET)])
     await client.query('COMMIT')
     const filas = res.rows
       .filter((r) => r.cash_date != null)
       .map((r) => ({
-        es_propio: r.es_propio,
+        unidad: r.unidad,
         row: {
           cash_date: r.cash_date instanceof Date ? r.cash_date.toISOString().slice(0, 10) : String(r.cash_date).slice(0, 10),
           in_adelantado: Number(r.in_adelantado),
@@ -273,10 +280,7 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
           in_vencida: Number(r.in_vencida),
         },
       }))
-    return {
-      propia: filas.filter(f => f.es_propio).map(f => f.row),
-      terceros: filas.filter(f => !f.es_propio).map(f => f.row),
-    }
+    return repartirIncomePorUnidad(filas)
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {})
     throw err
@@ -514,13 +518,13 @@ async function fetchPagosMayoristasParaFlujo(): Promise<{ cash_date: string; in_
 
 // ---- Main aggregation -----------------------------------------------------
 
-// Las 3 variantes se arman con las mismas fuentes fetcheadas UNA vez: solo
+// Las 4 variantes se arman con las mismas fuentes fetcheadas UNA vez: solo
 // las cuotas (income) se piden por canal; el resto no tiene dimensión de
 // canal y se afecta al flujo propio (regla de Emiliano, 17 sep 2026).
 export async function fetchFlujoDeFondosPorCanal(): Promise<FlujoPorCanal> {
   // Universo dinámico de client_ids desde la réplica (merchants nuevos entran solos)
   const universo = await fetchClientIdsUniverso()
-  const tercerosIds = universo.filter(id => !CLIENT_IDS_PROPIOS.includes(id))
+  const tercerosIds = universo.filter(esTercero)
 
   // 2 conexiones pico a GOcuotas (pool max 3): una para el income unificado,
   // otra para vta3ero — queda 1 libre para contracargos del resto de la página
@@ -528,7 +532,7 @@ export async function fetchFlujoDeFondosPorCanal(): Promise<FlujoPorCanal> {
     fetchIncomePorCanalFromGocuotas(universo),
     fetchVta3eroFromGocuotas(tercerosIds),
   ])
-  const { propia: incomePropia, terceros: incomeTerceros } = incomes
+  const { propia: incomePropia, gomarket: incomeGomarket, terceros: incomeTerceros } = incomes
   const [asistencias, egresos, proyeccionDiaria, pagosMayoristas] = await Promise.all([
     fetchAsistenciasFromSupabase(),
     fetchEgresosFromSupabase(),
@@ -539,12 +543,42 @@ export async function fetchFlujoDeFondosPorCanal(): Promise<FlujoPorCanal> {
   return armarFlujoPorCanal({
     incomePropia,
     incomeTerceros,
+    incomeGomarket,
     vta3ero,
     asistencias,
     egresos,
     pagosMayoristas,
     proyeccionDiaria,
   })
+}
+
+// ---------------------------------------------------------------------------
+// gomarketSincronizado – ¿la réplica de GOcelular ya tiene órdenes de GOmarket?
+// Mientras no, PD/DPD/Vintage/estado de cuotas de GOmarket muestran un aviso.
+// ---------------------------------------------------------------------------
+
+const leerGomarketSincronizado = unstable_cache(
+  async (): Promise<boolean> => {
+    const pool = getPool()
+    if (!pool) return false
+    const { rows } = await pool.query<{ existe: boolean }>(
+      'SELECT EXISTS (SELECT 1 FROM gocuotas_orders WHERE client_id::text = $1) AS existe',
+      [CLIENT_ID_GOMARKET],
+    )
+    return rows[0]?.existe === true
+  },
+  ['finanzas', 'gomarket-sincronizado'],
+  { revalidate: 300 },
+)
+
+export async function gomarketSincronizado(): Promise<boolean> {
+  try {
+    return await leerGomarketSincronizado()
+  } catch (e) {
+    // Ante cualquier error el estado seguro es "no sincronizado" (se muestra el aviso)
+    console.error('gomarketSincronizado:', e instanceof Error ? e.message : String(e))
+    return false
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1317,7 +1351,7 @@ export async function fetchVintageAnalysis(clientes: FiltroClientes = CLIENTES_T
 // no-default y cachean el resultado en memoria del cliente.
 
 export interface FiltroIndicadores {
-  canal: 'total' | 'propia' | 'terceros'
+  canal: CanalId
   bloqueo?: Bloqueo
   merchantId?: string // client_id del merchant tercero
   storeId?: string // gocuotas store_id
@@ -1326,10 +1360,9 @@ export interface FiltroIndicadores {
 }
 
 export async function resolverFiltro(f: FiltroIndicadores): Promise<{ clientes: FiltroClientes; filtros: FiltrosIndicadoresSql }> {
-  // Regla de canales: propios explícitos, terceros = todo lo que no es propio
-  let clientes: FiltroClientes =
-    f.canal === 'propia' ? CLIENT_IDS_PROPIOS : f.canal === 'terceros' ? CLIENTES_TERCEROS : CLIENTES_TODOS
-  if (f.canal === 'terceros' && f.merchantId && /^\d+$/.test(f.merchantId) && !CLIENT_IDS_PROPIOS.includes(f.merchantId)) {
+  // Regla de canales en clientesDeCanal; los sub-filtros de merchant/store solo aplican a terceros
+  let clientes: FiltroClientes = clientesDeCanal(f.canal)
+  if (f.canal === 'terceros' && f.merchantId && /^\d+$/.test(f.merchantId) && !CLIENT_IDS_NUESTROS.includes(f.merchantId)) {
     clientes = [f.merchantId]
   }
   const bloqueo = f.bloqueo && (BLOQUEOS as readonly string[]).includes(f.bloqueo) ? f.bloqueo : undefined
@@ -1371,7 +1404,7 @@ export async function getFiltrosTerceros(): Promise<MerchantTercero[]> {
   const pool = getPool()
   if (!pool) return []
 
-  // Todos los merchants por exclusión: cualquier client_id no propio es un
+  // Todos los merchants por exclusión: cualquier client_id que no sea nuestro (GOcelular ni GOmarket) es un
   // tercero — los merchants nuevos aparecen solos en el desplegable
   const condClientes = sqlCondicionClientes(CLIENTES_TERCEROS, 'client_id')
   if (!condClientes) return []

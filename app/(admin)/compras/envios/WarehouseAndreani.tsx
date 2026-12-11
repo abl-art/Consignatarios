@@ -1,8 +1,16 @@
 'use client'
 
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 import { getWarehouseReport, type WarehouseReport } from '@/lib/actions/warehouse-andreani'
+import type { NegocioWarehouse } from '@/lib/warehouse-gomarket'
+import PedidosGomarketTable from './PedidosGomarketTable'
+
+const NEGOCIOS: { id: NegocioWarehouse; label: string }[] = [
+  { id: 'total', label: 'Total' },
+  { id: 'gocelular', label: 'GOcelular' },
+  { id: 'gomarket', label: 'GOmarket' },
+]
 
 type Rango = 'hoy' | 'ayer' | '7d' | '30d' | 'mes' | 'custom'
 
@@ -97,26 +105,37 @@ export default function WarehouseAndreani() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [granularidad, setGranularidad] = useState<'dia' | 'mes'>('dia')
+  const [negocio, setNegocio] = useState<NegocioWarehouse>('total')
+  // Último período realmente cargado (para recargarlo al cambiar de píldora)
+  const ultimaCarga = useRef<{ rango: Rango; desde?: string; hasta?: string } | null>(null)
+  // Descarta respuestas viejas si el usuario cambia de píldora o de período rápido
+  const pedido = useRef(0)
 
-  const cargar = useCallback(async (r: Rango, desde?: string, hasta?: string) => {
+  const cargar = useCallback(async (r: Rango, desde?: string, hasta?: string, neg: NegocioWarehouse = 'total') => {
     const fechas = calcularRango(r, desde, hasta)
     if (!fechas) return
+    ultimaCarga.current = { rango: r, desde, hasta }
+    const id = ++pedido.current
     setLoading(true)
     setError(null)
     try {
-      const data = await getWarehouseReport(fechas.desde.toISOString(), fechas.hasta.toISOString())
-      setReport(data)
+      const data = await getWarehouseReport(fechas.desde.toISOString(), fechas.hasta.toISOString(), neg)
+      if (id === pedido.current) setReport(data)
     } catch (e) {
       // Sin esto el rechazo quedaba sin manejar y la pestaña parecía "no cargar"
-      setError(e instanceof Error ? e.message : 'Error cargando el reporte')
+      if (id === pedido.current) setError(e instanceof Error ? e.message : 'Error cargando el reporte')
     } finally {
-      setLoading(false)
+      if (id === pedido.current) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    if (rango !== 'custom') cargar(rango)
-  }, [rango, cargar])
+    if (rango !== 'custom') cargar(rango, undefined, undefined, negocio)
+    else if (ultimaCarga.current) {
+      const u = ultimaCarga.current
+      cargar(u.rango, u.desde, u.hasta, negocio)
+    }
+  }, [rango, negocio, cargar])
 
   const serie = useMemo(() => {
     if (!report) return []
@@ -155,12 +174,34 @@ export default function WarehouseAndreani() {
         <>
           {/* Snapshot en tiempo real */}
           <div className="bg-white border border-gray-200 rounded-xl p-6 mb-6">
-            <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-1">
-              Ahora mismo
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wide">
+                Ahora mismo
+              </h2>
+              <div className="flex gap-1">
+                {NEGOCIOS.map(n => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    aria-pressed={negocio === n.id}
+                    onClick={() => setNegocio(n.id)}
+                    className={`px-3 py-1 text-xs font-medium rounded-full transition-colors ${
+                      negocio === n.id ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                    }`}
+                  >
+                    {n.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <p className="text-xs text-gray-500 mb-4">
               Estado actual del proceso, en tiempo real — no depende del filtro de fechas
             </p>
+            {report.gomarketNoDisponible && (
+              <p className="text-xs text-amber-600 mb-4">
+                No se pudo leer GOmarket: el Total muestra solo GOcelular.
+              </p>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="border border-gray-300 bg-gray-50 rounded-xl p-4">
                 <p className="text-3xl font-bold text-gray-800">{report.snapshot.enCola.cantidad}</p>
@@ -176,6 +217,11 @@ export default function WarehouseAndreani() {
                   <span className="text-red-500 font-semibold">−{report.snapshot.hoyFlujos.enviadosWh}</span>
                   <span className="text-gray-500"> pasaron a Andreani</span>
                 </p>
+                {(report.snapshot.enEspera ?? 0) > 0 && (
+                  <p className="text-[11px] text-gray-600 font-semibold mt-1">
+                    +{report.snapshot.enEspera} en espera (hold)
+                  </p>
+                )}
                 {report.snapshot.enCola.vencidos > 0 && (
                   <p className="text-[11px] text-red-600 font-semibold mt-1">
                     ⚠ {report.snapshot.enCola.vencidos} ya pasaron su hora límite de despacho
@@ -225,6 +271,8 @@ export default function WarehouseAndreani() {
             </div>
           </div>
 
+          {negocio === 'gomarket' && <PedidosGomarketTable />}
+
           {/* Filtro de fechas: aplica al pipeline, tiempos y gráfico */}
           <div className="flex flex-wrap items-center gap-2 mb-6">
             {RANGOS.map(r => (
@@ -256,7 +304,9 @@ export default function WarehouseAndreani() {
                   className="border border-gray-300 rounded-lg px-2 py-1 text-xs text-gray-700"
                 />
                 <button
-                  onClick={() => cargar('custom', customDesde, customHasta)}
+                  onClick={() => {
+                    cargar('custom', customDesde, customHasta, negocio)
+                  }}
                   disabled={!customDesde || !customHasta}
                   className="px-3 py-1.5 bg-gray-900 text-white text-xs font-medium rounded-lg hover:bg-gray-700 disabled:opacity-50"
                 >

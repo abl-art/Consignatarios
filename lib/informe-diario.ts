@@ -5,6 +5,7 @@
 import { DIAS_RIESGO, DIAS_CRITICO, normalizarModelo } from '@/lib/inventario-indicadores'
 import type { VintageRow } from '@/lib/actions/finanzas'
 import type { FlujoDiario } from '@/lib/flujo-canal'
+import { sqlCondicionClientes, CLIENT_IDS_PROPIOS, SQL_SIN_GOMARKET } from '@/lib/client-ids'
 
 // ─── Tipos ────────────────────────────────────────────────────────────────
 
@@ -252,6 +253,26 @@ export function serieCaja(flujo: FlujoDiario[], hoy: string, dias: number = 7): 
 const TOKENS_OMITIBLES = new Set(['motorola', 'samsung', 'xiaomi', 'nubia', 'honor', 'tcl', 'zte', 'jbl', 'galaxy'])
 
 const esCapacidad = (t: string) => /^\d+gb$/.test(t)
+
+/**
+ * Query de órdenes y monto del día por canal sobre la réplica gocuotas_orders.
+ * `condFecha` es la condición de fecha ya armada por el caller (con su $n).
+ * Monto con la regla de centavos del repo (total_order_amount > 5M = centavos → ÷100).
+ * El universo excluye GOmarket (NULL-safe, los NULL siguen como terceros): GOmarket (client propio de GOcuotas
+ * desde dic 2026) no es ninguno de los dos y, sin este filtro, caería en el
+ * ELSE como "terceros" apenas la réplica sincronice su client.
+ */
+export function sqlVentasDiaPorCanal(condFecha: string): string {
+  const propia = sqlCondicionClientes(CLIENT_IDS_PROPIOS, 'o.client_id::text')
+  return `SELECT CASE WHEN ${propia} THEN 'propia' ELSE 'terceros' END AS canal,
+              COUNT(*) AS ordenes,
+              COALESCE(SUM(CASE WHEN o.total_order_amount > 5000000 THEN o.total_order_amount / 100.0 ELSE o.total_order_amount END), 0) AS monto
+       FROM gocuotas_orders o
+       WHERE o.order_discarded_at IS NULL
+         AND ${SQL_SIN_GOMARKET('o.client_id::text')}
+         AND ${condFecha}
+       GROUP BY 1`
+}
 
 /**
  * Unifica las filas de modelos vendidos que vienen de dos fuentes con nombres

@@ -1,6 +1,5 @@
 'use client'
 
-import { useState } from 'react'
 import {
   BarChart,
   Bar,
@@ -12,7 +11,9 @@ import {
   ResponsiveContainer,
 } from 'recharts'
 import { formatearMoneda } from '@/lib/utils'
-import FiltrosIndicadores from './FiltrosIndicadores'
+import FiltrosIndicadores, { CANALES_INDICADORES } from './FiltrosIndicadores'
+import AvisoGomarketNoSincronizado from './AvisoGomarketNoSincronizado'
+import type { Canal } from './CanalPills'
 import { useIndicadoresFiltro } from './useIndicadoresFiltro'
 import { fetchVintageFiltrado, type MerchantTercero } from '@/lib/actions/finanzas'
 
@@ -44,7 +45,8 @@ interface VintageRow {
 }
 
 interface Props {
-  canales: { total: VintageRow[]; propia: VintageRow[]; terceros: VintageRow[] }
+  canales: Record<Canal, VintageRow[]>
+  gomarketSincronizado: boolean
   merchants: MerchantTercero[]
 }
 
@@ -74,8 +76,8 @@ export const SEGMENTS = [
   { key: 'pct_recupero_120_plus', label: 'Recupero 120+', color: '#065F46' },
 ] as const
 
-export default function VintageTab({ canales, merchants }: Props) {
-  const filtro = useIndicadoresFiltro<VintageRow[]>(canales, fetchVintageFiltrado)
+export default function VintageTab({ canales, gomarketSincronizado, merchants }: Props) {
+  const filtro = useIndicadoresFiltro<VintageRow[]>(canales, fetchVintageFiltrado, gomarketSincronizado)
   const data = filtro.data
   const chartData = data.map((r) => ({
     mes: formatMes(r.origination_month),
@@ -96,6 +98,7 @@ export default function VintageTab({ canales, merchants }: Props) {
     <div className="space-y-6">
       <FiltrosIndicadores
         canal={filtro.canal}
+        opciones={CANALES_INDICADORES}
         setCanal={filtro.setCanal}
         bloqueo={filtro.bloqueo}
         setBloqueo={filtro.setBloqueo}
@@ -110,6 +113,10 @@ export default function VintageTab({ canales, merchants }: Props) {
         merchants={merchants}
         cargando={filtro.cargando}
       />
+      {filtro.mostrarAviso ? (
+        <AvisoGomarketNoSincronizado />
+      ) : (
+      <>
       {/* Table */}
       <div className="bg-white border border-gray-200 rounded-xl p-4">
         <div className="max-h-[400px] overflow-auto border border-gray-200 rounded-xl">
@@ -193,6 +200,8 @@ export default function VintageTab({ canales, merchants }: Props) {
           </ResponsiveContainer>
         </div>
       </div>
+      </>
+      )}
     </div>
   )
 }

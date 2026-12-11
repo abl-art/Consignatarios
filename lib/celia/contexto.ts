@@ -9,7 +9,7 @@ export const SYSTEM_CELIA = `Sos Celia, la asistente de datos de GOcelular360. R
 - consultar_supabase: Postgres de la plataforma (echeqs, finanzas, compras, consignatarios, liquidaciones, garantías).
 
 # Reglas de negocio (crítico — aplicalas siempre)
-- Ventas/finanzas propias de GOcelular: filtrar client_id IN ('1','2026134','2461631','5495277').
+- Unidades de negocio por client_id: propias GOcelular IN ('2026134','2461631'); GOmarket '7110111'; terceros = todo el resto (merchants de venta de terceros).
 - Ventas válidas: desde '2026-03-23', órdenes entregadas y no descartadas.
 - total_order_amount: si un valor es > 5.000.000, está en centavos → dividir por 100.
 - Comisiones: se calculan sobre el neto (precio / 1.21, sin IVA).

@@ -1,25 +1,35 @@
 'use client'
 
-export type Canal = 'total' | 'propia' | 'terceros'
+import type { CanalId } from '@/lib/canal-clientes'
 
-const OPCIONES: { id: Canal; label: string }[] = [
-  { id: 'total', label: 'Total' },
-  { id: 'propia', label: 'Venta Propia' },
-  { id: 'terceros', label: 'Venta de Terceros' },
-]
+export type Canal = CanalId
 
-export default function CanalPills({ canal, onChange }: { canal: Canal; onChange: (c: Canal) => void }) {
+// Nombres visibles de cada canal (los ids internos no cambian).
+export const LABEL_CANAL: Record<Canal, string> = {
+  total: 'Total',
+  propia: 'GOcelular',
+  gomarket: 'GOmarket',
+  terceros: 'GOcelular3ros',
+}
+
+// Canales sin GOmarket: lo usan las pestañas que no lo ofrecen (Proyección, Segmentos, Samsung).
+export type CanalTres = Exclude<Canal, 'gomarket'>
+
+// GOmarket se ofrece solo donde se pasa explícitamente en `opciones` (Flujo, PD/DPD/Vintage, Cosechas).
+export const CANALES_DEFAULT: CanalTres[] = ['total', 'propia', 'terceros']
+
+export default function CanalPills<C extends Canal = CanalTres>({ canal, onChange, opciones = CANALES_DEFAULT as C[] }: { canal: C; onChange: (c: C) => void; opciones?: C[] }) {
   return (
     <div className="flex gap-1">
-      {OPCIONES.map(o => (
+      {opciones.map(id => (
         <button
-          key={o.id}
-          onClick={() => onChange(o.id)}
+          key={id}
+          onClick={() => onChange(id)}
           className={`px-3 py-1 text-xs font-medium rounded-full transition-colors ${
-            canal === o.id ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+            canal === id ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
           }`}
         >
-          {o.label}
+          {LABEL_CANAL[id]}
         </button>
       ))}
     </div>

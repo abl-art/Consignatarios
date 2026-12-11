@@ -74,6 +74,17 @@ export interface SiniestroWhBusqueda {
   notaCredito: boolean
 }
 
+// Pedidos GOmarket (pestaña Warehouse Andreani): solo lectura. Llevan datos del
+// cliente (nombre, DNI): no loguear.
+export interface PedidoGomarketBusqueda {
+  orderNumber: string
+  cliente: string
+  dni: string | null
+  tracking: string | null
+  productos: string
+  etapa: string
+}
+
 export interface FuentesBusqueda {
   alertas: AlertaBusqueda[]
   demoras: DemoraBusqueda[]
@@ -82,6 +93,7 @@ export interface FuentesBusqueda {
   siniestros: SiniestroBusqueda[]
   siniestrosWh: SiniestroWhBusqueda[]
   regresos: RegresoBusqueda[]
+  pedidosGomarket: PedidoGomarketBusqueda[]
 }
 
 export type TabBusqueda =
@@ -92,6 +104,7 @@ export type TabBusqueda =
   | 'siniestros'
   | 'siniestros-warehouse'
   | 'pendiente-regreso'
+  | 'warehouse'
 
 export const LABEL_TAB: Record<TabBusqueda, string> = {
   alertas: 'Alertas',
@@ -101,6 +114,7 @@ export const LABEL_TAB: Record<TabBusqueda, string> = {
   siniestros: 'Siniestros Distribución',
   'siniestros-warehouse': 'Siniestros Warehouse',
   'pendiente-regreso': 'Pendiente de regreso',
+  warehouse: 'Warehouse Andreani · GOmarket',
 }
 
 export type AccionBusqueda =
@@ -238,6 +252,20 @@ export function buscarEnvios(query: string, fuentes: FuentesBusqueda): Resultado
       producto: w.producto,
       estado: `${w.tipo} · ${w.estado}${w.notaCredito ? ' · NC emitida' : ''}`,
       accion: w.estado === 'abierto' ? { tipo: 'siniestro-wh', id: w.id } : null,
+    })
+  }
+
+  for (const g of fuentes.pedidosGomarket) {
+    if (!coincide(q, g.dni, g.tracking, g.orderNumber)) continue
+    resultados.push({
+      tab: 'warehouse',
+      titulo: g.cliente,
+      orden: g.orderNumber,
+      dni: g.dni,
+      tracking: g.tracking,
+      producto: g.productos,
+      estado: g.etapa,
+      accion: null,
     })
   }
 
