@@ -722,7 +722,6 @@ async function fetchVentasMensualesMarca13mLive(
        ) d ON true
        WHERE go.order_discarded_at IS NULL
          AND go.created_at >= date_trunc('month', CURRENT_DATE) - INTERVAL '13 months'
-         AND ${SQL_SIN_GOMARKET('go.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
          ${condCanal}
        GROUP BY 1 ORDER BY 1`
     )
@@ -749,7 +748,6 @@ async function fetchVentasMensuales13mLive(): Promise<VentaMensualDim[]> {
        FROM gocuotas_orders go
        WHERE go.order_discarded_at IS NULL
          AND go.created_at >= date_trunc('month', CURRENT_DATE) - INTERVAL '13 months'
-         AND ${SQL_SIN_GOMARKET('go.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
        GROUP BY 1, go.store_name, go.client_id, go.store_id`
     )
     return res.rows.map((r) => ({
