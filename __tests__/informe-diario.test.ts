@@ -5,6 +5,7 @@ import {
   veredictoForecast,
   serieCaja,
   armarInformeDiario,
+  sqlVentasDiaPorCanal,
   type PDCelda,
   type DatosInforme,
   type ForecastMes,
@@ -474,5 +475,24 @@ describe('escape de HTML en datos externos', () => {
     }
     const { html } = armarInformeDiario(datos)
     expect(html).toContain('Moto &lt;G06&gt; &amp; Max')
+  })
+})
+
+describe('sqlVentasDiaPorCanal', () => {
+  const sql = sqlVentasDiaPorCanal('fecha_art = $1')
+
+  it('clasifica propia por los client ids propios y el resto como terceros', () => {
+    expect(sql).toContain("CASE WHEN o.client_id::text IN ('2026134', '2461631') THEN 'propia' ELSE 'terceros' END")
+  })
+
+  it('GOmarket no cae en terceros: el universo es solo propia + terceros', () => {
+    expect(sql).toContain(
+      "AND (o.client_id::text IN ('2026134', '2461631') OR o.client_id::text NOT IN ('2026134', '2461631', '7110111'))"
+    )
+  })
+
+  it('aplica la condición de fecha recibida y excluye órdenes anuladas', () => {
+    expect(sql).toContain('AND fecha_art = $1')
+    expect(sql).toContain('o.order_discarded_at IS NULL')
   })
 })

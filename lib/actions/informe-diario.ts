@@ -15,6 +15,7 @@ import {
   veredictoForecast,
   serieCaja,
   unificarModelosVendidos,
+  sqlVentasDiaPorCanal,
   diaArt,
   fechasInforme,
   resumenDeposito,
@@ -71,16 +72,9 @@ async function fetchVentasDeDia(fecha: string): Promise<{
 
   const client = await pool.connect()
   try {
-    // Cantidades y monto por canal. Monto con la regla de centavos del repo
-    // (total_order_amount > 5M = centavos → ÷100).
+    // Cantidades y monto por canal
     const canales = await client.query<{ canal: string; ordenes: string; monto: string }>(
-      `SELECT CASE WHEN ${condPropia} THEN 'propia' ELSE 'terceros' END AS canal,
-              COUNT(*) AS ordenes,
-              COALESCE(SUM(CASE WHEN o.total_order_amount > 5000000 THEN o.total_order_amount / 100.0 ELSE o.total_order_amount END), 0) AS monto
-       FROM gocuotas_orders o
-       WHERE o.order_discarded_at IS NULL
-         AND ${COND_FECHA_ART('$1')}
-       GROUP BY 1`,
+      sqlVentasDiaPorCanal(COND_FECHA_ART('$1')),
       [fecha]
     )
 
