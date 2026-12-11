@@ -63,6 +63,25 @@ describe('warehouse-gomarket', () => {
     ], DESDE, HASTA, AHORA)
     expect(r.counts.requiereAtencion).toBe(1)
   })
+  it('requiereAtencion cuenta también las órdenes en hold (etapa en_espera) con grupo', () => {
+    const r = armarReporteWarehouseGomarket([
+      raw({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', holdReleasedAt: null, groupStatus: 'queued' }),
+    ], DESDE, HASTA, AHORA)
+    expect(r.snapshot.enEspera).toBe(1)
+    expect(r.counts.requiereAtencion).toBe(1)
+  })
+  it('excluye el depósito propio (local) de todo el reporte; andreani_wh y null entran', () => {
+    const r = armarReporteWarehouseGomarket([
+      raw({ deposito: 'local', holdReleasedAt: '2026-12-11T13:00:00Z', items: [{ titulo: 'L', cantidad: 1 }] }),
+      raw({ deposito: 'andreani_wh', holdReleasedAt: '2026-12-11T13:00:00Z', items: [{ titulo: 'W', cantidad: 1 }] }),
+      raw({ deposito: 'local', orderStatus: 'paid_on_hold', holdReleasedAt: null }),
+      raw({ deposito: null, orderStatus: 'paid_on_hold', holdReleasedAt: null }),
+    ], DESDE, HASTA, AHORA)
+    expect(r.counts.enCola).toBe(1)
+    expect(r.snapshot.enCola.cantidad).toBe(1)
+    expect(r.snapshot.enEspera).toBe(1)
+    expect(r.snapshot.modelos.enCola).toEqual([{ modelo: 'W', cantidad: 1 }])
+  })
   it('combinar: suma cantidades y pondera promedios', () => {
     const a = armarReporteWarehouseGomarket([raw({ holdReleasedAt: '2026-12-11T13:00:00Z' })], DESDE, HASTA, AHORA) // 2 h en cola
     const b = armarReporteWarehouseGomarket([raw({ holdReleasedAt: '2026-12-11T11:00:00Z' }), raw({ holdReleasedAt: '2026-12-11T11:00:00Z' })], DESDE, HASTA, AHORA) // 4 h ×2

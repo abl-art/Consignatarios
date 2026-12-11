@@ -41,7 +41,7 @@ function sumarModelos(lista: ModeloCantidad[]): ModeloCantidad[] {
   for (const m of lista) porModelo.set(m.modelo, (porModelo.get(m.modelo) ?? 0) + m.cantidad)
   return [...porModelo.entries()]
     .map(([modelo, cantidad]) => ({ modelo, cantidad }))
-    .sort((a, b) => b.cantidad - a.cantidad || a.modelo.localeCompare(b.modelo))
+    .sort((a, b) => b.cantidad - a.cantidad || (a.modelo ?? '').localeCompare(b.modelo ?? ''))
 }
 
 function modelosDe(rows: PedidoGomarketRaw[]): ModeloCantidad[] {
@@ -58,6 +58,11 @@ function modelosDe(rows: PedidoGomarketRaw[]): ModeloCantidad[] {
 export function armarReporteWarehouseGomarket(
   rows: PedidoGomarketRaw[], desdeISO: string, hastaISO: string, ahoraISO: string,
 ): WarehouseReport {
+  // Este reporte alimenta la pestaña Warehouse Andreani: los pedidos que salen
+  // del depósito propio ('local') no son trabajo de Andreani y quedan afuera.
+  // 'andreani_wh' y null (todavía sin grupo/ubicación) sí entran.
+  rows = rows.filter(r => r.deposito !== 'local')
+
   const desde = new Date(desdeISO).getTime()
   const hasta = new Date(hastaISO).getTime()
   const ahora = new Date(ahoraISO).getTime()
@@ -96,6 +101,10 @@ export function armarReporteWarehouseGomarket(
       if (r.groupId !== null && enRango(r.statusChangedAt ?? r.holdReleasedAt ?? r.paidAt)) counts.cancelado++
       continue
     }
+    if (r.orderStatus === 'requires_attention' && r.groupId !== null) {
+      const [p] = armarPedidosGomarket([r], ahoraISO)
+      if (enRango(p.etapaDesde)) counts.requiereAtencion++
+    }
     if (etapa === 'en_espera') { enEspera++; continue }
     if (r.groupId === null) continue
 
@@ -107,10 +116,6 @@ export function armarReporteWarehouseGomarket(
     if (enRango(r.sentAt)) counts.enviado++
     if (enRango(r.pickingAt)) counts.picking++
     if (enRango(expedido)) counts.expedido++
-    if (r.orderStatus === 'requires_attention') {
-      const [p] = armarPedidosGomarket([r], ahoraISO)
-      if (enRango(p.etapaDesde)) counts.requiereAtencion++
-    }
 
     // Promedios: la transición cuenta si su evento final cae en el período
     if (enRango(r.sentAt)) {
