@@ -20,6 +20,8 @@ export interface ModeloCantidad {
 
 export interface WarehouseSnapshot {
   enCola: SnapshotEtapa & { vencidos: number }
+  /** Pedidos pagos en hold (solo GOmarket lo carga; ausente = 0) */
+  enEspera?: number
   pendientesPicking: SnapshotEtapa
   picking: {
     hoy: number
