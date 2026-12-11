@@ -61,6 +61,14 @@ export function condicionClientesNum(
 export const SQL_IDS_PROPIOS = CLIENT_IDS_PROPIOS.map(id => `'${id}'`).join(', ')
 export const SQL_IDS_NUESTROS = CLIENT_IDS_NUESTROS.map(id => `'${id}'`).join(', ')
 
+/**
+ * Exclusión de GOmarket para queries de VENTAS sobre la réplica gocuotas_orders:
+ * sus ventas salen de commerce_orders, así que sin esto se duplican cuando la
+ * réplica sincronice el client. `col` ya viene casteada a text por el caller.
+ * NO usar en queries financieras (cuotas, PD/DPD, vintage): esas lo incluyen.
+ */
+export const SQL_SIN_GOMARKET = (col: string) => `${col} <> '${CLIENT_ID_GOMARKET}'`
+
 export type Unidad = 'gocelular' | 'gomarket' | 'terceros'
 
 export function unidadDeClient(clientId: string | number | null | undefined): Unidad {

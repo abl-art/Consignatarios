@@ -1,7 +1,7 @@
 import { unstable_cache } from 'next/cache'
 import { getPool, getGocuotasPool } from './db-pool'
 import type { VentaMensualDim, PuntoMensual } from './proyeccion-ventas'
-import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, SQL_IDS_TODOS, SQL_IDS_PROPIOS, SQL_IDS_NUESTROS, esTercero as esTerceroClient, CLIENTES_TODOS, sqlCondicionClientes, type FiltroClientes } from './client-ids'
+import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, SQL_IDS_TODOS, SQL_IDS_PROPIOS, SQL_IDS_NUESTROS, SQL_SIN_GOMARKET, esTercero as esTerceroClient, CLIENTES_TODOS, sqlCondicionClientes, type FiltroClientes } from './client-ids'
 import type { OrdenDeDni } from './arrepentimientos'
 import type { VentaAsegurable } from './seguros'
 
@@ -131,6 +131,7 @@ export async function fetchVentasHoy(): Promise<VentaDiaria[]> {
        FROM gocuotas_orders go
        WHERE go.order_discarded_at IS NULL
          AND go.created_at::date = CURRENT_DATE
+         AND ${SQL_SIN_GOMARKET('go.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
        GROUP BY go.store_name, go.client_id
        ORDER BY ventas DESC`
     )
@@ -162,6 +163,7 @@ async function fetchVentasUlt30dLive(): Promise<VentaDiaria[]> {
        WHERE go.order_discarded_at IS NULL
          AND go.created_at::date >= CURRENT_DATE - 30
          AND go.created_at::date < CURRENT_DATE
+         AND ${SQL_SIN_GOMARKET('go.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
        GROUP BY go.store_name, go.client_id`
     )
     return res.rows.map((r) => ({
@@ -720,6 +722,7 @@ async function fetchVentasMensualesMarca13mLive(
        ) d ON true
        WHERE go.order_discarded_at IS NULL
          AND go.created_at >= date_trunc('month', CURRENT_DATE) - INTERVAL '13 months'
+         AND ${SQL_SIN_GOMARKET('go.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
          ${condCanal}
        GROUP BY 1 ORDER BY 1`
     )
@@ -746,6 +749,7 @@ async function fetchVentasMensuales13mLive(): Promise<VentaMensualDim[]> {
        FROM gocuotas_orders go
        WHERE go.order_discarded_at IS NULL
          AND go.created_at >= date_trunc('month', CURRENT_DATE) - INTERVAL '13 months'
+         AND ${SQL_SIN_GOMARKET('go.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
        GROUP BY 1, go.store_name, go.client_id, go.store_id`
     )
     return res.rows.map((r) => ({
@@ -1101,6 +1105,7 @@ async function fetchVentasHistoricasLive(): Promise<VentaHistorica[]> {
       FROM gocuotas_orders o
       WHERE o.order_delivered_at IS NOT NULL
         AND o.order_discarded_at IS NULL
+        AND ${SQL_SIN_GOMARKET('o.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
       GROUP BY 1, 2, 3
       ORDER BY 1`
     )
@@ -1541,6 +1546,7 @@ async function fetchVentasTercerosLive(): Promise<VentaTercero[]> {
        FROM gocuotas_orders o
        WHERE o.order_delivered_at IS NOT NULL
          AND o.order_discarded_at IS NULL
+         AND ${SQL_SIN_GOMARKET('o.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
        GROUP BY o.store_name, o.client_id, fecha
        ORDER BY fecha DESC`
     )

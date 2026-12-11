@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { sqlCondicionClientes, condicionClientesNum, CLIENTES_TERCEROS, CLIENTES_TODOS, CLIENT_IDS_PROPIOS, SQL_IDS_NUESTROS, unidadDeClient, esTercero } from '@/lib/client-ids'
+import { sqlCondicionClientes, condicionClientesNum, CLIENTES_TERCEROS, CLIENTES_TODOS, CLIENT_IDS_PROPIOS, SQL_IDS_NUESTROS, unidadDeClient, esTercero, SQL_SIN_GOMARKET } from '@/lib/client-ids'
 
 describe('sqlCondicionClientes', () => {
   it('lista de ids arma IN con whitelist', () => {
@@ -72,4 +72,8 @@ describe('unidadDeClient', () => {
 
 it('SQL_IDS_NUESTROS', () => {
   expect(SQL_IDS_NUESTROS).toBe("'2026134', '2461631', '7110111'")
+})
+
+it('SQL_SIN_GOMARKET', () => {
+  expect(SQL_SIN_GOMARKET('o.client_id::text')).toBe("o.client_id::text <> '7110111'")
 })
