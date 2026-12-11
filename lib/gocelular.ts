@@ -245,6 +245,7 @@ async function fetchVentasGomarketPorProductoLive(): Promise<VentaGomarketProduc
 }
 
 import { armarAsns, type AsnResumen } from './asn'
+import { armarPedidosGomarket, type PedidoGomarket, type PedidoGomarketRaw } from './envios-gomarket'
 import { armarAlertasEnvios, type AlertaEnvio, type AlertaEnvioRaw } from './alertas-envios'
 import { armarComprasMismoDia, type CasoMismoDia, type StoreMismoDia } from './compras-mismo-dia'
 import { armarRescates, type Rescate, type RescateRaw, type SeguimientoRescate } from './rescates'
@@ -3539,6 +3540,75 @@ async function fetchPendientesGomarketLive(): Promise<{ gocuotas: Record<string,
   for (const r of rows) out[r.via][r.sku] = Number(r.unidades)
   return out
 }
+
+/**
+ * Pedidos GOmarket para la sección Envíos: una fila por grupo de despacho
+ * (o por orden paga sin grupo todavía). Historia completa: GOmarket vende desde
+ * el 14/11/2026 y la serie de expedidos necesita todo. Solo lectura.
+ * Cuando el volumen crezca (decenas de miles de grupos), mover los agregados
+ * del reporte a SQL en vez de traer todas las filas.
+ */
+export async function fetchPedidosGomarket(ahora: Date = new Date()): Promise<PedidoGomarket[]> {
+  const rows = await fetchPedidosGomarketRaw()
+  return armarPedidosGomarket(rows, ahora.toISOString())
+}
+
+// Solo la query se cachea: `ahora` cambia en cada llamada y rompería la clave
+export const fetchPedidosGomarketRaw = cachear(async (): Promise<PedidoGomarketRaw[]> => {
+  const pool = getPool()
+  if (!pool) return []
+
+  type Fila = Omit<PedidoGomarketRaw, 'resendCount' | 'items' | 'productos'> & {
+    resendCount: number | string | null
+    items: { titulo: string; cantidad: number | string }[] | null
+  }
+  const client = await pool.connect()
+  try {
+    const { rows } = await client.query<Fila>(
+      `SELECT o.order_number AS "orderNumber", o.status::text AS "orderStatus",
+              o.attention_previous_status::text AS "attentionPreviousStatus",
+              o.attention_reason AS "attentionReason",
+              o.customer_name AS "clienteNombre", o.customer_dni AS "clienteDni",
+              o.customer_phone AS "clienteTelefono", o.delivery_type::text AS "deliveryType",
+              o.paid_at::text AS "paidAt", o.hold_released_at::text AS "holdReleasedAt",
+              o.gocuotas_order_id::text AS "gocuotasOrderId",
+              o.withdrawal_requested_at::text AS "withdrawalRequestedAt",
+              o.withdrawal_cleared_at::text AS "withdrawalClearedAt",
+              g.id::text AS "groupId", g.status::text AS "groupStatus",
+              g.resend_count AS "resendCount", l.kind::text AS deposito,
+              a.orden_wh AS "ordenWh", a.tracking,
+              a.sent_at::text AS "sentAt", a.accepted_at::text AS "acceptedAt",
+              a.picking_at::text AS "pickingAt", a.expedido_at::text AS "expedidoAt",
+              a.admitted_at::text AS "admittedAt", a.delivered_at::text AS "deliveredAt",
+              COALESCE(gr.items, od.items, '[]'::jsonb) AS items
+       FROM commerce_orders o
+       LEFT JOIN commerce_fulfillment_groups g ON g.order_id = o.id
+       LEFT JOIN commerce_fulfillment_attempts a ON a.id = g.current_attempt_id
+       LEFT JOIN commerce_inventory_locations l ON l.id = g.location_id
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(jsonb_build_object('titulo', oi.title, 'cantidad', gi.quantity)) AS items
+         FROM commerce_fulfillment_group_items gi
+         JOIN commerce_order_items oi ON oi.id = gi.order_item_id
+         WHERE gi.group_id = g.id
+       ) gr ON true
+       LEFT JOIN LATERAL (
+         -- orden paga sin grupo de despacho todavía: sus ítems salen de la orden
+         SELECT jsonb_agg(jsonb_build_object('titulo', oi.title, 'cantidad', oi.quantity)) AS items
+         FROM commerce_order_items oi
+         WHERE g.id IS NULL AND oi.order_id = o.id
+       ) od ON true
+       WHERE o.paid_at IS NOT NULL`
+    )
+    return rows.map(r => ({
+      ...r,
+      resendCount: Number(r.resendCount ?? 0),
+      items: (r.items ?? []).map(i => ({ titulo: i.titulo, cantidad: Number(i.cantidad) })),
+      productos: null,
+    }))
+  } finally {
+    client.release()
+  }
+}, 'pedidos-gomarket', CINCO_MIN)
 
 /**
  * PVP publicado en GOmarket por SKU (commerce_listing_skus.price, EN PESOS —
