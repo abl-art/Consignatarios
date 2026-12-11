@@ -1,23 +1,22 @@
 // ─── Client IDs centralizados ─────────────────────────────────────────────
-// REGLA (Emiliano, 17 sep 2026): propios son estos dos client IDs; TODO otro
-// client_id es un merchant de venta de terceros. Los canales se filtran por
-// exclusión (NOT IN propios), así los merchants nuevos entran solos sin tocar
-// ninguna lista.
+// REGLA (Emiliano, 11 dic 2026): hay TRES unidades de negocio:
+//   - GOcelular (propios): CLIENT_IDS_PROPIOS.
+//   - GOmarket: CLIENT_ID_GOMARKET (tienda GM-*, commerce de Pedro, client
+//     propio de GOcuotas desde dic 2026).
+//   - Terceros: TODO otro client_id (merchants de venta de terceros).
+// "Nuestros" = propios + GOmarket. Los terceros se filtran por exclusión
+// (NOT IN nuestros), así los merchants nuevos entran solos sin tocar listas.
 
 export const CLIENT_IDS_PROPIOS = ['2026134', '2461631']
-
-// GOmarket (tienda GM-*, commerce de Pedro) opera con su PROPIO client de
-// GOcuotas desde dic 2026. OJO: NO está en CLIENT_IDS_PROPIOS — hoy toda la
-// analítica de finanzas/canales lo clasifica como tercero por exclusión;
-// sumarlo a propios es una decisión de Emiliano pendiente. Por ahora solo lo
-// usan las tarjetas del Dashboard 360 con píldora por unidad de negocio.
 export const CLIENT_ID_GOMARKET = '7110111'
+export const CLIENT_IDS_GOMARKET = [CLIENT_ID_GOMARKET]
+export const CLIENT_IDS_NUESTROS = [...CLIENT_IDS_PROPIOS, ...CLIENT_IDS_GOMARKET]
 
 // Filtro de clientes para queries de finanzas: lista explícita (IN) o
 // exclusión (NOT IN). { notIn: [] } = todos, sin filtro.
 export type FiltroClientes = string[] | { notIn: string[] }
 
-export const CLIENTES_TERCEROS: FiltroClientes = { notIn: CLIENT_IDS_PROPIOS }
+export const CLIENTES_TERCEROS: FiltroClientes = { notIn: CLIENT_IDS_NUESTROS }
 export const CLIENTES_TODOS: FiltroClientes = { notIn: [] }
 
 /**
@@ -60,6 +59,20 @@ export function condicionClientesNum(
 }
 
 export const SQL_IDS_PROPIOS = CLIENT_IDS_PROPIOS.map(id => `'${id}'`).join(', ')
+export const SQL_IDS_NUESTROS = CLIENT_IDS_NUESTROS.map(id => `'${id}'`).join(', ')
+
+export type Unidad = 'gocelular' | 'gomarket' | 'terceros'
+
+export function unidadDeClient(clientId: string | number | null | undefined): Unidad {
+  const id = String(clientId ?? '')
+  if (CLIENT_IDS_PROPIOS.includes(id)) return 'gocelular'
+  if (CLIENT_IDS_GOMARKET.includes(id)) return 'gomarket'
+  return 'terceros'
+}
+
+export function esTercero(clientId: string | number | null | undefined): boolean {
+  return unidadDeClient(clientId) === 'terceros'
+}
 
 // ─── Legacy (lista hardcodeada, CONGELADA) ────────────────────────────────
 // OJO: esta lista NO suma merchants nuevos. La usan solo upselling,
