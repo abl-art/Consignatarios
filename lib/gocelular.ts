@@ -3580,6 +3580,7 @@ export const fetchPedidosGomarketRaw = cachear(async (): Promise<PedidoGomarketR
               a.sent_at::text AS "sentAt", a.accepted_at::text AS "acceptedAt",
               a.picking_at::text AS "pickingAt", a.expedido_at::text AS "expedidoAt",
               a.admitted_at::text AS "admittedAt", a.delivered_at::text AS "deliveredAt",
+              g.status_changed_at::text AS "statusChangedAt",
               COALESCE(gr.items, od.items, '[]'::jsonb) AS items
        FROM commerce_orders o
        LEFT JOIN commerce_fulfillment_groups g ON g.order_id = o.id

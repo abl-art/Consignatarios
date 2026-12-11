@@ -40,6 +40,7 @@ export interface PedidoGomarketRaw {
   ordenWh: string | null; tracking: string | null
   sentAt: string | null; acceptedAt: string | null; pickingAt: string | null
   expedidoAt: string | null; admittedAt: string | null; deliveredAt: string | null
+  statusChangedAt: string | null         // commerce_fulfillment_groups.status_changed_at
   productos: string | null               // "2× JBL Go 5 · 1× Funda"
   items: { titulo: string; cantidad: number }[]
 }
@@ -77,6 +78,22 @@ export function etapaDe(r: PedidoGomarketRaw): EtapaGomarket {
   return 'otro'
 }
 
+/**
+ * Instante estimado en que el grupo salió del depósito. En GOmarket
+ * commerce_fulfillment_attempts.expedido_at nunca llega (0 de 51 expedidos al
+ * 11/12/2026) y admitted_at casi tampoco; para un grupo in_transit el momento
+ * del último cambio de estado es cuando salió. Solo aplica a in_transit o
+ * delivered; en cualquier otro estado devuelve lo que haya (normalmente null).
+ */
+export function expedidoEstimadoDe(r: PedidoGomarketRaw): string | null {
+  const directo = r.expedidoAt ?? r.admittedAt
+  if (r.groupStatus !== 'in_transit' && r.groupStatus !== 'delivered') return directo
+  return directo
+    ?? (r.groupStatus === 'in_transit' ? r.statusChangedAt : null)
+    ?? r.pickingAt
+    ?? r.deliveredAt
+}
+
 /** Timestamp del hito que abrió la etapa (con respaldo en paidAt si falta). */
 function etapaDesdeDe(r: PedidoGomarketRaw, etapa: EtapaGomarket): string {
   switch (etapa) {
@@ -84,9 +101,9 @@ function etapaDesdeDe(r: PedidoGomarketRaw, etapa: EtapaGomarket): string {
     case 'en_cola': return r.holdReleasedAt ?? r.paidAt
     case 'aceptado': return r.acceptedAt ?? r.sentAt ?? r.holdReleasedAt ?? r.paidAt
     case 'picking': return r.pickingAt ?? r.acceptedAt ?? r.holdReleasedAt ?? r.paidAt
-    case 'expedido': return r.expedidoAt ?? r.paidAt
-    case 'en_transito': return r.admittedAt ?? r.expedidoAt ?? r.paidAt
-    case 'entregado': return r.deliveredAt ?? r.admittedAt ?? r.expedidoAt ?? r.paidAt
+    case 'expedido': return expedidoEstimadoDe(r) ?? r.paidAt
+    case 'en_transito': return r.admittedAt ?? expedidoEstimadoDe(r) ?? r.paidAt
+    case 'entregado': return r.deliveredAt ?? expedidoEstimadoDe(r) ?? r.paidAt
     default: return r.holdReleasedAt ?? r.paidAt
   }
 }
@@ -105,7 +122,7 @@ function armarPedido(r: PedidoGomarketRaw, ahoraISO: string): PedidoGomarket {
     : 0
   const demoraPreparacion = horasHabilesPreparacion >= HORAS_DEMORA_PREPARACION
 
-  const salidaISO = r.expedidoAt ?? r.admittedAt
+  const salidaISO = expedidoEstimadoDe(r)
   const enViaje = (etapa === 'expedido' || etapa === 'en_transito') && salidaISO !== null
   const diasEnViaje = enViaje
     ? Math.max(0, Math.floor((new Date(ahoraISO).getTime() - new Date(salidaISO).getTime()) / MS_DIA))

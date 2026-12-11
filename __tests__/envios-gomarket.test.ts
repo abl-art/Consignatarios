@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { etapaDe, armarPedidosGomarket, contarPorEtapa, type PedidoGomarketRaw } from '@/lib/envios-gomarket'
+import { etapaDe, expedidoEstimadoDe, armarPedidosGomarket, contarPorEtapa, type PedidoGomarketRaw } from '@/lib/envios-gomarket'
 
 function raw(overrides: Partial<PedidoGomarketRaw>): PedidoGomarketRaw {
   return {
@@ -11,7 +11,7 @@ function raw(overrides: Partial<PedidoGomarketRaw>): PedidoGomarketRaw {
     withdrawalRequestedAt: null, withdrawalClearedAt: null,
     groupId: 'g-1', groupStatus: 'queued', resendCount: 0,
     deposito: 'andreani_wh', ordenWh: null, tracking: null,
-    sentAt: null, acceptedAt: null, pickingAt: null, expedidoAt: null, admittedAt: null, deliveredAt: null,
+    sentAt: null, acceptedAt: null, pickingAt: null, expedidoAt: null, admittedAt: null, deliveredAt: null, statusChangedAt: null,
     productos: null, items: [],
     ...overrides,
   }
@@ -70,5 +70,32 @@ describe('envios-gomarket', () => {
     expect(dep('local')).toBe('Local')
     expect(dep(null)).toBe('—')
     expect(dep('otro_kind')).toBe('—')
+  })
+
+  describe('expedidoEstimadoDe (expedido_at nunca llega en GOmarket)', () => {
+    it('in_transit con solo statusChangedAt → ese valor', () => {
+      expect(expedidoEstimadoDe(raw({ groupStatus: 'in_transit', statusChangedAt: '2026-12-05T10:00:00Z' }))).toBe('2026-12-05T10:00:00Z')
+    })
+    it('admittedAt gana sobre statusChangedAt', () => {
+      expect(expedidoEstimadoDe(raw({ groupStatus: 'in_transit', admittedAt: '2026-12-06T10:00:00Z', statusChangedAt: '2026-12-05T10:00:00Z' }))).toBe('2026-12-06T10:00:00Z')
+    })
+    it('expedidoAt gana sobre todo', () => {
+      expect(expedidoEstimadoDe(raw({ groupStatus: 'in_transit', expedidoAt: '2026-12-04T10:00:00Z', admittedAt: '2026-12-06T10:00:00Z' }))).toBe('2026-12-04T10:00:00Z')
+    })
+    it('delivered con solo pickingAt → pickingAt', () => {
+      expect(expedidoEstimadoDe(raw({ groupStatus: 'delivered', pickingAt: '2026-12-03T10:00:00Z', deliveredAt: '2026-12-08T10:00:00Z' }))).toBe('2026-12-03T10:00:00Z')
+    })
+    it('delivered con solo deliveredAt → deliveredAt', () => {
+      expect(expedidoEstimadoDe(raw({ groupStatus: 'delivered', deliveredAt: '2026-12-08T10:00:00Z' }))).toBe('2026-12-08T10:00:00Z')
+    })
+    it('grupo aceptado con statusChangedAt → null', () => {
+      expect(expedidoEstimadoDe(raw({ groupStatus: 'accepted', statusChangedAt: '2026-12-05T10:00:00Z' }))).toBeNull()
+    })
+    it('demoraEntrega/diasEnViaje de in_transit sin expedidoAt cuentan desde statusChangedAt', () => {
+      const [p] = armarPedidosGomarket([raw({ groupStatus: 'in_transit', statusChangedAt: '2026-11-25T12:00:00Z' })], '2026-12-11T15:00:00Z')
+      expect(p.diasEnViaje).toBe(16)
+      expect(p.demoraEntrega).toBe(true)
+      expect(p.etapaDesde).toBe('2026-11-25T12:00:00Z')
+    })
   })
 })
