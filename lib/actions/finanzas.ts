@@ -2,11 +2,11 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getPool, getGocuotasPool } from '@/lib/db-pool'
-import { CLIENT_IDS_PROPIOS, CLIENT_IDS_NUESTROS, CLIENTES_TERCEROS, CLIENTES_TODOS, sqlCondicionClientes, condicionClientesNum, esTercero, type FiltroClientes } from '@/lib/client-ids'
+import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, CLIENT_IDS_NUESTROS, CLIENTES_TERCEROS, CLIENTES_TODOS, sqlCondicionClientes, condicionClientesNum, esTercero, type FiltroClientes } from '@/lib/client-ids'
 import { revalidatePath } from 'next/cache'
 import { getPedidos, getMejorPrecio } from './compras'
 import { buscarPrecio, diaHabilSiguiente } from '@/lib/utils'
-import { armarFlujoPorCanal, type FlujoDiario, type FlujoPorCanal, type IncomeRow, type CuotasStats } from '@/lib/flujo-canal'
+import { armarFlujoPorCanal, type FlujoDiario, type FlujoPorCanal, type IncomeRow, type CuotasStats, repartirIncomePorUnidad } from '@/lib/flujo-canal'
 import { sqlFiltrosIndicadores, BLOQUEOS, type Bloqueo, type FiltrosIndicadoresSql } from '@/lib/bloqueo'
 import { fetchSegmentoUserIds } from '@/lib/segmentos'
 import { nombreMerchant, type StoreNombreRow } from '@/lib/merchant-nombre'
@@ -172,7 +172,7 @@ function addMonths(dateStr: string, months: number): string {
 // GOcuotas (bug de prod 17 sep 2026: /finanzas tardaba minutos y moría).
 async function fetchClientIdsUniverso(): Promise<string[]> {
   const pool = getPool()
-  if (!pool) return CLIENT_IDS_PROPIOS
+  if (!pool) return CLIENT_IDS_NUESTROS
   const client = await pool.connect()
   try {
     const res = await client.query<{ client_id: string }>(`
@@ -180,7 +180,8 @@ async function fetchClientIdsUniverso(): Promise<string[]> {
       UNION
       SELECT DISTINCT client_id::text FROM gocuotas_orders WHERE client_id IS NOT NULL
     `)
-    const ids = new Set(CLIENT_IDS_PROPIOS)
+    // GOmarket no está en la réplica: se siembra con los ids nuestros
+    const ids = new Set(CLIENT_IDS_NUESTROS)
     for (const r of res.rows) if (/^\d+$/.test(r.client_id)) ids.add(r.client_id)
     return [...ids]
   } finally {
@@ -188,12 +189,12 @@ async function fetchClientIdsUniverso(): Promise<string[]> {
   }
 }
 
-// UNA sola pasada con el canal como columna (es_propio) — el CASE del
+// UNA sola pasada con la unidad (gocelular/gomarket/terceros) como columna — el CASE del
 // cash_date lleva un generate_series por cuota y es el query más caro de la
 // página: correrlo dos veces en paralelo (una por canal) saturaba el pool de
 // GOcuotas (max 3) y tiraba connect timeouts (bug de prod, 17 sep 2026)
-async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ propia: IncomeRow[]; terceros: IncomeRow[] }> {
-  const vacio = { propia: [], terceros: [] }
+async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ propia: IncomeRow[]; gomarket: IncomeRow[]; terceros: IncomeRow[] }> {
+  const vacio = { propia: [], gomarket: [], terceros: [] }
   const pool = getGocuotasPool()
   if (!pool) return vacio
 
@@ -202,6 +203,7 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
   if (propiosNum.length === 0 || universoNum.length === 0) return vacio
   const placeholders = propiosNum.map((_, i) => `$${i + 1}`).join(',')
   const phUniverso = universoNum.map((_, i) => `$${propiosNum.length + i + 1}`).join(',')
+  const phGomarket = `$${propiosNum.length + universoNum.length + 1}`
 
   const client = await pool.connect()
   try {
@@ -213,7 +215,7 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
     await client.query('SET LOCAL enable_seqscan = off')
     const res = await client.query<{
       cash_date: Date | string
-      es_propio: boolean
+      unidad: 'gocelular' | 'gomarket' | 'terceros'
       in_adelantado: string
       in_en_termino: string
       in_atrasado: string
@@ -224,7 +226,11 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
         SELECT
           i.collected_at, i.collected_on, i.due_on, i.income_on, i.expected_income_on,
           i.discarded_at, i.amount_in_cents / 100.0 AS monto,
-          o.client_id IN (${placeholders}) AS es_propio,
+          CASE
+            WHEN o.client_id IN (${placeholders}) THEN 'gocelular'
+            WHEN o.client_id = ${phGomarket} THEN 'gomarket'
+            ELSE 'terceros'
+          END AS unidad,
           COALESCE(
             i.expected_income_on,
             (SELECT d::date FROM generate_series(
@@ -250,7 +256,7 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
             THEN b.acreditacion_esperada
           ELSE b.due_on
         END AS cash_date,
-        b.es_propio,
+        b.unidad,
         SUM(CASE WHEN b.collected_at IS NOT NULL AND b.collected_on < b.due_on THEN b.monto ELSE 0 END) AS in_adelantado,
         SUM(CASE WHEN b.collected_at IS NOT NULL AND b.collected_on = b.due_on THEN b.monto ELSE 0 END) AS in_en_termino,
         SUM(CASE WHEN b.collected_at IS NOT NULL AND b.collected_on > b.due_on THEN b.monto ELSE 0 END) AS in_atrasado,
@@ -258,12 +264,12 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
         SUM(CASE WHEN b.collected_at IS NULL AND b.discarded_at IS NULL AND b.due_on < CURRENT_DATE AND b.acreditacion_esperada < CURRENT_DATE THEN b.monto ELSE 0 END) AS in_vencida
       FROM base b
       GROUP BY 1, 2
-    `, [...propiosNum, ...universoNum])
+    `, [...propiosNum, ...universoNum, Number(CLIENT_ID_GOMARKET)])
     await client.query('COMMIT')
     const filas = res.rows
       .filter((r) => r.cash_date != null)
       .map((r) => ({
-        es_propio: r.es_propio,
+        unidad: r.unidad,
         row: {
           cash_date: r.cash_date instanceof Date ? r.cash_date.toISOString().slice(0, 10) : String(r.cash_date).slice(0, 10),
           in_adelantado: Number(r.in_adelantado),
@@ -273,10 +279,7 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
           in_vencida: Number(r.in_vencida),
         },
       }))
-    return {
-      propia: filas.filter(f => f.es_propio).map(f => f.row),
-      terceros: filas.filter(f => !f.es_propio).map(f => f.row),
-    }
+    return repartirIncomePorUnidad(filas)
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {})
     throw err
@@ -528,7 +531,7 @@ export async function fetchFlujoDeFondosPorCanal(): Promise<FlujoPorCanal> {
     fetchIncomePorCanalFromGocuotas(universo),
     fetchVta3eroFromGocuotas(tercerosIds),
   ])
-  const { propia: incomePropia, terceros: incomeTerceros } = incomes
+  const { propia: incomePropia, gomarket: incomeGomarket, terceros: incomeTerceros } = incomes
   const [asistencias, egresos, proyeccionDiaria, pagosMayoristas] = await Promise.all([
     fetchAsistenciasFromSupabase(),
     fetchEgresosFromSupabase(),
@@ -539,7 +542,7 @@ export async function fetchFlujoDeFondosPorCanal(): Promise<FlujoPorCanal> {
   return armarFlujoPorCanal({
     incomePropia,
     incomeTerceros,
-    incomeGomarket: [],
+    incomeGomarket,
     vta3ero,
     asistencias,
     egresos,

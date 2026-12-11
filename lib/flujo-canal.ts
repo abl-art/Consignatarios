@@ -44,6 +44,17 @@ export interface IncomeRow {
   in_vencida: number
 }
 
+/** Reparte filas de ingresos etiquetadas por unidad en las listas por canal. */
+export function repartirIncomePorUnidad(
+  filas: { unidad: 'gocelular' | 'gomarket' | 'terceros'; row: IncomeRow }[],
+): { propia: IncomeRow[]; gomarket: IncomeRow[]; terceros: IncomeRow[] } {
+  return {
+    propia: filas.filter(f => f.unidad === 'gocelular').map(f => f.row),
+    gomarket: filas.filter(f => f.unidad === 'gomarket').map(f => f.row),
+    terceros: filas.filter(f => f.unidad === 'terceros').map(f => f.row),
+  }
+}
+
 export interface FuentesFlujo {
   incomePropia: IncomeRow[]
   incomeTerceros: IncomeRow[]
