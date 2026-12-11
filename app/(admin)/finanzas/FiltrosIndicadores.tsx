@@ -1,13 +1,13 @@
 'use client'
 
 import Link from 'next/link'
-import CanalPills, { type Canal } from './CanalPills'
+import CanalPills, { type CanalTres } from './CanalPills'
 import BloqueoPills, { type BloqueoFiltro } from './BloqueoPills'
 import type { MerchantTercero } from '@/lib/actions/finanzas'
 
 interface Props {
-  canal: Canal
-  setCanal: (c: Canal) => void
+  canal: CanalTres
+  setCanal: (c: CanalTres) => void
   bloqueo: BloqueoFiltro
   setBloqueo: (b: BloqueoFiltro) => void
   merchantId: string
@@ -24,7 +24,7 @@ interface Props {
 
 // Barra de filtros compartida por PD/DPD/Vintage: canal + solución de bloqueo
 // + segmento de cliente (letra = límite, número = antigüedad; combinables o
-// por separado) y, con Venta de Terceros elegido, desplegables de Merchant y
+// por separado) y, con GOcelular3ros elegido, desplegables de Merchant y
 // Store para mirar incobrabilidad por tienda.
 export default function FiltrosIndicadores({ canal, setCanal, bloqueo, setBloqueo, merchantId, setMerchant, storeId, setStore, segmentoLetra, setSegmentoLetra, segmentoNumero, setSegmentoNumero, merchants, cargando }: Props) {
   const merchant = merchants.find(m => m.clientId === merchantId)

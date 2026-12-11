@@ -16,7 +16,7 @@ export interface CanalFlujo {
 }
 
 interface Props {
-  canales: { total: CanalFlujo; propia: CanalFlujo; terceros: CanalFlujo }
+  canales: Record<Canal, CanalFlujo>
   prestamos: DeudaPrestamo[]
   limiteDeuda: number
   proyeccionDiaria: number
@@ -28,9 +28,12 @@ interface Props {
   operarEgresos: boolean
 }
 
+const CANALES_FLUJO: Canal[] = ['total', 'propia', 'gomarket', 'terceros']
+
 const NOTA_CANAL: Record<Canal, string | null> = {
   total: null,
-  propia: 'Cuotas de venta propia + asistencias, mayoristas, proyección y todos los egresos salvo V3',
+  propia: 'Cuotas de venta propia + asistencias, mayoristas, proyección y todos los egresos salvo V3 y compras GOmarket (ya no incluye GOmarket)',
+  gomarket: 'Cuotas de GOmarket (GOcuotas) y egresos de compras GOmarket. El estado de cuotas va a estar disponible cuando GOmarket se sincronice en la réplica.',
   terceros: 'Solo cuotas de terceros que ingresan + egreso Venta Terceros (V3)',
 }
 
@@ -56,7 +59,7 @@ export default function FlujoTab({ canales, prestamos, limiteDeuda, proyeccionDi
   return (
     <div>
       <div className="flex flex-wrap items-center gap-3 mb-4">
-        <CanalPills canal={canal} onChange={setCanal} />
+        <CanalPills canal={canal} onChange={setCanal} opciones={CANALES_FLUJO} />
         {nota && <p className="text-xs text-gray-400">{nota}</p>}
       </div>
 

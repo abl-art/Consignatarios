@@ -24,6 +24,7 @@ import type { Cosecha } from '@/lib/cosechas'
 import { borrarCosecha, fetchMetricasCosechas, type MetricasCosecha } from '@/lib/actions/cosechas'
 import type { MerchantTercero } from '@/lib/actions/finanzas'
 import CosechaForm from './CosechaForm'
+import { LABEL_CANAL, type Canal } from './CanalPills'
 import { SEGMENTS } from './VintageTab'
 
 interface Props {
@@ -44,7 +45,6 @@ const LABELS_TRUSTONIC: Record<string, string> = {
 }
 
 const LABELS_BLOQUEO: Record<string, string> = { knox: 'Knox', motosafe: 'Motosafe', dlc: 'DLC' }
-const LABELS_CANAL: Record<string, string> = { total: 'Total', propia: 'Venta Propia', terceros: 'Venta de Terceros' }
 
 function formatFecha(fecha: string | null): string {
   if (!fecha) return '—'
@@ -64,7 +64,7 @@ function pdColor(value: number): string {
 // Chips resumen de los filtros de una cosecha, para la fila de la lista.
 function chipsFiltros(c: Cosecha, merchants: MerchantTercero[]): string[] {
   const f = c.filtros
-  const chips: string[] = [LABELS_CANAL[f.canal] ?? f.canal]
+  const chips: string[] = [LABEL_CANAL[f.canal as Canal] ?? f.canal]
 
   if (f.merchantId) {
     const merchant = merchants.find(m => m.clientId === f.merchantId)

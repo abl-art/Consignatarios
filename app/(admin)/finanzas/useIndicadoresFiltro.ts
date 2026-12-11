@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import type { Canal } from './CanalPills'
+import type { CanalTres } from './CanalPills'
 import type { BloqueoFiltro } from './BloqueoPills'
 import type { FiltroIndicadores } from '@/lib/actions/finanzas'
 
@@ -13,7 +13,7 @@ export function useIndicadoresFiltro<T>(
   canales: { total: T; propia: T; terceros: T },
   fetcher: (f: FiltroIndicadores) => Promise<T>,
 ) {
-  const [canal, setCanalRaw] = useState<Canal>('total')
+  const [canal, setCanalRaw] = useState<CanalTres>('total')
   const [bloqueo, setBloqueo] = useState<BloqueoFiltro>('todas')
   const [merchantId, setMerchantId] = useState('')
   const [storeId, setStoreId] = useState('')
@@ -65,7 +65,7 @@ export function useIndicadoresFiltro<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, esDefault])
 
-  const setCanal = (c: Canal) => {
+  const setCanal = (c: CanalTres) => {
     setCanalRaw(c)
     if (c !== 'terceros') {
       setMerchantId('')

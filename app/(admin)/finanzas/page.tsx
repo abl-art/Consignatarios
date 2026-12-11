@@ -156,6 +156,7 @@ export default async function FinanzasPage({
   const filtrarMes = (rows: FlujoDiario[]) => rows.filter(r => r.cash_date >= mesStart && r.cash_date <= mesEnd)
   const flujo = filtrarMes(allFlujo)
   const flujoPropia = filtrarMes(allFlujoPropia)
+  const flujoGomarket = filtrarMes(flujoPorCanal.gomarket)
   const flujoTerceros = filtrarMes(flujoPorCanal.terceros)
 
   // Build month selector options (12 months back, 6 forward)
@@ -185,6 +186,7 @@ export default async function FinanzasPage({
         canales={{
           total: { flujo, stats: cuotasStats },
           propia: { flujo: flujoPropia, stats: cuotasPropia },
+          gomarket: { flujo: flujoGomarket, stats: CUOTAS_VACIO },
           terceros: { flujo: flujoTerceros, stats: cuotasTerceros },
         }}
         prestamos={prestamos}

@@ -9,7 +9,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import FiltrosIndicadores from './FiltrosIndicadores'
-import type { Canal } from './CanalPills'
+import type { CanalTres } from './CanalPills'
 import type { BloqueoFiltro } from './BloqueoPills'
 import type { MerchantTercero } from '@/lib/actions/finanzas'
 import { getOpcionesCosechas, previewCosecha, crearCosecha } from '@/lib/actions/cosechas'
@@ -48,7 +48,7 @@ export default function CosechaForm({ merchants, onCreada, nombresExistentes }: 
   const [nombre, setNombre] = useState('')
   const [fechaDesde, setFechaDesde] = useState('')
   const [fechaHasta, setFechaHasta] = useState('')
-  const [canal, setCanalRaw] = useState<Canal>('total')
+  const [canal, setCanalRaw] = useState<CanalTres>('total')
   const [bloqueo, setBloqueo] = useState<BloqueoFiltro>('todas')
   const [merchantId, setMerchantId] = useState('')
   const [storeId, setStoreId] = useState('')
@@ -76,7 +76,7 @@ export default function CosechaForm({ merchants, onCreada, nombresExistentes }: 
     return () => { vivo = false }
   }, [])
 
-  const setCanal = (c: Canal) => {
+  const setCanal = (c: CanalTres) => {
     setCanalRaw(c)
     if (c !== 'terceros') {
       setMerchantId('')

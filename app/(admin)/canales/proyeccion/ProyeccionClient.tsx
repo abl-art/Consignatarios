@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Bar, ComposedChart, CartesianGrid, LabelList, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import CanalPills, { type Canal } from '../../finanzas/CanalPills'
+import CanalPills, { type CanalTres } from '../../finanzas/CanalPills'
 import { getProyeccionDimension, getProyeccionMarca, type MarcaFiltro } from '@/lib/actions/proyecciones'
 import { fraccionMesTranscurrida, type FilaProyReal } from '@/lib/proyeccion-ventas'
 import type { MerchantTercero } from '@/lib/actions/finanzas'
@@ -52,7 +52,7 @@ function Dif({ real, proy, metrica }: { real: number; proy: number; metrica: Met
 }
 
 export default function ProyeccionClient({ inicial, merchants }: Props) {
-  const [canal, setCanal] = useState<Canal>('total')
+  const [canal, setCanal] = useState<CanalTres>('total')
   const [merchantId, setMerchantId] = useState('')
   const [storeId, setStoreId] = useState('')
   const [metrica, setMetrica] = useState<Metrica>('ventas')
