@@ -2,7 +2,9 @@
 
 import { useState, useMemo } from 'react'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
-import FiltrosIndicadores from './FiltrosIndicadores'
+import FiltrosIndicadores, { CANALES_INDICADORES } from './FiltrosIndicadores'
+import AvisoGomarketNoSincronizado from './AvisoGomarketNoSincronizado'
+import type { Canal } from './CanalPills'
 import { useIndicadoresFiltro } from './useIndicadoresFiltro'
 import { fetchPDFiltrado, type MerchantTercero } from '@/lib/actions/finanzas'
 
@@ -27,7 +29,8 @@ interface PDData {
 }
 
 interface Props {
-  canales: { total: PDData; propia: PDData; terceros: PDData }
+  canales: Record<Canal, PDData>
+  gomarketSincronizado: boolean
   merchants: MerchantTercero[]
 }
 
@@ -101,8 +104,8 @@ function PDChart({ rows }: { rows: PDRow[] }) {
   )
 }
 
-export default function IndicadoresTab({ canales, merchants }: Props) {
-  const filtro = useIndicadoresFiltro<PDData>(canales, fetchPDFiltrado)
+export default function IndicadoresTab({ canales, gomarketSincronizado, merchants }: Props) {
+  const filtro = useIndicadoresFiltro<PDData>(canales, fetchPDFiltrado, gomarketSincronizado)
   const { byOrigination, byDueMonth, resumen, maxCuota } = filtro.data
   const [selectedCuota, setSelectedCuota] = useState(2)
 
@@ -122,6 +125,7 @@ export default function IndicadoresTab({ canales, merchants }: Props) {
     <div className="space-y-6">
       <FiltrosIndicadores
         canal={filtro.canal}
+        opciones={CANALES_INDICADORES}
         setCanal={filtro.setCanal}
         bloqueo={filtro.bloqueo}
         setBloqueo={filtro.setBloqueo}
@@ -136,6 +140,10 @@ export default function IndicadoresTab({ canales, merchants }: Props) {
         merchants={merchants}
         cargando={filtro.cargando}
       />
+      {filtro.mostrarAviso ? (
+        <AvisoGomarketNoSincronizado />
+      ) : (
+      <>
       {/* Summary card - FPD for all cuotas */}
       <div className="bg-white border border-gray-200 rounded-xl p-4">
         <p className="text-sm font-semibold text-gray-700 mb-3">Payment Default por cuota</p>
@@ -216,6 +224,8 @@ export default function IndicadoresTab({ canales, merchants }: Props) {
           )}
         </div>
       </div>
+      </>
+      )}
     </div>
   )
 }

@@ -4,7 +4,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { getPool, getGocuotasPool } from '@/lib/db-pool'
 import { clientesDeCanal, type CanalId } from '@/lib/canal-clientes'
 import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, CLIENT_IDS_NUESTROS, CLIENTES_TERCEROS, CLIENTES_TODOS, sqlCondicionClientes, condicionClientesNum, esTercero, type FiltroClientes } from '@/lib/client-ids'
-import { revalidatePath } from 'next/cache'
+import { revalidatePath, unstable_cache } from 'next/cache'
 import { getPedidos, getMejorPrecio } from './compras'
 import { buscarPrecio, diaHabilSiguiente } from '@/lib/utils'
 import { armarFlujoPorCanal, type FlujoDiario, type FlujoPorCanal, type IncomeRow, type CuotasStats, repartirIncomePorUnidad } from '@/lib/flujo-canal'
@@ -550,6 +550,35 @@ export async function fetchFlujoDeFondosPorCanal(): Promise<FlujoPorCanal> {
     pagosMayoristas,
     proyeccionDiaria,
   })
+}
+
+// ---------------------------------------------------------------------------
+// gomarketSincronizado – ¿la réplica de GOcelular ya tiene órdenes de GOmarket?
+// Mientras no, PD/DPD/Vintage/estado de cuotas de GOmarket muestran un aviso.
+// ---------------------------------------------------------------------------
+
+const leerGomarketSincronizado = unstable_cache(
+  async (): Promise<boolean> => {
+    const pool = getPool()
+    if (!pool) return false
+    const { rows } = await pool.query<{ existe: boolean }>(
+      'SELECT EXISTS (SELECT 1 FROM gocuotas_orders WHERE client_id::text = $1) AS existe',
+      [CLIENT_ID_GOMARKET],
+    )
+    return rows[0]?.existe === true
+  },
+  ['finanzas', 'gomarket-sincronizado'],
+  { revalidate: 300 },
+)
+
+export async function gomarketSincronizado(): Promise<boolean> {
+  try {
+    return await leerGomarketSincronizado()
+  } catch (e) {
+    // Ante cualquier error el estado seguro es "no sincronizado" (se muestra el aviso)
+    console.error('gomarketSincronizado:', e instanceof Error ? e.message : String(e))
+    return false
+  }
 }
 
 // ---------------------------------------------------------------------------

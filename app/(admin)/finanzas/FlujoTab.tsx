@@ -17,6 +17,7 @@ export interface CanalFlujo {
 
 interface Props {
   canales: Record<Canal, CanalFlujo>
+  gomarketSincronizado: boolean
   prestamos: DeudaPrestamo[]
   limiteDeuda: number
   proyeccionDiaria: number
@@ -33,7 +34,7 @@ const CANALES_FLUJO: Canal[] = ['total', 'propia', 'gomarket', 'terceros']
 const NOTA_CANAL: Record<Canal, string | null> = {
   total: null,
   propia: 'Cuotas de venta propia + asistencias, mayoristas, proyección y todos los egresos salvo V3 y compras GOmarket (ya no incluye GOmarket)',
-  gomarket: 'Cuotas de GOmarket (GOcuotas) y egresos de compras GOmarket. El estado de cuotas va a estar disponible cuando GOmarket se sincronice en la réplica.',
+  gomarket: 'Cuotas de GOmarket (GOcuotas) y egresos de compras GOmarket.',
   terceros: 'Solo cuotas de terceros que ingresan + egreso Venta Terceros (V3)',
 }
 
@@ -51,16 +52,19 @@ function fmtCompact(v: number) {
   return sign + Math.round(abs).toString()
 }
 
-export default function FlujoTab({ canales, prestamos, limiteDeuda, proyeccionDiaria, mesSeleccionado, meses, operar, operarEgresos }: Props) {
+export default function FlujoTab({ canales, gomarketSincronizado, prestamos, limiteDeuda, proyeccionDiaria, mesSeleccionado, meses, operar, operarEgresos }: Props) {
   const [canal, setCanal] = useState<Canal>('total')
   const { flujo, stats: cuotasStats } = canales[canal]
   const nota = NOTA_CANAL[canal]
+  const notaCuotas = canal === 'gomarket' && !gomarketSincronizado
+    ? ' El estado de cuotas va a estar disponible cuando GOmarket se sincronice en la réplica.'
+    : ''
 
   return (
     <div>
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <CanalPills canal={canal} onChange={setCanal} opciones={CANALES_FLUJO} />
-        {nota && <p className="text-xs text-gray-400">{nota}</p>}
+        {nota && <p className="text-xs text-gray-400">{nota}{notaCuotas}</p>}
       </div>
 
       {/* Cuotas vencidas stats - individual cards */}

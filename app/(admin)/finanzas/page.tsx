@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { formatearMoneda } from '@/lib/utils'
-import { fetchFlujoDeFondosPorCanal, fetchAsistencias, fetchEgresos, fetchCuotasStats, fetchEgresosStats, getProyeccionDiaria, fetchPDIndicadores, fetchDPDIndicadores, fetchVintageAnalysis, getFiltrosTerceros, type FlujoDiario, type CuotasStats } from '@/lib/actions/finanzas'
+import { fetchFlujoDeFondosPorCanal, fetchAsistencias, fetchEgresos, fetchCuotasStats, fetchEgresosStats, getProyeccionDiaria, fetchPDIndicadores, fetchDPDIndicadores, fetchVintageAnalysis, getFiltrosTerceros, gomarketSincronizado, type FlujoDiario, type CuotasStats } from '@/lib/actions/finanzas'
 import { simularDeuda } from '@/lib/simular-deuda'
 import { fetchPrestamos, fetchMovimientos, getDeudaConfig, fetchInteresesPagadosMes } from '@/lib/actions/deuda'
 import { fetchResultadoTienda } from '@/lib/actions/resultado'
@@ -21,7 +21,7 @@ import SimuladorTab from './SimuladorTab'
 import ProductosTab from './ProductosTab'
 import { fetchProductos } from '@/lib/actions/productos'
 import { getDatosSimulador } from '@/lib/actions/simulador-datos'
-import { CLIENT_IDS_PROPIOS, CLIENTES_TERCEROS } from '@/lib/client-ids'
+import { CLIENT_IDS_PROPIOS, CLIENT_IDS_GOMARKET, CLIENTES_TERCEROS } from '@/lib/client-ids'
 import { getUsuarioActual } from '@/lib/permisos-server'
 import { tabsPermitidas, puedeOperar } from '@/lib/permisos'
 
@@ -82,21 +82,28 @@ export default async function FinanzasPage({
   // muestra vacío en vez de tirar la página.
   const PD_VACIO = { byOrigination: [], byDueMonth: [], resumen: [], maxCuota: 0 }
   const DPD_VACIO = { byOrigination: [], byDueMonth: [] }
-  const [pdPropia, pdTerceros, dpdPropia, dpdTerceros, vintagePropia, vintageTerceros] = await Promise.all([
+  // GOmarket solo se consulta si ya está sincronizado en la réplica (cacheado 5 min);
+  // si no, las tabs muestran el aviso y las variantes de GOmarket quedan vacías.
+  const gmSincronizado = await gomarketSincronizado()
+  const [pdPropia, pdTerceros, dpdPropia, dpdTerceros, vintagePropia, vintageTerceros, pdGomarket, dpdGomarket, vintageGomarket] = await Promise.all([
     fetchPDIndicadores(CLIENT_IDS_PROPIOS).catch(() => PD_VACIO),
     fetchPDIndicadores(CLIENTES_TERCEROS).catch(() => PD_VACIO),
     fetchDPDIndicadores(CLIENT_IDS_PROPIOS).catch(() => DPD_VACIO),
     fetchDPDIndicadores(CLIENTES_TERCEROS).catch(() => DPD_VACIO),
     fetchVintageAnalysis(CLIENT_IDS_PROPIOS).catch(() => []),
     fetchVintageAnalysis(CLIENTES_TERCEROS).catch(() => []),
+    gmSincronizado ? fetchPDIndicadores(CLIENT_IDS_GOMARKET).catch(() => PD_VACIO) : PD_VACIO,
+    gmSincronizado ? fetchDPDIndicadores(CLIENT_IDS_GOMARKET).catch(() => DPD_VACIO) : DPD_VACIO,
+    gmSincronizado ? fetchVintageAnalysis(CLIENT_IDS_GOMARKET).catch(() => []) : [],
   ])
 
   // Tarjetas de cuotas vencidas por canal (mismo criterio: después del pool
   // principal) + merchants/stores de terceros para los desplegables
   const CUOTAS_VACIO: CuotasStats = { total: 0, adelantado: 0, en_termino: 0, atrasado: 0, mora: 0, contracargos: 0, pct_adelantado: 0, pct_en_termino: 0, pct_atrasado: 0, pct_mora: 0, pct_contracargos: 0, monto_adelantado: 0, monto_en_termino: 0, monto_atrasado: 0, monto_mora: 0, monto_contracargos: 0, ppp_recupero: 0, ppp_mora: 0 }
-  const [cuotasPropia, cuotasTerceros, merchantsTerceros] = await Promise.all([
+  const [cuotasPropia, cuotasTerceros, cuotasGomarket, merchantsTerceros] = await Promise.all([
     fetchCuotasStats(CLIENT_IDS_PROPIOS).catch(() => CUOTAS_VACIO),
     fetchCuotasStats(CLIENTES_TERCEROS).catch(() => CUOTAS_VACIO),
+    gmSincronizado ? fetchCuotasStats(CLIENT_IDS_GOMARKET).catch(() => CUOTAS_VACIO) : CUOTAS_VACIO,
     getFiltrosTerceros().catch(() => []),
   ])
 
@@ -186,9 +193,10 @@ export default async function FinanzasPage({
         canales={{
           total: { flujo, stats: cuotasStats },
           propia: { flujo: flujoPropia, stats: cuotasPropia },
-          gomarket: { flujo: flujoGomarket, stats: CUOTAS_VACIO },
+          gomarket: { flujo: flujoGomarket, stats: cuotasGomarket },
           terceros: { flujo: flujoTerceros, stats: cuotasTerceros },
         }}
+        gomarketSincronizado={gmSincronizado}
         prestamos={prestamos}
         limiteDeuda={deudaConfig.limite}
         proyeccionDiaria={proyeccionDiaria}
@@ -237,9 +245,9 @@ export default async function FinanzasPage({
     { id: 'flujo', label: diasEstres.length > 0 ? `Flujo de fondos (${diasEstres.length} estrés)` : 'Flujo de fondos', content: flujoTab },
     { id: 'egresos', label: 'Egresos', content: egresosTab },
     { id: 'deuda', label: 'Deuda', content: puedeVerTab('deuda') ? <DeudaTab prestamos={prestamos} movimientos={todosMovimientos} config={deudaConfig} interesesMes={interesesMes} operar={operarDeuda} /> : null },
-    { id: 'indicadores', label: 'Payment Defaults', content: puedeVerTab('indicadores') ? <IndicadoresTab canales={{ total: pdIndicadores, propia: pdPropia, terceros: pdTerceros }} merchants={merchantsTerceros} /> : null },
-    { id: 'dpd', label: 'Days Past Due', content: puedeVerTab('dpd') ? <DPDTab canales={{ total: dpdIndicadores, propia: dpdPropia, terceros: dpdTerceros }} merchants={merchantsTerceros} /> : null },
-    { id: 'vintage', label: 'Vintage', content: puedeVerTab('vintage') ? <VintageTab canales={{ total: vintageData, propia: vintagePropia, terceros: vintageTerceros }} merchants={merchantsTerceros} /> : null },
+    { id: 'indicadores', label: 'Payment Defaults', content: puedeVerTab('indicadores') ? <IndicadoresTab canales={{ total: pdIndicadores, propia: pdPropia, gomarket: pdGomarket, terceros: pdTerceros }} gomarketSincronizado={gmSincronizado} merchants={merchantsTerceros} /> : null },
+    { id: 'dpd', label: 'Days Past Due', content: puedeVerTab('dpd') ? <DPDTab canales={{ total: dpdIndicadores, propia: dpdPropia, gomarket: dpdGomarket, terceros: dpdTerceros }} gomarketSincronizado={gmSincronizado} merchants={merchantsTerceros} /> : null },
+    { id: 'vintage', label: 'Vintage', content: puedeVerTab('vintage') ? <VintageTab canales={{ total: vintageData, propia: vintagePropia, gomarket: vintageGomarket, terceros: vintageTerceros }} gomarketSincronizado={gmSincronizado} merchants={merchantsTerceros} /> : null },
     { id: 'cosechas', label: 'Cosechas', content: puedeVerTab('cosechas') ? <CosechasTab cosechas={cosechas} merchants={merchantsTerceros} operar={operarSubitem('cosechas')} /> : null },
     { id: 'simulador', label: 'Simulación', content: puedeVerTab('simulador') ? <SimuladorTab productos={productosFinancieros} datos={datosSimulador} /> : null },
     { id: 'precios', label: 'Productos', content: puedeVerTab('precios') ? <ProductosTab productos={productosFinancieros} /> : null },
