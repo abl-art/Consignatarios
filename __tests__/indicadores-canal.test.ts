@@ -2,15 +2,16 @@ import { describe, it, expect } from 'vitest'
 import { filtrosDeCanal, mostrarAvisoGomarket, AVISO_GOMARKET_NO_SINCRONIZADO } from '@/lib/indicadores-canal'
 
 describe('filtrosDeCanal', () => {
-  it('terceros admite bloqueo y merchant/tienda', () => {
-    expect(filtrosDeCanal('terceros')).toEqual({ bloqueo: true, merchant: true })
+  it('terceros admite todos los filtros, incluido merchant/tienda', () => {
+    expect(filtrosDeCanal('terceros')).toEqual({ bloqueo: true, merchant: true, trustonic: true, modelos: true })
   })
-  it('total y propia admiten bloqueo pero no merchant/tienda', () => {
-    expect(filtrosDeCanal('total')).toEqual({ bloqueo: true, merchant: false })
-    expect(filtrosDeCanal('propia')).toEqual({ bloqueo: true, merchant: false })
+  it('total y propia admiten bloqueo, Trustonic y modelos pero no merchant/tienda', () => {
+    const esperado = { bloqueo: true, merchant: false, trustonic: true, modelos: true }
+    expect(filtrosDeCanal('total')).toEqual(esperado)
+    expect(filtrosDeCanal('propia')).toEqual(esperado)
   })
-  it('gomarket no admite bloqueo ni merchant/tienda', () => {
-    expect(filtrosDeCanal('gomarket')).toEqual({ bloqueo: false, merchant: false })
+  it('gomarket no admite bloqueo, merchant/tienda, Trustonic ni modelos', () => {
+    expect(filtrosDeCanal('gomarket')).toEqual({ bloqueo: false, merchant: false, trustonic: false, modelos: false })
   })
 })
 

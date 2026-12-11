@@ -8,14 +8,16 @@
 // preview — el botón Crear queda deshabilitado hasta volver a previsualizar.
 
 import { useEffect, useMemo, useState } from 'react'
-import FiltrosIndicadores from './FiltrosIndicadores'
-import type { CanalTres } from './CanalPills'
+import FiltrosIndicadores, { CANALES_INDICADORES } from './FiltrosIndicadores'
+import AvisoGomarketNoSincronizado from './AvisoGomarketNoSincronizado'
+import type { Canal } from './CanalPills'
 import type { BloqueoFiltro } from './BloqueoPills'
 import type { MerchantTercero } from '@/lib/actions/finanzas'
 import { getOpcionesCosechas, previewCosecha, crearCosecha } from '@/lib/actions/cosechas'
 import { ESTADOS_TRUSTONIC, MAX_ORDENES_COSECHA, validarDefCosecha } from '@/lib/cosechas'
 import type { Cosecha, DefCosecha, GrupoModelo } from '@/lib/cosechas'
 import { formatearMoneda } from '@/lib/utils'
+import { filtrosDeCanal, mostrarAvisoGomarket } from '@/lib/indicadores-canal'
 
 type PreviewResult = Awaited<ReturnType<typeof previewCosecha>>
 
@@ -42,13 +44,14 @@ interface Props {
   merchants: MerchantTercero[]
   onCreada: (c: Cosecha) => void
   nombresExistentes: string[]
+  gomarketSincronizado: boolean
 }
 
-export default function CosechaForm({ merchants, onCreada, nombresExistentes }: Props) {
+export default function CosechaForm({ merchants, onCreada, nombresExistentes, gomarketSincronizado }: Props) {
   const [nombre, setNombre] = useState('')
   const [fechaDesde, setFechaDesde] = useState('')
   const [fechaHasta, setFechaHasta] = useState('')
-  const [canal, setCanalRaw] = useState<CanalTres>('total')
+  const [canal, setCanalRaw] = useState<Canal>('total')
   const [bloqueo, setBloqueo] = useState<BloqueoFiltro>('todas')
   const [merchantId, setMerchantId] = useState('')
   const [storeId, setStoreId] = useState('')
@@ -76,11 +79,20 @@ export default function CosechaForm({ merchants, onCreada, nombresExistentes }: 
     return () => { vivo = false }
   }, [])
 
-  const setCanal = (c: CanalTres) => {
+  // Al cambiar de canal se limpian los filtros que ese canal no admite
+  // (misma regla que filtrosDeCanal usa para ocultarlos).
+  const setCanal = (c: Canal) => {
     setCanalRaw(c)
-    if (c !== 'terceros') {
+    const admite = filtrosDeCanal(c)
+    if (!admite.merchant) {
       setMerchantId('')
       setStoreId('')
+    }
+    if (!admite.bloqueo) setBloqueo('todas')
+    if (!admite.trustonic) setTrustonicSel([])
+    if (!admite.modelos) {
+      setModelosSel([])
+      setModelosBusqueda('')
     }
   }
   const setMerchant = (m: string) => {
@@ -95,22 +107,24 @@ export default function CosechaForm({ merchants, onCreada, nombresExistentes }: 
     setModelosSel(prev => (prev.includes(label) ? prev.filter(l => l !== label) : [...prev, label]))
   }
 
+  const admite = useMemo(() => filtrosDeCanal(canal), [canal])
+
   const def: DefCosecha = useMemo(() => ({
     nombre,
     fechaDesde,
     fechaHasta,
     filtros: {
       canal,
-      merchantId: canal === 'terceros' && merchantId ? merchantId : undefined,
-      storeId: canal === 'terceros' && storeId ? storeId : undefined,
+      merchantId: admite.merchant && merchantId ? merchantId : undefined,
+      storeId: admite.merchant && storeId ? storeId : undefined,
       segmentoLetra: segmentoLetra || undefined,
       segmentoNumero: segmentoNumero || undefined,
-      bloqueo: bloqueo === 'todas' ? undefined : bloqueo,
-      trustonic: trustonicSel.length > 0 ? trustonicSel : undefined,
-      modelos: modelosSel.length > 0 ? modelosSel : undefined,
+      bloqueo: !admite.bloqueo || bloqueo === 'todas' ? undefined : bloqueo,
+      trustonic: admite.trustonic && trustonicSel.length > 0 ? trustonicSel : undefined,
+      modelos: admite.modelos && modelosSel.length > 0 ? modelosSel : undefined,
     },
     limite: limiteStr.trim() === '' ? null : Number(limiteStr),
-  }), [nombre, fechaDesde, fechaHasta, canal, merchantId, storeId, segmentoLetra, segmentoNumero, bloqueo, trustonicSel, modelosSel, limiteStr])
+  }), [nombre, fechaDesde, fechaHasta, canal, admite, merchantId, storeId, segmentoLetra, segmentoNumero, bloqueo, trustonicSel, modelosSel, limiteStr])
 
   // Cualquier cambio en el def invalida el preview anterior — se vuelve a
   // habilitar "Crear cosecha" solo después de un nuevo preview ok.
@@ -182,6 +196,8 @@ export default function CosechaForm({ merchants, onCreada, nombresExistentes }: 
   // creación nunca van a entrar — solo aviso, no bloquea.
   const rangoAbierto = fechaHasta.trim() !== '' && fechaHasta >= hoyArt()
 
+  const sinSincronizar = mostrarAvisoGomarket(canal, gomarketSincronizado)
+
   const nombreDuplicado = nombre.trim() !== '' &&
     nombresExistentes.some(n => n.trim().toLowerCase() === nombre.trim().toLowerCase())
 
@@ -228,6 +244,7 @@ export default function CosechaForm({ merchants, onCreada, nombresExistentes }: 
       <FiltrosIndicadores
         canal={canal}
         setCanal={setCanal}
+        opciones={CANALES_INDICADORES}
         bloqueo={bloqueo}
         setBloqueo={setBloqueo}
         merchantId={merchantId}
@@ -242,6 +259,7 @@ export default function CosechaForm({ merchants, onCreada, nombresExistentes }: 
         cargando={false}
       />
 
+      {admite.trustonic && (
       <div>
         <p className="text-xs text-gray-500 mb-1.5">Estado Trustonic (vacío = todos)</p>
         <div className="flex flex-wrap gap-2">
@@ -263,7 +281,9 @@ export default function CosechaForm({ merchants, onCreada, nombresExistentes }: 
           ))}
         </div>
       </div>
+      )}
 
+      {admite.modelos && (
       <div>
         <p className="text-xs text-gray-500 mb-1.5">Modelos (vacío = todos)</p>
         <input
@@ -296,6 +316,7 @@ export default function CosechaForm({ merchants, onCreada, nombresExistentes }: 
           </p>
         )}
       </div>
+      )}
 
       <div className="max-w-[200px]">
         <label className="block text-xs text-gray-500 mb-1">Límite de órdenes</label>
@@ -322,12 +343,14 @@ export default function CosechaForm({ merchants, onCreada, nombresExistentes }: 
         <button
           type="button"
           onClick={handleCrear}
-          disabled={!preview?.ok || creando}
+          disabled={!preview?.ok || creando || sinSincronizar}
           className="px-4 py-2 bg-gray-900 text-white text-xs font-semibold rounded-lg hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           {creando ? 'Creando…' : 'Crear cosecha'}
         </button>
       </div>
+
+      {sinSincronizar && <AvisoGomarketNoSincronizado />}
 
       {preview && (
         preview.ok ? (
