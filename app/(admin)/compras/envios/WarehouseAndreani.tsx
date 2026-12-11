@@ -106,14 +106,15 @@ export default function WarehouseAndreani() {
   const [error, setError] = useState<string | null>(null)
   const [granularidad, setGranularidad] = useState<'dia' | 'mes'>('dia')
   const [negocio, setNegocio] = useState<NegocioWarehouse>('total')
-  // Último período personalizado aplicado (para recargar al cambiar de negocio)
-  const customAplicado = useRef<{ desde: string; hasta: string } | null>(null)
+  // Último período realmente cargado (para recargarlo al cambiar de píldora)
+  const ultimaCarga = useRef<{ rango: Rango; desde?: string; hasta?: string } | null>(null)
   // Descarta respuestas viejas si el usuario cambia de píldora o de período rápido
   const pedido = useRef(0)
 
   const cargar = useCallback(async (r: Rango, desde?: string, hasta?: string, neg: NegocioWarehouse = 'total') => {
     const fechas = calcularRango(r, desde, hasta)
     if (!fechas) return
+    ultimaCarga.current = { rango: r, desde, hasta }
     const id = ++pedido.current
     setLoading(true)
     setError(null)
@@ -130,7 +131,10 @@ export default function WarehouseAndreani() {
 
   useEffect(() => {
     if (rango !== 'custom') cargar(rango, undefined, undefined, negocio)
-    else if (customAplicado.current) cargar('custom', customAplicado.current.desde, customAplicado.current.hasta, negocio)
+    else if (ultimaCarga.current) {
+      const u = ultimaCarga.current
+      cargar(u.rango, u.desde, u.hasta, negocio)
+    }
   }, [rango, negocio, cargar])
 
   const serie = useMemo(() => {
@@ -296,7 +300,6 @@ export default function WarehouseAndreani() {
                 />
                 <button
                   onClick={() => {
-                    customAplicado.current = { desde: customDesde, hasta: customHasta }
                     cargar('custom', customDesde, customHasta, negocio)
                   }}
                   disabled={!customDesde || !customHasta}

@@ -1,6 +1,7 @@
 'use server'
 
 import { getPool } from '@/lib/db-pool'
+import { requierePermiso } from '@/lib/permisos-server'
 import { fetchPedidosGomarket, fetchPedidosGomarketRaw } from '@/lib/gocelular'
 import type { PedidoGomarket } from '@/lib/envios-gomarket'
 import {
@@ -360,6 +361,9 @@ export async function getWarehouseReport(
   const modo = parseNegocioWarehouse(negocio)
   if (modo === 'gocelular') return getWarehouseReportGocelular(desdeISO, hastaISO)
 
+  // GOmarket solo con sesión y permiso (el informe diario usa el default sin sesión)
+  await requierePermiso('compras', 'envios', 'ver')
+
   const gomarket = async (): Promise<WarehouseReport> =>
     armarReporteWarehouseGomarket(await fetchPedidosGomarketRaw(), desdeISO, hastaISO, new Date().toISOString())
 
@@ -377,9 +381,10 @@ export async function getWarehouseReport(
 
 /**
  * Pedidos GOmarket con su etapa de despacho (tabla de la pestaña). Incluye
- * nombre, DNI y teléfono del cliente: no loguear. Igual que getWarehouseReport,
- * el acceso lo controla el middleware de la sección admin.
+ * nombre, DNI y teléfono del cliente: no loguear. Exige permiso
+ * explícito (el middleware decide solo por la ruta).
  */
 export async function getPedidosGomarket(): Promise<PedidoGomarket[]> {
+  await requierePermiso('compras', 'envios', 'ver')
   return fetchPedidosGomarket()
 }
