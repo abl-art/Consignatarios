@@ -539,6 +539,7 @@ export async function fetchFlujoDeFondosPorCanal(): Promise<FlujoPorCanal> {
   return armarFlujoPorCanal({
     incomePropia,
     incomeTerceros,
+    incomeGomarket: [],
     vta3ero,
     asistencias,
     egresos,

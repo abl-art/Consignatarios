@@ -56,7 +56,7 @@ export default async function FinanzasPage({
   // catch, Finanzas carga igual (PD/DPD/Vintage/Egresos salen de la réplica y
   // Supabase) y el tab Flujo avisa con un banner.
   let flujoError = false
-  const FLUJO_VACIO = { total: [], propia: [], terceros: [] }
+  const FLUJO_VACIO = { total: [], propia: [], gomarket: [], terceros: [] }
   const [flujoPorCanal, asistencias, egresosRaw, cuotasStats, egresosStats, proyeccionDiaria, pdIndicadores, dpdIndicadores, vintageData, prestamos, todosMovimientos, deudaConfig, interesesMes, productosFinancieros] = await Promise.all([
     fetchFlujoDeFondosPorCanal().catch(() => {
       flujoError = true
