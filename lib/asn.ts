@@ -40,6 +40,18 @@ export interface AsnResumen {
   ingresadas: number
   pendientes: number
   items: AsnItem[]
+  /** Solo las ASN de GOmarket lo cargan (abastecimientos commerce, GMA-*) */
+  negocio?: 'gomarket'
+}
+
+/** Abastecimiento de GOmarket: commerce_inbound_shipments + sus lotes */
+export interface AsnGomarketRow {
+  id: string
+  id_transaccion: string
+  numero_orden_externa: string
+  estado: string // queued | sending | pending | accepted | requires_attention | received | received_with_shortfall
+  fecha: string // YYYY-MM-DD
+  lotes: { sku: string; nombre: string | null; cantidad: number; recibidas: number }[]
 }
 
 export function armarAsns(
@@ -82,4 +94,42 @@ export function armarAsns(
       }
     })
     .sort((a, b) => b.fecha.localeCompare(a.fecha))
+}
+
+/**
+ * ASN de GOmarket. Sus abastecimientos NO pasan por andreani_wh_transactions
+ * (la tabla de las ASN GOcelular): viven en commerce_inbound_shipments, con
+ * numero_orden_externa GMA-*, y el avance sale de los lotes
+ * (received_quantity queda en 0 hasta que Andreani confirma la recepción).
+ */
+export function armarAsnsGomarket(rows: AsnGomarketRow[]): AsnResumen[] {
+  return rows
+    .map((r) => {
+      const items: AsnItem[] = r.lotes.map((l) => ({
+        tipo: 'accesorio' as const,
+        descripcion: l.nombre ? `${l.nombre} (${l.sku})` : l.sku,
+        cantidad: l.cantidad,
+        ingresadas: Math.min(l.recibidas, l.cantidad),
+      }))
+      const totalUnidades = items.reduce((s, i) => s + i.cantidad, 0)
+      const ingresadas = items.reduce((s, i) => s + i.ingresadas, 0)
+      return {
+        id: r.id,
+        id_transaccion: r.id_transaccion,
+        orden: r.numero_orden_externa,
+        estado: r.estado,
+        fecha: r.fecha,
+        totalUnidades,
+        ingresadas,
+        pendientes: totalUnidades - ingresadas,
+        items,
+        negocio: 'gomarket' as const,
+      }
+    })
+    .sort((a, b) => b.fecha.localeCompare(a.fecha))
+}
+
+/** Listado único de la pestaña ASN: GOcelular + GOmarket, lo más nuevo arriba. */
+export function unirAsns(gocelular: AsnResumen[], gomarket: AsnResumen[]): AsnResumen[] {
+  return [...gocelular, ...gomarket].sort((a, b) => b.fecha.localeCompare(a.fecha))
 }

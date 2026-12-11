@@ -242,7 +242,7 @@ async function fetchVentasGomarketPorProductoLive(): Promise<VentaGomarketProduc
   }
 }
 
-import { armarAsns, type AsnResumen } from './asn'
+import { armarAsns, armarAsnsGomarket, unirAsns, type AsnResumen } from './asn'
 import { armarAlertasEnvios, type AlertaEnvio, type AlertaEnvioRaw } from './alertas-envios'
 import { armarComprasMismoDia, type CasoMismoDia, type StoreMismoDia } from './compras-mismo-dia'
 import { armarRescates, type Rescate, type RescateRaw, type SeguimientoRescate } from './rescates'
@@ -610,11 +610,42 @@ async function fetchAsnsLive(): Promise<AsnResumen[]> {
       ),
     ])
 
-    return armarAsns(
+    const gocelular = armarAsns(
       txRes.rows,
       celRes.rows.map((r) => ({ ...r, unidades: Number(r.unidades), en_transito: Number(r.en_transito) })),
       accRes.rows.map((r) => ({ ...r, cantidad: Number(r.cantidad), recibidas: Number(r.recibidas) }))
     )
+
+    // ASN de GOmarket: sus abastecimientos van por el circuito commerce
+    // (commerce_inbound_shipments, orden GMA-*) y nunca tocan
+    // andreani_wh_transactions — por eso la pestaña no las mostraba (11/12/2026).
+    // Si esta lectura falla, las ASN GOcelular se muestran igual.
+    const gomarket = await client
+      .query<{
+        id: string; id_transaccion: string; numero_orden_externa: string; estado: string; fecha: string
+        lotes: { sku: string; nombre: string | null; cantidad: number; recibidas: number }[] | null
+      }>(
+        `SELECT i.id::text, COALESCE(i.id_transaccion, '—') AS id_transaccion,
+                COALESCE(i.numero_orden_externa, '—') AS numero_orden_externa,
+                i.status::text AS estado, i.created_at::date::text AS fecha,
+                (SELECT json_agg(json_build_object(
+                          'sku', s.sku, 'nombre', p.name,
+                          'cantidad', l.quantity, 'recibidas', COALESCE(l.received_quantity, 0))
+                        ORDER BY s.sku)
+                 FROM commerce_inventory_lots l
+                 JOIN commerce_skus s ON s.id = l.sku_id
+                 JOIN commerce_products p ON p.id = s.product_id
+                 WHERE l.inbound_shipment_id = i.id) AS lotes
+         FROM commerce_inbound_shipments i
+         WHERE i.purpose = 'supply'`
+      )
+      .then((res) => armarAsnsGomarket(res.rows.map((r) => ({ ...r, lotes: r.lotes ?? [] }))))
+      .catch((err) => {
+        console.error('ASN GOmarket:', err instanceof Error ? err.message : err)
+        return [] as AsnResumen[]
+      })
+
+    return unirAsns(gocelular, gomarket)
   } finally {
     client.release()
   }

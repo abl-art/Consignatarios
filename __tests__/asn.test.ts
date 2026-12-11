@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { armarAsns, type AsnTransaccion, type AsnCelularRow, type AsnAccesorioRow } from '@/lib/asn'
+import { armarAsns, armarAsnsGomarket, unirAsns, type AsnTransaccion, type AsnCelularRow, type AsnAccesorioRow } from '@/lib/asn'
 
 const tx = (over: Partial<AsnTransaccion> = {}): AsnTransaccion => ({
   id: 'tx-1',
@@ -51,5 +51,48 @@ describe('armarAsns', () => {
     const [asn] = armarAsns([tx()], [], acc)
     expect(asn.ingresadas).toBe(10)
     expect(asn.pendientes).toBe(0)
+  })
+})
+
+describe('armarAsnsGomarket', () => {
+  it('arma una ASN por envío de abastecimiento GOmarket con sus lotes', () => {
+    const [asn] = armarAsnsGomarket([
+      {
+        id: 'in-1', id_transaccion: '17968701', numero_orden_externa: 'GMA-in-1', estado: 'received', fecha: '2026-12-10',
+        lotes: [
+          { sku: 'LISA8446RP', nombre: 'LICUADORA DE VASO LISA', cantidad: 42, recibidas: 42 },
+          { sku: 'LMPH21132BN', nombre: 'LICUADORA DE MANO CON BATIDOR', cantidad: 45, recibidas: 45 },
+        ],
+      },
+    ])
+    expect(asn).toMatchObject({ id: 'in-1', id_transaccion: '17968701', orden: 'GMA-in-1', estado: 'received', negocio: 'gomarket', totalUnidades: 87, ingresadas: 87, pendientes: 0 })
+    expect(asn.items).toEqual([
+      { tipo: 'accesorio', descripcion: 'LICUADORA DE VASO LISA (LISA8446RP)', cantidad: 42, ingresadas: 42 },
+      { tipo: 'accesorio', descripcion: 'LICUADORA DE MANO CON BATIDOR (LMPH21132BN)', cantidad: 45, ingresadas: 45 },
+    ])
+  })
+
+  it('aceptada sin recibir: todo pendiente; lo recibido de más no supera lo pedido', () => {
+    const [a, b] = armarAsnsGomarket([
+      { id: 'a', id_transaccion: '1', numero_orden_externa: 'GMA-a', estado: 'accepted', fecha: '2026-12-10', lotes: [{ sku: 'CA8143N', nombre: null, cantidad: 50, recibidas: 0 }] },
+      { id: 'b', id_transaccion: '2', numero_orden_externa: 'GMA-b', estado: 'received', fecha: '2026-12-09', lotes: [{ sku: 'X', nombre: 'Cosa', cantidad: 5, recibidas: 7 }] },
+    ])
+    expect(a.pendientes).toBe(50)
+    expect(a.items[0].descripcion).toBe('CA8143N')
+    expect(b.ingresadas).toBe(5)
+  })
+
+  it('sin lotes queda sin items', () => {
+    const [asn] = armarAsnsGomarket([{ id: 'c', id_transaccion: '—', numero_orden_externa: '—', estado: 'queued', fecha: '2026-12-11', lotes: [] }])
+    expect(asn.totalUnidades).toBe(0)
+    expect(asn.items).toEqual([])
+  })
+})
+
+describe('unirAsns', () => {
+  it('mezcla GOcelular y GOmarket ordenadas por fecha descendente', () => {
+    const gc = armarAsns([tx({ id: 'tx-1', fecha: '2026-12-09' })], [], [])
+    const gm = armarAsnsGomarket([{ id: 'in-1', id_transaccion: '9', numero_orden_externa: 'GMA-1', estado: 'received', fecha: '2026-12-10', lotes: [] }])
+    expect(unirAsns(gc, gm).map(a => a.id)).toEqual(['in-1', 'tx-1'])
   })
 })

@@ -10,6 +10,12 @@ const ESTADOS: Record<string, { label: string; cls: string }> = {
   accepted: { label: 'Aceptado', cls: 'bg-green-50 text-green-700 border-green-200' },
   rejected: { label: 'Rechazado', cls: 'bg-red-50 text-red-700 border-red-200' },
   sending: { label: 'Enviando', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+  // Estados propios de los abastecimientos GOmarket (commerce_inbound_shipments)
+  queued: { label: 'En cola', cls: 'bg-gray-50 text-gray-600 border-gray-200' },
+  pending: { label: 'Pendiente', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+  requires_attention: { label: 'Requiere atención', cls: 'bg-red-50 text-red-700 border-red-200' },
+  received: { label: 'Recibido', cls: 'bg-green-50 text-green-700 border-green-200' },
+  received_with_shortfall: { label: 'Recibido con faltante', cls: 'bg-red-50 text-red-700 border-red-200' },
 }
 
 export default function AsnTable({ asns, controles = {}, shareToken = '', mailsControl = '' }: {
@@ -121,7 +127,12 @@ export default function AsnTable({ asns, controles = {}, shareToken = '', mailsC
                   className="hover:bg-gray-50 cursor-pointer"
                   onClick={() => setAbierto(expandido ? null : asn.id)}
                 >
-                  <td className="px-6 py-3 font-medium text-gray-900 tabular-nums">{asn.id_transaccion}</td>
+                  <td className="px-6 py-3 font-medium text-gray-900 tabular-nums">
+                    {asn.id_transaccion}
+                    {asn.negocio === 'gomarket' && (
+                      <span className="ml-2 inline-block px-1.5 py-0.5 rounded border text-[10px] font-semibold bg-emerald-50 text-emerald-700 border-emerald-200 align-middle">GOmarket</span>
+                    )}
+                  </td>
                   <td className="px-6 py-3 text-gray-600 max-w-[220px] truncate" title={asn.orden}>{asn.orden}</td>
                   <td className="px-6 py-3 text-gray-600">{new Date(asn.fecha + 'T00:00:00').toLocaleDateString('es-AR')}</td>
                   <td className="px-6 py-3">
@@ -140,7 +151,9 @@ export default function AsnTable({ asns, controles = {}, shareToken = '', mailsC
                     )}
                   </td>
                   <td className="px-6 py-3">
-                    {!control ? (
+                    {asn.negocio === 'gomarket' ? (
+                      <span className="text-gray-300 text-xs" title="El control por escaneo de IMEI no aplica a productos GOmarket">no aplica</span>
+                    ) : !control ? (
                       <span className="text-gray-300 text-xs">sin control</span>
                     ) : enCurso && !canjeable ? (
                       <span className="inline-block px-2 py-0.5 rounded-full border text-xs font-medium bg-amber-50 text-amber-700 border-amber-200" title="El depósito está escaneando: el avance queda guardado aunque cierren la página">
