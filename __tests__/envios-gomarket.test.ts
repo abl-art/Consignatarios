@@ -10,7 +10,7 @@ function raw(overrides: Partial<PedidoGomarketRaw>): PedidoGomarketRaw {
     gocuotasOrderId: null,
     withdrawalRequestedAt: null, withdrawalClearedAt: null,
     groupId: 'g-1', groupStatus: 'queued', resendCount: 0,
-    deposito: 'andreani', ordenWh: null, tracking: null,
+    deposito: 'andreani_wh', ordenWh: null, tracking: null,
     sentAt: null, acceptedAt: null, pickingAt: null, expedidoAt: null, admittedAt: null, deliveredAt: null,
     productos: null, items: [],
     ...overrides,
@@ -62,5 +62,13 @@ describe('envios-gomarket', () => {
   it('contarPorEtapa cuenta todas las etapas, incluidas las vacías', () => {
     const c = contarPorEtapa(armarPedidosGomarket([raw({}), raw({ groupStatus: 'picking' })], '2026-12-11T15:00:00Z'))
     expect(c.en_cola).toBe(1); expect(c.picking).toBe(1); expect(c.entregado).toBe(0)
+  })
+  it('depósito: andreani_wh → Andreani, local → Local, null o desconocido → —', () => {
+    const ahora = '2026-12-11T15:00:00Z'
+    const dep = (deposito: string | null) => armarPedidosGomarket([raw({ deposito })], ahora)[0].deposito
+    expect(dep('andreani_wh')).toBe('Andreani')
+    expect(dep('local')).toBe('Local')
+    expect(dep(null)).toBe('—')
+    expect(dep('otro_kind')).toBe('—')
   })
 })

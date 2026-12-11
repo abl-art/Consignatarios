@@ -36,7 +36,7 @@ export interface PedidoGomarketRaw {
   gocuotasOrderId: string | null
   withdrawalRequestedAt: string | null; withdrawalClearedAt: string | null
   groupId: string | null; groupStatus: string | null; resendCount: number
-  deposito: string | null                // commerce_inventory_locations.kind
+  deposito: string | null                // commerce_inventory_locations.kind: 'andreani_wh' | 'local'
   ordenWh: string | null; tracking: string | null
   sentAt: string | null; acceptedAt: string | null; pickingAt: string | null
   expedidoAt: string | null; admittedAt: string | null; deliveredAt: string | null
@@ -124,7 +124,7 @@ function armarPedido(r: PedidoGomarketRaw, ahoraISO: string): PedidoGomarket {
     telefono: r.clienteTelefono,
     productos: productosDe(r),
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
-    deposito: r.deposito === 'andreani' ? 'Andreani' : r.deposito === 'local' ? 'Local' : '—',
+    deposito: r.deposito === 'andreani_wh' ? 'Andreani' : r.deposito === 'local' ? 'Local' : '—',
     etapa,
     estadoCrudo: r.groupStatus ?? r.orderStatus,
     etapaDesde,
