@@ -2,7 +2,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { fetchVentasMensuales13m, fetchSerieMensualGocuotas, fetchVentasMensualesMarca13m } from '@/lib/gocelular'
-import { CLIENT_IDS_PROPIOS } from '@/lib/client-ids'
+import { CLIENT_IDS_PROPIOS, CLIENTES_TERCEROS } from '@/lib/client-ids'
 import { clasificarCanal, type ConsignatarioPrefix } from '@/lib/ventas-dia'
 import { prorratearMesActual } from '@/lib/forecast-compras'
 import {
@@ -244,7 +244,7 @@ export async function getProyeccionMarca(
 ): Promise<{ filas: FilaProyReal[]; share: number }> {
   const admin = createAdminClient()
   const clientIds =
-    canal === 'propia' ? CLIENT_IDS_PROPIOS : canal === 'terceros' ? { notIn: CLIENT_IDS_PROPIOS } : null
+    canal === 'propia' ? CLIENT_IDS_PROPIOS : canal === 'terceros' ? CLIENTES_TERCEROS : null
 
   const [serieMarca, { data: snaps }] = await Promise.all([
     fetchVentasMensualesMarca13m(marca, clientIds),

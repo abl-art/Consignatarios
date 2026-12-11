@@ -1,4 +1,4 @@
-import { CLIENT_IDS_PROPIOS } from './client-ids'
+import { unidadDeClient } from './client-ids'
 
 // Ventas agrupadas por store (misma forma que VentaDiaria de lib/gocelular.ts,
 // sirve tanto para el día como para un acumulado de 30 días)
@@ -32,7 +32,7 @@ export interface VentasGomarketInput {
 }
 const GOMARKET_VACIO: VentasGomarketInput = { hoy: { ventas: 0, monto: 0 }, total30d: { ventas: 0, monto: 0 } }
 
-type Canal = 'gocelular' | 'consignatarios' | 'terceros'
+type Canal = 'gocelular' | 'gomarket' | 'consignatarios' | 'terceros'
 
 /** Canal de una venta: propio (client_id), consignatario (prefijo de store) o tercero. */
 export function clasificarCanal(
@@ -43,7 +43,10 @@ export function clasificarCanal(
 }
 
 function clasificar(v: VentaAgrupada, prefixes: ConsignatarioPrefix[]): Canal {
-  if (CLIENT_IDS_PROPIOS.includes(v.client_id)) return 'gocelular'
+  const unidad = unidadDeClient(v.client_id)
+  if (unidad === 'gocelular') return 'gocelular'
+  // GOmarket llega por commerce_orders (parámetro `gomarket`), no por la réplica
+  if (unidad === 'gomarket') return 'gomarket'
   const lower = v.store_name.toLowerCase()
   if (prefixes.some((p) => lower.startsWith(p.prefix.toLowerCase()))) return 'consignatarios'
   return 'terceros'

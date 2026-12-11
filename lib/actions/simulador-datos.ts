@@ -2,7 +2,7 @@
 
 import { getPool } from '@/lib/db-pool'
 import { DIAS_INCOBRABLE } from '@/lib/incobrabilidad'
-import { CLIENT_IDS_PROPIOS, CLIENTES_TERCEROS, SQL_IDS_PROPIOS, sqlCondicionClientes, type FiltroClientes } from '@/lib/client-ids'
+import { CLIENT_IDS_PROPIOS, CLIENTES_TERCEROS, SQL_IDS_NUESTROS, sqlCondicionClientes, type FiltroClientes } from '@/lib/client-ids'
 import { fetchVintageAnalysis, fetchPDIndicadores, type VintageRow } from '@/lib/actions/finanzas'
 import { fetchOrderIdsConContracargo, fetchOrderIdsTransicion30d } from '@/lib/gocelular'
 import { getListaPrecios } from '@/lib/actions/lista-precios-canales'
@@ -30,7 +30,7 @@ async function fetchTicketPromedioTerceros(): Promise<number | null> {
         WHERE o.order_created_at >= CURRENT_DATE - 30
           AND o.order_delivered_at IS NOT NULL
           AND o.order_discarded_at IS NULL
-          AND o.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+          AND o.client_id::text NOT IN (${SQL_IDS_NUESTROS})
         GROUP BY 1
       ) t
     `)

@@ -1,7 +1,7 @@
 'use server'
 
 import { getPool } from '@/lib/db-pool'
-import { CLIENT_IDS_PROPIOS } from '@/lib/client-ids'
+import { CLIENT_IDS_NUESTROS } from '@/lib/client-ids'
 import { fetchConfig, type ConfigResultado } from '@/lib/actions/resultado'
 import { getFiltrosTerceros } from '@/lib/actions/finanzas'
 
@@ -151,7 +151,7 @@ export async function fetchResultadoTerceros(desde: string, hasta: string): Prom
     getFiltrosTerceros().catch(() => []),
   ])
   const nombres = new Map(merchantsInfo.map(m => [m.clientId, m.nombre]))
-  const propios = CLIENT_IDS_PROPIOS
+  const nuestros = CLIENT_IDS_NUESTROS
 
   const client = await pool.connect()
   try {
@@ -167,7 +167,7 @@ export async function fetchResultadoTerceros(desde: string, hasta: string): Prom
         AND order_created_at >= $1::date AND order_created_at < ($2::date + 1)
       GROUP BY client_id
       ORDER BY total_amount DESC
-    `, [desde, hasta, propios])
+    `, [desde, hasta, nuestros])
 
     // 2. Installments for interest calculation
     const installRes = await client.query<{
@@ -184,7 +184,7 @@ export async function fetchResultadoTerceros(desde: string, hasta: string): Prom
         AND go2.order_discarded_at IS NULL
         AND go2.order_created_at >= $1::date AND go2.order_created_at < ($2::date + 1)
       ORDER BY go2.order_id, gi.installment_number
-    `, [desde, hasta, propios])
+    `, [desde, hasta, nuestros])
 
     // Group installments by order
     const orderMap = new Map<string, { client_id: string; orderAmount: number; orderDate: Date; cuotas: { due_date: Date | string; amount: number }[] }>()

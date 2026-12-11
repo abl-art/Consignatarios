@@ -7,7 +7,7 @@
 import { revalidatePath } from 'next/cache'
 import { getPool, getGocuotasPool } from '@/lib/db-pool'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { SQL_IDS_TODOS, CLIENT_IDS_PROPIOS } from '@/lib/client-ids'
+import { SQL_IDS_TODOS, esTercero } from '@/lib/client-ids'
 import {
   armarUpselling,
   type FilaUpselling,
@@ -110,8 +110,8 @@ export async function getUpselling(): Promise<UpsellingData> {
     const canalPorUser = new Map<string, 'Propio' | 'Tercero'>()
     for (const p of pagas) {
       // Con órdenes en ambos canales pesa el propio (es cliente directo)
-      if (CLIENT_IDS_PROPIOS.includes(p.clientId) || !canalPorUser.has(p.userId)) {
-        canalPorUser.set(p.userId, CLIENT_IDS_PROPIOS.includes(p.clientId) ? 'Propio' : 'Tercero')
+      if (!esTercero(p.clientId) || !canalPorUser.has(p.userId)) {
+        canalPorUser.set(p.userId, esTercero(p.clientId) ? 'Tercero' : 'Propio')
       }
     }
 

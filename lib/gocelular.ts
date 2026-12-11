@@ -1,7 +1,7 @@
 import { unstable_cache } from 'next/cache'
 import { getPool, getGocuotasPool } from './db-pool'
 import type { VentaMensualDim, PuntoMensual } from './proyeccion-ventas'
-import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, SQL_IDS_TODOS, SQL_IDS_PROPIOS, CLIENTES_TODOS, sqlCondicionClientes, type FiltroClientes } from './client-ids'
+import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, SQL_IDS_TODOS, SQL_IDS_PROPIOS, SQL_IDS_NUESTROS, esTercero as esTerceroClient, CLIENTES_TODOS, sqlCondicionClientes, type FiltroClientes } from './client-ids'
 import type { OrdenDeDni } from './arrepentimientos'
 import type { VentaAsegurable } from './seguros'
 
@@ -907,7 +907,7 @@ async function fetchContracargosLive(clientes?: FiltroClientes): Promise<Contrac
   const gocelularPool = getPool()
   if (!gocuotasPool) return { monto_contracargos: 0, monto_total_ventas: 0, porcentaje: 0, cantidad: 0, ordenes_afectadas: 0 }
 
-  // Filtro opcional por canal (propia = lista, terceros = NOT IN propios);
+  // Filtro opcional por canal (propia = lista, terceros = NOT IN nuestros (propios + GOmarket));
   // sin argumento = todos los clients
   const numeros = (ids: string[]) => ids.filter(id => /^\d+$/.test(id))
   let clientFilter = ''
@@ -2535,7 +2535,7 @@ async function fetchAlertasTiendaDNILive(): Promise<AlertaTiendaDNI[]> {
       `WITH multi AS (
         SELECT user_dni FROM gocuotas_orders
         WHERE order_delivered_at IS NOT NULL AND order_discarded_at IS NULL AND user_dni IS NOT NULL
-          AND client_id::text NOT IN (${SQL_IDS_PROPIOS})
+          AND client_id::text NOT IN (${SQL_IDS_NUESTROS})
         GROUP BY user_dni HAVING COUNT(*) >= 2
       )
       SELECT o.store_name, o.client_id::text AS client_id,
@@ -2546,7 +2546,7 @@ async function fetchAlertasTiendaDNILive(): Promise<AlertaTiendaDNI[]> {
       JOIN multi m ON o.user_dni = m.user_dni
       LEFT JOIN devices d ON d.order_id = o.order_id::text
       WHERE o.order_delivered_at IS NOT NULL AND o.order_discarded_at IS NULL
-        AND o.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+        AND o.client_id::text NOT IN (${SQL_IDS_NUESTROS})
       GROUP BY o.store_name, o.client_id, o.user_dni, o.user_name
       ORDER BY o.store_name, COUNT(*) DESC`
     )
@@ -2613,7 +2613,7 @@ async function fetchComprasMismoDiaLive(): Promise<StoreMismoDia[]> {
         LEFT JOIN dev d ON d.order_id = o.order_id::text
         WHERE o.order_delivered_at IS NOT NULL AND o.order_discarded_at IS NULL
           AND o.user_dni IS NOT NULL AND o.store_name IS NOT NULL
-          AND o.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+          AND o.client_id::text NOT IN (${SQL_IDS_NUESTROS})
       )
       SELECT store_name, client_id, user_dni, MAX(user_name) AS user_name, fecha::text AS fecha,
         COUNT(DISTINCT order_id)::text AS ordenes, ROUND(SUM(monto))::text AS monto,
@@ -2687,7 +2687,7 @@ async function fetchAlertasSinImeiLive(): Promise<AlertaSinImeiTienda[]> {
                      WHERE gi.order_id = o.order_id
                        AND gi.installment_collected_at IS NOT NULL))
         AND o.order_discarded_at IS NULL
-        AND o.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+        AND o.client_id::text NOT IN (${SQL_IDS_NUESTROS})
         AND d.imei IS NULL
       ORDER BY o.store_name, o.order_created_at DESC`
     )
@@ -2722,7 +2722,7 @@ async function fetchAlertasSinImeiLive(): Promise<AlertaSinImeiTienda[]> {
                       WHERE gi.order_id = o.order_id
                         AND gi.installment_collected_at IS NOT NULL))
          AND o.order_discarded_at IS NULL
-         AND o.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+         AND o.client_id::text NOT IN (${SQL_IDS_NUESTROS})
        GROUP BY o.store_name`
     )
     for (const r of totRes.rows) {
@@ -2800,7 +2800,7 @@ async function fetchAlertaCuotasPagadasLive(): Promise<AlertaCuotasPagadas> {
       storeName: r.store_name,
       clientId: r.client_id,
       // Regla de canales: todo client que no es propio es tercero
-      esTercero: !CLIENT_IDS_PROPIOS.includes(r.client_id),
+      esTercero: esTerceroClient(r.client_id),
       totalCuotas: Number(r.total_cuotas),
       fechaOrden: r.fecha_orden?.slice(0, 10) ?? '',
       fechaUltimoPago: r.fecha_ultimo_pago?.slice(0, 10) ?? '',
@@ -3023,7 +3023,7 @@ async function fetchTiempoAsignacionLive(): Promise<TiempoAsignacionTienda[]> {
         AND go.order_delivered_at IS NOT NULL
         AND d.created_at > go.order_delivered_at
         AND (d.is_test_device = false OR d.is_test_device IS NULL)
-        AND go.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+        AND go.client_id::text NOT IN (${SQL_IDS_NUESTROS})
         AND go.order_delivered_at >= CURRENT_DATE - 90
       GROUP BY go.store_name, go.client_id
       ORDER BY COUNT(*) DESC`
@@ -3091,7 +3091,7 @@ async function fetchOrdenesConImeiLive(): Promise<OrdenConImei[]> {
                      WHERE gi.order_id = go.order_id
                        AND gi.installment_collected_at IS NOT NULL))
         AND go.order_discarded_at IS NULL
-        AND go.client_id::text NOT IN (${SQL_IDS_PROPIOS})
+        AND go.client_id::text NOT IN (${SQL_IDS_NUESTROS})
         AND (d.is_test_device = false OR d.is_test_device IS NULL)
       ORDER BY COALESCE(go.order_delivered_at, go.order_created_at) DESC`
     )

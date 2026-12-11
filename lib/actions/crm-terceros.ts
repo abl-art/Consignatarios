@@ -3,7 +3,7 @@
 import type { PoolClient } from 'pg'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getPool } from '@/lib/db-pool'
-import { CLIENT_IDS_PROPIOS } from '@/lib/client-ids'
+import { CLIENT_IDS_NUESTROS } from '@/lib/client-ids'
 import { revalidatePath } from 'next/cache'
 import { diaHabilSiguiente } from '@/lib/utils'
 import { nombreMerchant, type StoreNombreRow } from '@/lib/merchant-nombre'
@@ -210,7 +210,7 @@ export async function fetchTercerosAltas(): Promise<TerceroAlta[]> {
   const pool = getPool()
   if (!pool) return []
 
-  const excl = [...CLIENT_IDS_PROPIOS, '1'].map(id => `'${id}'`).join(', ')
+  const excl = [...CLIENT_IDS_NUESTROS, '1'].map(id => `'${id}'`).join(', ')
 
   try {
     const client = await pool.connect()
@@ -285,7 +285,7 @@ export async function fetchTercerosVentasDiarias(): Promise<VentaDiariaTercero[]
   const pool = getPool()
   if (!pool) return []
 
-  const excl = [...CLIENT_IDS_PROPIOS, '1'].map(id => `'${id}'`).join(', ')
+  const excl = [...CLIENT_IDS_NUESTROS, '1'].map(id => `'${id}'`).join(', ')
 
   try {
     const client = await pool.connect()

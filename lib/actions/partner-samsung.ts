@@ -13,7 +13,7 @@
 
 import { getPool } from '@/lib/db-pool'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { CLIENT_IDS_PROPIOS, sqlCondicionClientes } from '@/lib/client-ids'
+import { CLIENT_IDS_PROPIOS, CLIENTES_TERCEROS, sqlCondicionClientes } from '@/lib/client-ids'
 import {
   agruparMarcas,
   armarEscenarios,
@@ -39,7 +39,7 @@ export type CanalPartner = 'total' | 'propia' | 'terceros'
 // Condición de canal sobre la RÉPLICA (universo GOcelular — notIn permitido acá)
 function condCanal(canal: CanalPartner): string {
   if (canal === 'total') return ''
-  const filtro = canal === 'propia' ? CLIENT_IDS_PROPIOS : { notIn: CLIENT_IDS_PROPIOS }
+  const filtro = canal === 'propia' ? CLIENT_IDS_PROPIOS : CLIENTES_TERCEROS
   const cond = sqlCondicionClientes(filtro, 'o.client_id')
   return cond ? `AND ${cond}` : ''
 }

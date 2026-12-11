@@ -35,6 +35,12 @@ describe('resumenVentasDia', () => {
     expect(r.hoy.gocelular).toEqual({ ventas: 1, monto: 900 })
   })
 
+  it('una fila de réplica con el client GOmarket no cuenta como terceros ni gocelular', () => {
+    const r = resumenVentasDia([venta({ store_name: 'GOmarket', client_id: '7110111', ventas: 3, monto: 300 })], [], [])
+    expect(r.hoy.terceros).toEqual({ ventas: 0, monto: 0 })
+    expect(r.hoy.gocelular).toEqual({ ventas: 0, monto: 0 })
+  })
+
   it('promedia los últimos 30 días dividiendo siempre por 30', () => {
     const ult30d = [
       venta({ store_name: 'go-store', client_id: CLIENT_PROPIO, ventas: 60, monto: 60000 }),

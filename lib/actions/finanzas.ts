@@ -2,7 +2,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getPool, getGocuotasPool } from '@/lib/db-pool'
-import { CLIENT_IDS_PROPIOS, CLIENTES_TERCEROS, CLIENTES_TODOS, sqlCondicionClientes, condicionClientesNum, type FiltroClientes } from '@/lib/client-ids'
+import { CLIENT_IDS_PROPIOS, CLIENT_IDS_NUESTROS, CLIENTES_TERCEROS, CLIENTES_TODOS, sqlCondicionClientes, condicionClientesNum, esTercero, type FiltroClientes } from '@/lib/client-ids'
 import { revalidatePath } from 'next/cache'
 import { getPedidos, getMejorPrecio } from './compras'
 import { buscarPrecio, diaHabilSiguiente } from '@/lib/utils'
@@ -168,7 +168,7 @@ function addMonths(dateStr: string, months: number): string {
 // (gocuotas_stores + gocuotas_orders), que solo contiene nuestros merchants y
 // suma los nuevos sola. OJO: la base DIRECTA de GOcuotas es TODA la
 // plataforma (19,5M de órdenes de comercios ajenos) — cualquier query ahí
-// DEBE filtrar por este universo; un NOT IN propios a secas escanea todo
+// DEBE filtrar por este universo; un NOT IN nuestros a secas escanea todo
 // GOcuotas (bug de prod 17 sep 2026: /finanzas tardaba minutos y moría).
 async function fetchClientIdsUniverso(): Promise<string[]> {
   const pool = getPool()
@@ -520,7 +520,7 @@ async function fetchPagosMayoristasParaFlujo(): Promise<{ cash_date: string; in_
 export async function fetchFlujoDeFondosPorCanal(): Promise<FlujoPorCanal> {
   // Universo dinámico de client_ids desde la réplica (merchants nuevos entran solos)
   const universo = await fetchClientIdsUniverso()
-  const tercerosIds = universo.filter(id => !CLIENT_IDS_PROPIOS.includes(id))
+  const tercerosIds = universo.filter(esTercero)
 
   // 2 conexiones pico a GOcuotas (pool max 3): una para el income unificado,
   // otra para vta3ero — queda 1 libre para contracargos del resto de la página
@@ -1326,10 +1326,10 @@ export interface FiltroIndicadores {
 }
 
 export async function resolverFiltro(f: FiltroIndicadores): Promise<{ clientes: FiltroClientes; filtros: FiltrosIndicadoresSql }> {
-  // Regla de canales: propios explícitos, terceros = todo lo que no es propio
+  // Regla de canales: propios explícitos, terceros = todo lo que no es nuestro (propios + GOmarket)
   let clientes: FiltroClientes =
     f.canal === 'propia' ? CLIENT_IDS_PROPIOS : f.canal === 'terceros' ? CLIENTES_TERCEROS : CLIENTES_TODOS
-  if (f.canal === 'terceros' && f.merchantId && /^\d+$/.test(f.merchantId) && !CLIENT_IDS_PROPIOS.includes(f.merchantId)) {
+  if (f.canal === 'terceros' && f.merchantId && /^\d+$/.test(f.merchantId) && !CLIENT_IDS_NUESTROS.includes(f.merchantId)) {
     clientes = [f.merchantId]
   }
   const bloqueo = f.bloqueo && (BLOQUEOS as readonly string[]).includes(f.bloqueo) ? f.bloqueo : undefined

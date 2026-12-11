@@ -3,7 +3,8 @@ export const dynamic = 'force-dynamic'
 import Link from 'next/link'
 import { createClient } from '@/lib/supabase/server'
 import { formatearMoneda } from '@/lib/utils'
-import { fetchVentasTerceros, CLIENT_IDS_PROPIOS } from '@/lib/gocelular'
+import { fetchVentasTerceros } from '@/lib/gocelular'
+import { esTercero } from '@/lib/client-ids'
 import TercerosChart from './TercerosChart'
 
 export default async function TercerosPage({
@@ -23,7 +24,7 @@ export default async function TercerosPage({
 
   // Filtrar solo terceros: no client_id propio, no consignatarios
   const terceros = ventas.filter(v => {
-    if (CLIENT_IDS_PROPIOS.includes(v.client_id)) return false
+    if (!esTercero(v.client_id)) return false
     const lower = v.store_name.toLowerCase()
     if (lower.startsWith('ecommerce')) return false
     if (prefixes.some(p => lower.startsWith(p))) return false
