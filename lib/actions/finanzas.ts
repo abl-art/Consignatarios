@@ -2,6 +2,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getPool, getGocuotasPool } from '@/lib/db-pool'
+import { clientesDeCanal, type CanalId } from '@/lib/canal-clientes'
 import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, CLIENT_IDS_NUESTROS, CLIENTES_TERCEROS, CLIENTES_TODOS, sqlCondicionClientes, condicionClientesNum, esTercero, type FiltroClientes } from '@/lib/client-ids'
 import { revalidatePath } from 'next/cache'
 import { getPedidos, getMejorPrecio } from './compras'
@@ -1321,7 +1322,7 @@ export async function fetchVintageAnalysis(clientes: FiltroClientes = CLIENTES_T
 // no-default y cachean el resultado en memoria del cliente.
 
 export interface FiltroIndicadores {
-  canal: 'total' | 'propia' | 'terceros'
+  canal: CanalId
   bloqueo?: Bloqueo
   merchantId?: string // client_id del merchant tercero
   storeId?: string // gocuotas store_id
@@ -1330,9 +1331,8 @@ export interface FiltroIndicadores {
 }
 
 export async function resolverFiltro(f: FiltroIndicadores): Promise<{ clientes: FiltroClientes; filtros: FiltrosIndicadoresSql }> {
-  // Regla de canales: propios explícitos, terceros = todo lo que no es nuestro (propios + GOmarket)
-  let clientes: FiltroClientes =
-    f.canal === 'propia' ? CLIENT_IDS_PROPIOS : f.canal === 'terceros' ? CLIENTES_TERCEROS : CLIENTES_TODOS
+  // Regla de canales en clientesDeCanal; los sub-filtros de merchant/store solo aplican a terceros
+  let clientes: FiltroClientes = clientesDeCanal(f.canal)
   if (f.canal === 'terceros' && f.merchantId && /^\d+$/.test(f.merchantId) && !CLIENT_IDS_NUESTROS.includes(f.merchantId)) {
     clientes = [f.merchantId]
   }

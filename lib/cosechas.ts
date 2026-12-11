@@ -7,6 +7,7 @@
 import { normalizarModelo } from '@/lib/inventario-indicadores'
 import { DIAS_INCOBRABLE } from '@/lib/incobrabilidad'
 import type { VintageRow } from '@/lib/actions/finanzas'
+import type { CanalId } from '@/lib/canal-clientes'
 
 export const MAX_ORDENES_COSECHA = 10000
 export const PASO_CURVA_DIAS = 7
@@ -14,7 +15,7 @@ export const COBERTURA_MINIMA = 0.5
 export const ESTADOS_TRUSTONIC = ['active', 'locked', 'ready_for_use', 'idle', 'released', 'returned'] as const
 
 export interface FiltrosCosecha {
-  canal: 'total' | 'propia' | 'terceros'
+  canal: CanalId
   merchantId?: string
   storeId?: string
   segmentoLetra?: string
@@ -89,6 +90,12 @@ export function validarDefCosecha(def: DefCosecha): string | null {
   if (def.fechaDesde > def.fechaHasta) return 'La fecha desde no puede ser posterior a la fecha hasta'
   if (def.limite !== null && (!Number.isInteger(def.limite) || def.limite < 1 || def.limite > MAX_ORDENES_COSECHA)) {
     return `El límite debe ser un número entero entre 1 y ${MAX_ORDENES_COSECHA}`
+  }
+  const f = def.filtros
+  if (f.canal === 'gomarket') {
+    // Son filtros de celulares / merchants terceros: no existen para GOmarket
+    const hayFiltroCelular = !!f.bloqueo || !!f.trustonic?.length || !!f.modelos?.length || !!f.merchantId || !!f.storeId
+    if (hayFiltroCelular) return 'Ese filtro no aplica a GOmarket'
   }
   return null
 }
