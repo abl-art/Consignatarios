@@ -3,7 +3,7 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getPool, getGocuotasPool } from '@/lib/db-pool'
 import { clientesDeCanal, type CanalId } from '@/lib/canal-clientes'
-import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, CLIENT_IDS_NUESTROS, CLIENTES_TERCEROS, CLIENTES_TODOS, sqlCondicionClientes, condicionClientesNum, esTercero, type FiltroClientes } from '@/lib/client-ids'
+import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, CLIENT_IDS_NUESTROS, CLIENTES_TERCEROS, CLIENTES_TODOS, sqlCondicionClientes, condicionClientesNum, esTercero, type FiltroClientes, type Unidad } from '@/lib/client-ids'
 import { revalidatePath, unstable_cache } from 'next/cache'
 import { getPedidos, getMejorPrecio } from './compras'
 import { buscarPrecio, diaHabilSiguiente } from '@/lib/utils'
@@ -216,7 +216,7 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
     await client.query('SET LOCAL enable_seqscan = off')
     const res = await client.query<{
       cash_date: Date | string
-      unidad: 'gocelular' | 'gomarket' | 'terceros'
+      unidad: Unidad
       in_adelantado: string
       in_en_termino: string
       in_atrasado: string
@@ -518,7 +518,7 @@ async function fetchPagosMayoristasParaFlujo(): Promise<{ cash_date: string; in_
 
 // ---- Main aggregation -----------------------------------------------------
 
-// Las 3 variantes se arman con las mismas fuentes fetcheadas UNA vez: solo
+// Las 4 variantes se arman con las mismas fuentes fetcheadas UNA vez: solo
 // las cuotas (income) se piden por canal; el resto no tiene dimensión de
 // canal y se afecta al flujo propio (regla de Emiliano, 17 sep 2026).
 export async function fetchFlujoDeFondosPorCanal(): Promise<FlujoPorCanal> {
@@ -1404,7 +1404,7 @@ export async function getFiltrosTerceros(): Promise<MerchantTercero[]> {
   const pool = getPool()
   if (!pool) return []
 
-  // Todos los merchants por exclusión: cualquier client_id no propio es un
+  // Todos los merchants por exclusión: cualquier client_id que no sea nuestro (GOcelular ni GOmarket) es un
   // tercero — los merchants nuevos aparecen solos en el desplegable
   const condClientes = sqlCondicionClientes(CLIENTES_TERCEROS, 'client_id')
   if (!condClientes) return []

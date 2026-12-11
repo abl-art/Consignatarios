@@ -16,5 +16,6 @@ export function clientesDeCanal(canal: CanalId): FiltroClientes {
     case 'gomarket': return CLIENT_IDS_GOMARKET
     case 'terceros': return CLIENTES_TERCEROS
     case 'total': return CLIENTES_TODOS
+    default: throw new Error('Canal inválido')
   }
 }

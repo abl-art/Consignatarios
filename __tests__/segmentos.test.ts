@@ -60,6 +60,7 @@ describe('condicionesMixSegmentos', () => {
     expect(condicionesMixSegmentos({ desde: '2026-09-15', hasta: '2026-09-01' })).toBeNull()
     expect(condicionesMixSegmentos({ desde: '2026-09-01' })).toBeNull()
     expect(condicionesMixSegmentos({ desde: 'ayer', hasta: '2026-09-01' })).toBeNull()
+    expect(condicionesMixSegmentos({ clientId: '7110111' })).toBeNull() // GOmarket tampoco es merchant tercero
     expect(condicionesMixSegmentos({ clientId: `1' OR '1'='1` })).toBeNull()
     expect(condicionesMixSegmentos({ storeId: 'abc' })).toBeNull()
     expect(condicionesMixSegmentos({ clientId: CLIENT_IDS_PROPIOS[0] })).toBeNull()

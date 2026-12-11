@@ -12,7 +12,7 @@ import { requierePermiso } from '@/lib/permisos-server'
 import { CLIENTES_TODOS, sqlCondicionClientes } from '@/lib/client-ids'
 import { sqlFiltrosIndicadores } from '@/lib/bloqueo'
 import { resolverFiltro, fetchPDIndicadores, fetchVintageAnalysis, gomarketSincronizado } from './finanzas'
-import { filtrosDeCanal, mostrarAvisoGomarket, AVISO_GOMARKET_NO_SINCRONIZADO } from '@/lib/indicadores-canal'
+import { filtrosDeCanal, AVISO_GOMARKET_NO_SINCRONIZADO } from '@/lib/indicadores-canal'
 import { fetchOrderIdsConContracargo } from '@/lib/gocelular'
 import {
   MAX_ORDENES_COSECHA,
@@ -64,7 +64,7 @@ async function resolverMiembros(def: DefCosecha): Promise<ResultadoMiembros> {
 
   // Guard del server (el botón deshabilitado del form no alcanza): sin
   // GOmarket en la réplica no se puede armar ni crear su cosecha.
-  if (mostrarAvisoGomarket(def.filtros.canal, await gomarketSincronizado())) {
+  if (def.filtros.canal === 'gomarket' && !(await gomarketSincronizado())) {
     return { ok: false, error: AVISO_GOMARKET_NO_SINCRONIZADO }
   }
 

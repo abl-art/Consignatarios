@@ -144,7 +144,7 @@ export async function fetchResultadoTerceros(desde: string, hasta: string): Prom
   const pool = getPool()
   if (!pool) return EMPTY_RESULT
 
-  // Regla de canales: todo client que no es propio es merchant. Los nombres
+  // Regla de canales: todo client que no es nuestro (GOcelular ni GOmarket) es merchant. Los nombres
   // salen de gocuotas_stores vía nombreMerchant (nada hardcodeado).
   const [config, merchantsInfo] = await Promise.all([
     fetchConfigTerceros(),

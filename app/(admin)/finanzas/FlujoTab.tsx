@@ -6,6 +6,7 @@ import { esFinde, letraDia } from '@/lib/dias-habiles'
 import type { FlujoDiario, CuotasStats } from '@/lib/flujo-canal'
 import type { DeudaPrestamo } from '@/lib/types'
 import CanalPills, { type Canal } from './CanalPills'
+import { CANALES_INDICADORES } from './FiltrosIndicadores'
 import CashBalanceChart from './CashBalanceChart'
 import DeudaBalanceChart from './DeudaBalanceChart'
 import { CargarAsistenciaButton, CargarEgresoButton, ProyeccionButton } from './FinanzasActions'
@@ -29,7 +30,6 @@ interface Props {
   operarEgresos: boolean
 }
 
-const CANALES_FLUJO: Canal[] = ['total', 'propia', 'gomarket', 'terceros']
 
 const NOTA_CANAL: Record<Canal, string | null> = {
   total: null,
@@ -63,7 +63,7 @@ export default function FlujoTab({ canales, gomarketSincronizado, prestamos, lim
   return (
     <div>
       <div className="flex flex-wrap items-center gap-3 mb-4">
-        <CanalPills canal={canal} onChange={setCanal} opciones={CANALES_FLUJO} />
+        <CanalPills canal={canal} onChange={setCanal} opciones={CANALES_INDICADORES} />
         {nota && <p className="text-xs text-gray-400">{nota}{notaCuotas}</p>}
       </div>
 

@@ -42,7 +42,7 @@ export default function GomarketEnTab({ pedidos, columnaExtra }: { pedidos: Pedi
           </thead>
           <tbody className="divide-y divide-gray-100">
             {pedidos.map(p => (
-              <tr key={p.orderNumber} className="hover:bg-gray-50">
+              <tr key={p.groupId ?? p.orderNumber} className="hover:bg-gray-50">
                 <td className="px-4 py-2 font-mono text-xs text-gray-900">{p.orderNumber}</td>
                 <td className="px-4 py-2 text-gray-900">{p.cliente}</td>
                 <td className="px-4 py-2 text-gray-600">{p.productos}</td>

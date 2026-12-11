@@ -68,6 +68,8 @@ export interface WarehouseReport {
   }
   /** Serie completa desde el primer expedido — NO se recorta al período */
   expedidosPorDia: { dia: string; cantidad: number }[]
+  /** Solo en 'total': la lectura de GOmarket falló y el reporte es únicamente de GOcelular */
+  gomarketNoDisponible?: boolean
 }
 
 function promedio(valores: number[]): EtapaPromedio {
@@ -374,14 +376,14 @@ export async function getWarehouseReport(
   if (gm.status === 'rejected') {
     // Sin datos del cliente: solo el motivo técnico
     console.error('[warehouse] falló la lectura de GOmarket, se muestra solo GOcelular:', gm.reason instanceof Error ? gm.reason.message : 'error desconocido')
-    return gocelular.value
+    return { ...gocelular.value, gomarketNoDisponible: true }
   }
   return combinarReportesWarehouse(gocelular.value, gm.value)
 }
 
 /**
  * Pedidos GOmarket con su etapa de despacho (tabla de la pestaña). Incluye
- * nombre, DNI y teléfono del cliente: no loguear. Exige permiso
+ * nombre y DNI del cliente: no loguear. Exige permiso
  * explícito (el middleware decide solo por la ruta).
  */
 export async function getPedidosGomarket(): Promise<PedidoGomarket[]> {

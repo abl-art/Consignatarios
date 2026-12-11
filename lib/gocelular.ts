@@ -934,6 +934,10 @@ async function fetchContracargosLive(clientes?: FiltroClientes): Promise<Contrac
     if (storeIds.length === 0) return { monto_contracargos: 0, monto_total_ventas: 0, porcentaje: 0, cantidad: 0, ordenes_afectadas: 0 }
 
     const placeholders = storeIds.map((_, i) => '$' + (i + 1)).join(',')
+    // Contracargos de GOmarket: se identifican por client_id (la tienda se llama
+    // "GOmarket 2.2" y no matchea '%gocelular%'). client_id es numérico en esta base.
+    const gomarketIdx = storeIds.length + 1
+    const params = [...storeIds, Number(CLIENT_ID_GOMARKET)]
 
     // 1. Get chargeback counts
     const cbRes = await gocuotasClient.query<{ ordenes: string; cantidad: string; monto_cb: string }>(
@@ -941,9 +945,9 @@ async function fetchContracargosLive(clientes?: FiltroClientes): Promise<Contrac
        FROM chargebacks c
        JOIN installments i ON c.chargebackeable_id = i.id AND c.chargebackeable_type = 'Installment'
        JOIN orders o ON i.order_id = o.id
-       WHERE o.store_id IN (${placeholders})
+       WHERE (o.store_id IN (${placeholders}) OR o.client_id = $${gomarketIdx})
        ${clientFilter.replace('%ALIAS%', 'o')}`,
-      storeIds
+      params
     )
 
     // 2. Get total order amounts for affected orders
@@ -954,10 +958,10 @@ async function fetchContracargosLive(clientes?: FiltroClientes): Promise<Contrac
          SELECT DISTINCT o2.id FROM chargebacks c
          JOIN installments i ON c.chargebackeable_id = i.id AND c.chargebackeable_type = 'Installment'
          JOIN orders o2 ON i.order_id = o2.id
-         WHERE o2.store_id IN (${placeholders})
+         WHERE (o2.store_id IN (${placeholders}) OR o2.client_id = $${gomarketIdx})
          ${clientFilter.replace('%ALIAS%', 'o2')}
        )`,
-      storeIds
+      params
     )
 
     const r = cbRes.rows[0]
@@ -1009,7 +1013,8 @@ async function fetchOrderIdsConContracargoLive(): Promise<string[]> {
        FROM chargebacks c
        JOIN installments i ON c.chargebackeable_id = i.id AND c.chargebackeable_type = 'Installment'
        JOIN orders o ON i.order_id = o.id
-       WHERE o.store_id IN (SELECT id FROM stores WHERE LOWER(name) LIKE '%gocelular%')`
+       WHERE (o.store_id IN (SELECT id FROM stores WHERE LOWER(name) LIKE '%gocelular%') OR o.client_id = $1)`,
+      [Number(CLIENT_ID_GOMARKET)]
     )
     return res.rows.map(r => String(r.order_id))
   } finally {
@@ -2533,7 +2538,7 @@ async function fetchAlertasTiendaDNILive(): Promise<AlertaTiendaDNI[]> {
 
   const client = await pool.connect()
   try {
-    // Solo terceros (excluir client_ids propios)
+    // Solo terceros (excluir client_ids nuestros: GOcelular y GOmarket)
     const res = await client.query<{
       store_name: string; client_id: string; user_dni: string; user_name: string; ordenes: string; bloqueados: string
     }>(
@@ -2804,7 +2809,7 @@ async function fetchAlertaCuotasPagadasLive(): Promise<AlertaCuotasPagadas> {
       userName: r.user_name ?? '',
       storeName: r.store_name,
       clientId: r.client_id,
-      // Regla de canales: todo client que no es propio es tercero
+      // Regla de canales: todo client que no es nuestro (GOcelular ni GOmarket) es tercero
       esTercero: esTerceroClient(r.client_id),
       totalCuotas: Number(r.total_cuotas),
       fechaOrden: r.fecha_orden?.slice(0, 10) ?? '',
@@ -3569,7 +3574,7 @@ export const fetchPedidosGomarketRaw = cachear(async (): Promise<PedidoGomarketR
               o.attention_previous_status::text AS "attentionPreviousStatus",
               o.attention_reason AS "attentionReason",
               o.customer_name AS "clienteNombre", o.customer_dni AS "clienteDni",
-              o.customer_phone AS "clienteTelefono", o.delivery_type::text AS "deliveryType",
+              o.delivery_type::text AS "deliveryType",
               o.paid_at::text AS "paidAt", o.hold_released_at::text AS "holdReleasedAt",
               o.gocuotas_order_id::text AS "gocuotasOrderId",
               o.withdrawal_requested_at::text AS "withdrawalRequestedAt",

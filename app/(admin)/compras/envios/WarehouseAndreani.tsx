@@ -197,6 +197,11 @@ export default function WarehouseAndreani() {
             <p className="text-xs text-gray-500 mb-4">
               Estado actual del proceso, en tiempo real — no depende del filtro de fechas
             </p>
+            {report.gomarketNoDisponible && (
+              <p className="text-xs text-amber-600 mb-4">
+                No se pudo leer GOmarket: el Total muestra solo GOcelular.
+              </p>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="border border-gray-300 bg-gray-50 rounded-xl p-4">
                 <p className="text-3xl font-bold text-gray-800">{report.snapshot.enCola.cantidad}</p>

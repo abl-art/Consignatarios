@@ -10,6 +10,7 @@
 //               proyección ni V3
 //   - terceros: solo las cuotas de terceros que ingresan + el egreso V3
 import { aDiaHabilSiguiente } from '@/lib/dias-habiles'
+import type { Unidad } from '@/lib/client-ids'
 
 export interface FlujoDiario {
   cash_date: string
@@ -46,7 +47,7 @@ export interface IncomeRow {
 
 /** Reparte filas de ingresos etiquetadas por unidad en las listas por canal. */
 export function repartirIncomePorUnidad(
-  filas: { unidad: 'gocelular' | 'gomarket' | 'terceros'; row: IncomeRow }[],
+  filas: { unidad: Unidad; row: IncomeRow }[],
 ): { propia: IncomeRow[]; gomarket: IncomeRow[]; terceros: IncomeRow[] } {
   return {
     propia: filas.filter(f => f.unidad === 'gocelular').map(f => f.row),

@@ -4,7 +4,7 @@ import type { PedidoGomarketRaw } from '@/lib/envios-gomarket'
 export function raw(overrides: Partial<PedidoGomarketRaw> = {}): PedidoGomarketRaw {
   return {
     orderNumber: 'GM-1', orderStatus: 'fulfilling', attentionPreviousStatus: null, attentionReason: null,
-    clienteNombre: 'Ana Pérez', clienteDni: '30111222', clienteTelefono: '1155550000',
+    clienteNombre: 'Ana Pérez', clienteDni: '30111222',
     deliveryType: 'home',
     paidAt: '2026-12-01T12:00:00Z', holdReleasedAt: '2026-12-02T12:00:00Z',
     gocuotasOrderId: null,

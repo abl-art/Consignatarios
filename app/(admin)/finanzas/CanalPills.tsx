@@ -1,6 +1,8 @@
 'use client'
 
-export type Canal = 'total' | 'propia' | 'gomarket' | 'terceros'
+import type { CanalId } from '@/lib/canal-clientes'
+
+export type Canal = CanalId
 
 // Nombres visibles de cada canal (los ids internos no cambian).
 export const LABEL_CANAL: Record<Canal, string> = {
@@ -10,10 +12,10 @@ export const LABEL_CANAL: Record<Canal, string> = {
   terceros: 'GOcelular3ros',
 }
 
-// Canales de las pestañas que todavía no soportan GOmarket (PD/DPD/Vintage/Cosechas, etc.).
+// Canales sin GOmarket: lo usan las pestañas que no lo ofrecen (Proyección, Segmentos, Samsung).
 export type CanalTres = Exclude<Canal, 'gomarket'>
 
-// GOmarket solo se ofrece donde el canal ya está soportado (Flujo).
+// GOmarket se ofrece solo donde se pasa explícitamente en `opciones` (Flujo, PD/DPD/Vintage, Cosechas).
 export const CANALES_DEFAULT: CanalTres[] = ['total', 'propia', 'terceros']
 
 export default function CanalPills<C extends Canal = CanalTres>({ canal, onChange, opciones = CANALES_DEFAULT as C[] }: { canal: C; onChange: (c: C) => void; opciones?: C[] }) {

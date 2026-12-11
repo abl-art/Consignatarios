@@ -30,7 +30,7 @@ export const LABEL_ETAPA: Record<EtapaGomarket, string> = {
 export interface PedidoGomarketRaw {
   orderNumber: string; orderStatus: string; attentionPreviousStatus: string | null
   attentionReason: string | null
-  clienteNombre: string | null; clienteDni: string | null; clienteTelefono: string | null
+  clienteNombre: string | null; clienteDni: string | null
   deliveryType: string | null            // 'home' | 'branch'
   paidAt: string; holdReleasedAt: string | null
   gocuotasOrderId: string | null
@@ -47,7 +47,7 @@ export interface PedidoGomarketRaw {
 
 export interface PedidoGomarket {
   orderNumber: string; groupId: string | null
-  cliente: string; dni: string | null; telefono: string | null
+  cliente: string; dni: string | null
   productos: string; entrega: 'Domicilio' | 'Sucursal' | '—'
   deposito: 'Andreani' | 'Local' | '—'
   etapa: EtapaGomarket; estadoCrudo: string | null
@@ -138,7 +138,6 @@ function armarPedido(r: PedidoGomarketRaw, ahoraISO: string): PedidoGomarket {
     groupId: r.groupId,
     cliente: r.clienteNombre ?? '—',
     dni: r.clienteDni,
-    telefono: r.clienteTelefono,
     productos: productosDe(r),
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
     deposito: r.deposito === 'andreani_wh' ? 'Andreani' : r.deposito === 'local' ? 'Local' : '—',

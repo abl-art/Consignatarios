@@ -6,7 +6,7 @@ import BloqueoPills, { type BloqueoFiltro } from './BloqueoPills'
 import type { MerchantTercero } from '@/lib/actions/finanzas'
 import { filtrosDeCanal } from '@/lib/indicadores-canal'
 
-// Canales de PD/DPD/Vintage: los cuatro. Cosechas sigue con los tres por defecto.
+// Canales de Flujo/Indicadores/PD/DPD/Vintage/Cosechas: los cuatro (total, GOcelular, GOmarket, GOcelular3ros).
 export const CANALES_INDICADORES: Canal[] = ['total', 'propia', 'gomarket', 'terceros']
 
 interface Props<C extends Canal> {
