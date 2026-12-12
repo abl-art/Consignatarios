@@ -285,3 +285,32 @@ describe('correcciones de la revisión: primera importación', () => {
     expect(vp.bloqueaConfirmar).toBe(true)
   })
 })
+
+describe('correcciones de la revisión: código de modelo + columna Color (7)', () => {
+  const fila = (n: number, codigo: unknown, descripcion: string, precio: unknown, color: string | null) => ({
+    fila: n, codigo, descripcion, precio, marca: null, ean: null, color, alicuota_iva: null,
+    categoria_proveedor: null, original: {},
+  })
+
+  it('mismo código, colores distintos y precios distintos → dos filas válidas, no "Código repetido"', () => {
+    const e = entradaBase([fila(2, 'SAM-A36-256', 'A36 256', 412000, 'Negro'), fila(3, 'SAM-A36-256', 'A36 256', 415000, 'Lavanda')])
+    e.catalogos.filasAnteriores = [ant('SAMA36256|NEGRO', 'p-a36', 412000), ant('SAMA36256|LAVANDA', 'p-a36', 412000)]
+    const vp = armarVistaPrevia(e)
+    expect(vp.filas.map(f => [f.clave, f.estado])).toEqual([['SAMA36256|NEGRO', 'sin_cambios'], ['SAMA36256|LAVANDA', 'cambiado']])
+    expect(vp.filas.every(f => f.cruce.productoId === 'p-a36')).toBe(true)
+    expect(vp.modelos).toHaveLength(1)
+    expect(vp.modelos[0]).toMatchObject({ costoNuevo: 415000, cambia: true })
+  })
+
+  it('mismo código y mismo precio en dos colores → no se fusionan (Azul no desaparece)', () => {
+    const vp = armarVistaPrevia(entradaBase([fila(2, 'A35', 'Galaxy A35', 300000, 'Negro'), fila(3, 'A35', 'Galaxy A35', 300000, 'Azul')]))
+    expect(vp.filas).toHaveLength(2)
+    expect(vp.filas.map(f => f.color)).toEqual(['Negro', 'Azul'])
+  })
+
+  it('la equivalencia guardada con la clave con color cruza', () => {
+    const e = entradaBase([fila(2, 'A35', 'Galaxy A35', 300000, 'azul ')])
+    e.catalogos.equivalencias = [{ proveedor_id: SYNA, clave_proveedor: 'A35|AZUL', producto_id: 'p-g35', sku_color: null }]
+    expect(armarVistaPrevia(e).filas[0].cruce).toMatchObject({ nivel: 'seguro', paso: '1_equivalencia', productoId: 'p-g35' })
+  })
+})

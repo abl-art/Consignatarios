@@ -47,7 +47,7 @@ export interface CatalogosCruce {
 }
 
 export interface FilaParaCruce {
-  /** Clave de comparación (o DESC:… si la fila no trae código) */
+  /** Clave de la fila (claveFila: código, código|COLOR o DESC:…): equivalencias y lista anterior */
   clave: string
   codigo: string | null
   ean: string | null
@@ -267,8 +267,10 @@ export function cruzarFila(fila: FilaParaCruce, idx: IndicesCruce): ResultadoCru
   }
 
   if (fila.codigo) {
+    // Los pasos 3 y 4 cruzan por el código solo (la clave de la fila puede llevar el color)
+    const claveCodigo = claveComparacion(fila.codigo)
     // 3. SKU de color de GoCelular
-    const sc = idx.porSkuColor.get(fila.clave)
+    const sc = idx.porSkuColor.get(claveCodigo)
     if (sc && sc.size > 1) return ambiguo('3_sku_color', sc.keys())
     if (sc && sc.size === 1) {
       const [[pid, sku]] = [...sc.entries()]
@@ -276,7 +278,7 @@ export function cruzarFila(fila: FilaParaCruce, idx: IndicesCruce): ResultadoCru
     }
 
     // 4 / 4'. Código de compras_productos, acotado al proveedor
-    const ids = [...(idx.porCodigo.get(fila.clave) ?? [])]
+    const ids = [...(idx.porCodigo.get(claveCodigo) ?? [])]
     const propios = ids.filter(id => idx.productos.get(id)?.proveedores.includes(idx.proveedorId))
     if (propios.length > 1) return ambiguo('4_codigo', propios)
     if (propios.length === 1) return seguro('4_codigo', propios[0], 'Mismo código que un producto que este proveedor ya vende')

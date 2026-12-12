@@ -207,7 +207,7 @@ Si el proveedor cambia el formato, la firma no coincide: el sistema muestra de n
 3. Pasar a mayúsculas.
 4. Unificar espacios internos.
 
-Eso da el **código mostrado**. Aparte se calcula una **clave de comparación**, más agresiva: sin guiones, barras, puntos ni espacios, y sin ceros a la izquierda. Se compara por la clave, se guarda y se muestra el código.
+Eso da el **código mostrado**. Aparte se calcula una **clave de comparación**, más agresiva: sin guiones, barras, puntos ni espacios, y sin ceros a la izquierda. Se compara por la clave, se guarda y se muestra el código. Si el perfil tiene mapeada la columna de color y la fila trae color, la clave de la fila es `clave|COLOR` (color normalizado): muchos proveedores repiten el código del modelo en cada color, y sin el color dos colores con precios distintos saldrían como "código repetido" y dos con el mismo precio se fusionarían. Esa clave es la que usan los duplicados, la equivalencia guardada y la lista anterior; los pasos 3 y 4 de la cascada cruzan por el código solo (`claveFila` en `lib/compras-import/normalizacion.ts`).
 
 Protección: si dos productos distintos del catálogo terminan con la misma clave (ej. `00123` y `123`), esa clave se declara ambigua y la fila queda **Con error: "coincide con dos productos"** para que elijas. No se elige al azar. Esto también cubre los 5 códigos duplicados que hoy hay en `compras_productos` **[Relevamiento]**.
 

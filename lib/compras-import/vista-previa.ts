@@ -9,8 +9,7 @@
 
 import {
   agruparDuplicados,
-  claveComparacion,
-  claveDescripcion,
+  claveFila,
   codigoMostrado,
   codigoProvisorio,
   costoEnPesos,
@@ -98,7 +97,7 @@ export interface FilaVistaPrevia {
   codigo: string | null
   /** PROV-… para filas sin código (5.4) */
   codigoProvisorio: string | null
-  /** Clave de comparación (DESC:… si no hay código) → clave_comparacion / clave_proveedor */
+  /** claveFila: código, código|COLOR (con columna Color) o DESC:… → clave_comparacion / clave_proveedor */
   clave: string
   descripcion: string
   marca: string | null
@@ -210,7 +209,7 @@ export function armarVistaPrevia(e: EntradaVistaPrevia): VistaPrevia {
     const costoPesos = neto !== null ? costoEnPesos(neto, moneda, cotizacion) : null
     if (!cod.codigo && !descripcion && !cod.error) motivos.push('Falta código y descripción')
 
-    const clave = cod.codigo ? claveComparacion(cod.codigo) : descripcion ? claveDescripcion(descripcion, color) : ''
+    const clave = claveFila(cod.codigo, descripcion, color)
     return {
       cruda: f,
       motivos,

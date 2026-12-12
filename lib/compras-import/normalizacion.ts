@@ -73,6 +73,24 @@ export function claveDescripcion(descripcion: string, color: string | null): str
 }
 
 /**
+ * Clave de comparación de una fila de la lista (la única regla: la usan los
+ * duplicados, el cruce por equivalencia y lista anterior, y es lo que se guarda
+ * en clave_comparacion / compras_equivalencias.clave_proveedor):
+ * - con código y color (columna Color mapeada y con valor): `clave|COLOR`, porque
+ *   muchos proveedores repiten el código del modelo en cada color;
+ * - con código sin color: la clave del código;
+ * - sin código: DESC:descripción (+ color);
+ * - sin nada: ''.
+ */
+export function claveFila(codigo: string | null, descripcion: string, color: string | null): string {
+  if (codigo) {
+    const c = color ? textoNormalizado(color) : ''
+    return c ? `${claveComparacion(codigo)}|${c}` : claveComparacion(codigo)
+  }
+  return descripcion ? claveDescripcion(descripcion, color) : ''
+}
+
+/**
  * EAN (5.2): solo dígitos, UPC de 12 → 13 con cero adelante, validado con
  * esEan13Valido. Acá los ceros a la izquierda cuentan. Notación científica =
  * error de la fila; verificador inválido = aviso y no se usa para cruzar.
