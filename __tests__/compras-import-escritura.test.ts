@@ -15,7 +15,9 @@ import {
   huellaLista,
   idImportacion,
   idProductoNuevo,
+  neutralizarSugeridosPropios,
   productoIdsPorSku,
+  productosDeAltas,
   uuidDe,
 } from '@/lib/compras-import/escritura'
 import { planConfirmacion, type DecisionFila } from '@/lib/compras-import/confirmacion'
@@ -93,17 +95,20 @@ describe('elegirImportacion (doble clic, reintento, reimportar)', () => {
   const imp = (id: string, estado: string, created_at = '2026-12-12T10:00:00Z') => ({ id, estado, created_at, aplicada_at: estado === 'aplicada' ? created_at : null, contadores: { filas: 2 } })
 
   it('sin previas: nueva con el id exacto', () => {
-    expect(elegirImportacion([], 'E')).toEqual({ tipo: 'nueva', id: 'E' })
+    expect(elegirImportacion([], 'E')).toEqual({ tipo: 'nueva', id: 'E', otrasAMedias: [] })
   })
   it('la misma confirmación ya aplicada (doble clic): repetida, no se escribe nada', () => {
     expect(elegirImportacion([imp('E', 'aplicada')], 'E')).toMatchObject({ tipo: 'repetida', importacion: { id: 'E' } })
   })
-  it('una confirmación de la misma lista que quedó a medias: se reanuda esa (aunque cambien las decisiones)', () => {
+  it('la misma confirmación (mismas decisiones = mismo id) a medias: se reanuda esa', () => {
+    expect(elegirImportacion([imp('E', 'previsualizada'), imp('A', 'previsualizada')], 'E')).toEqual({ tipo: 'reanudar', id: 'E', otrasAMedias: ['A'] })
+  })
+  it('a medias con OTRAS decisiones: nunca se reanuda; es nueva y se informan las otras a medias (la acción decide si frena)', () => {
     expect(elegirImportacion([imp('B', 'previsualizada', '2026-12-12T11:00:00Z'), imp('A', 'previsualizada', '2026-12-12T10:00:00Z'), imp('Z', 'aplicada')], 'E'))
-      .toEqual({ tipo: 'reanudar', id: 'A' })
+      .toEqual({ tipo: 'nueva', id: 'E', otrasAMedias: ['A', 'B'] })
   })
   it('la misma lista ya aplicada con OTRAS decisiones: importación nueva', () => {
-    expect(elegirImportacion([imp('A', 'aplicada')], 'E')).toEqual({ tipo: 'nueva', id: 'E' })
+    expect(elegirImportacion([imp('A', 'aplicada')], 'E')).toEqual({ tipo: 'nueva', id: 'E', otrasAMedias: [] })
   })
   it('anulada con el mismo id: no se reusa', () => {
     expect(elegirImportacion([imp('E', 'anulada')], 'E')).toEqual({ tipo: 'anulada' })
@@ -168,6 +173,27 @@ describe('filas que escribe Confirmar', () => {
     expect(cont).toMatchObject({ nuevo: 4, filas: 5, elegidas: 3, unidades: 3, productos_nuevos: 1, altas_pendientes: 1, equivalencias: 0, existentes: 1 })
     const c = filaCabecera({ id: IMP, proveedorId: PROV, perfilId: null, usuario: 'u@x', archivoNombre: 'lista.xlsx', huella: 'H', moneda: 'USD', cotizacion: 1000, contadores: cont })
     expect(c).toEqual({ id: IMP, proveedor_id: PROV, perfil_id: null, usuario: 'u@x', archivo_nombre: 'lista.xlsx', archivo_huella: 'H', moneda: 'USD', tipo_cambio: 1000, estado: 'previsualizada', contadores: cont })
+  })
+})
+
+describe('productos propios de una confirmación a medias', () => {
+  it('productosDeAltas: el producto ligado o, si no se llegó a ligar, el id determinístico que existe en el catálogo', () => {
+    const p1 = idProductoNuevo(IMP, 'MI-CABLE')
+    const altas = [
+      { plataforma: 'gocelular', sku: 'MI-CABLE', producto_id: null, importacion_id: IMP },
+      { plataforma: 'gomarket', sku: 'PH-1', producto_id: 'p-gm', importacion_id: IMP },
+      { plataforma: 'gocelular', sku: 'KS-1', producto_id: null, importacion_id: IMP },
+    ]
+    expect([...productosDeAltas(altas, new Set([p1, 'p-gm']))].sort()).toEqual([p1, 'p-gm'].sort())
+  })
+
+  it('neutralizarSugeridosPropios: un «¿es este?» hacia un producto propio vuelve a "nuevo"; el resto no se toca', () => {
+    const sug = (id: string) => ({ nivel: 'es_este' as const, paso: '4_codigo_otro_proveedor' as const, productoId: null, sugeridoId: id, candidatos: [], skuColor: null, nombresNoSeParecen: false, motivo: '¿Es este?' })
+    const v = vista([fila(2, { cruce: sug('propio') }), fila(3, { cruce: sug('ajeno') })])
+    const r = neutralizarSugeridosPropios(v, new Set(['propio']))
+    expect(r.filas[0].cruce).toMatchObject({ nivel: 'nuevo', sugeridoId: null, productoId: null })
+    expect(r.filas[1].cruce).toBe(v.filas[1].cruce)
+    expect(neutralizarSugeridosPropios(v, new Set())).toBe(v)
   })
 })
 

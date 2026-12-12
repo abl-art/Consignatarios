@@ -292,6 +292,104 @@ describe('confirmarImportacion: falla a mitad de camino', () => {
   })
 })
 
+describe('a medias con decisiones distintas (revisión C1, I1, I2)', () => {
+  it("C1 A': falla tras crear el producto con SKU editado; la vista nueva no ofrece «¿es este?» hacia el propio producto; reintentar con otro SKU no escribe nada; con las mismas decisiones se termina", async () => {
+    sb().fallarUnaVez('compras_equivalencias', 'upsert')
+    expect(await confirmar([d(2, { cantidad: 1, sku: 'MI-CABLE' })])).toHaveProperty('error')
+    expect(filasDe('compras_productos').map(p => p.codigo)).toEqual(['MI-CABLE'])
+    const pv = await previsualizarLista(cuerpo())
+    if ('error' in pv) throw new Error(pv.error)
+    expect(pv.vista.filas.find(f => f.fila === 2)!.cruce.nivel).toBe('nuevo')
+    expect(pv.codigosCatalogo).not.toContain('MICABLE')
+    const antes = escrituras().length
+    const r2 = await confirmar([d(2, { cantidad: 1, sku: 'OTRO-CABLE' })])
+    expect(r2).toMatchObject({ error: expect.stringMatching(/quedó sin terminar y ya dio de alta MI-CABLE/) })
+    expect('aMedias' in r2 && r2.aMedias?.decisiones).toEqual([d(2, { cantidad: 1, sku: 'MI-CABLE' })])
+    expect(escrituras().length).toBe(antes)
+    const r3 = await confirmar([d(2, { cantidad: 1, sku: 'MI-CABLE' })])
+    expect(r3).toMatchObject({ ok: true, repetida: false })
+    expect(filasDe('compras_productos').map(p => p.codigo)).toEqual(['MI-CABLE'])
+    expect(filasDe('compras_altas').map(a => [a.sku, a.producto_id])).toEqual([['MI-CABLE', filasDe('compras_productos')[0].id]])
+    expect(filasDe('compras_importaciones').map(i => i.estado)).toEqual(['aplicada'])
+    expect(filasDe('compras_importacion_filas').find(f => f.fila_numero === 2)!.producto_id).toBe(filasDe('compras_productos')[0].id)
+  })
+
+  it("C1 B': el reintento ya no elige la fila del producto creado: no escribe nada (no deja un producto huérfano)", async () => {
+    sb().fallarUnaVez('compras_equivalencias', 'upsert')
+    await confirmar([d(2, { cantidad: 1, sku: 'MI-CABLE' }), d(6, { cantidad: 1 })])
+    const antes = escrituras().length
+    const r = await confirmar([d(6, { cantidad: 1 })])
+    expect(r).toMatchObject({ error: expect.stringMatching(/ya dio de alta/) })
+    expect(escrituras().length).toBe(antes)
+    expect(filasDe('compras_importaciones').map(i => i.estado)).toEqual(['previsualizada'])
+  })
+
+  it('I2: reintento con otra cantidad sobre una a medias no crea otra importación; repetirlo tampoco; con las mismas decisiones se termina y el doble clic es repetida', async () => {
+    sb().fallarUnaVez('compras_importacion_filas', 'upsert')
+    await confirmar([d(4, { cantidad: 1 })])
+    expect(await confirmar([d(4, { cantidad: 2 })])).toHaveProperty('error')
+    expect(await confirmar([d(4, { cantidad: 2 })])).toHaveProperty('error')
+    expect(filasDe('compras_importaciones')).toHaveLength(1)
+    expect(await confirmar([d(4, { cantidad: 1 })])).toMatchObject({ ok: true, repetida: false })
+    expect(await confirmar([d(4, { cantidad: 1 })])).toMatchObject({ ok: true, repetida: true })
+    expect(filasDe('compras_importaciones').map(i => i.estado)).toEqual(['aplicada'])
+    expect(filasDe('compras_importacion_filas')).toHaveLength(5)
+  })
+
+  it('una a medias que no llegó a dar de alta nada no frena: la confirmación con otras decisiones es otra importación', async () => {
+    sb().fallarUnaVez('compras_altas', 'upsert')
+    expect(await confirmar([d(2, { cantidad: 1 })])).toHaveProperty('error')
+    expect(await confirmar([d(6, { cantidad: 1 })])).toMatchObject({ ok: true, repetida: false })
+    expect(filasDe('compras_importaciones').map(i => i.estado).sort()).toEqual(['aplicada', 'previsualizada'])
+    expect(filasDe('compras_productos').map(p => p.codigo)).toEqual(['CAR-1'])
+  })
+
+  it('I1: dos pestañas, misma lista, decisiones distintas, B llega con A escribiendo: dos importaciones separadas, ninguna "repetida", filas sin mezclar', async () => {
+    const c = cuerpo()
+    const pv = await previsualizarLista(c)
+    if ('error' in pv) throw new Error(pv.error)
+    const h = huellaVista(pv.vista.filas)
+    let liberar: () => void = () => {}
+    const compuerta = new Promise<void>(r => { liberar = r })
+    let frenadas = 0
+    const cli = sb().cliente as { from: (t: string) => Record<string, unknown> }
+    const original = cli.from
+    cli.from = (t: string) => {
+      const b = original(t)
+      if (t === 'compras_altas') {
+        const up = b.upsert as (...a: unknown[]) => Record<string, unknown>
+        b.upsert = (...a: unknown[]) => {
+          const r = up(...a)
+          const th = r.then as (ok: unknown, ko: unknown) => unknown
+          frenadas++
+          if (frenadas >= 2) liberar()
+          r.then = (ok: unknown, ko: unknown) => compuerta.then(() => th(ok, ko))
+          return r
+        }
+      }
+      return b
+    }
+    try {
+      const pA = confirmarImportacion({ ...c, decisiones: [d(2, { cantidad: 1 })], huellaVista: h })
+      while (!filasDe('compras_importaciones').length) await new Promise(r => setTimeout(r, 0))
+      const pB = confirmarImportacion({ ...c, decisiones: [d(6, { cantidad: 1 })], huellaVista: h })
+      const [a, b] = await Promise.all([pA, pB])
+      expect(a).toMatchObject({ ok: true, repetida: false })
+      expect(b).toMatchObject({ ok: true, repetida: false })
+    } finally {
+      cli.from = original
+    }
+    const imps = filasDe('compras_importaciones')
+    expect(imps.map(i => i.estado)).toEqual(['aplicada', 'aplicada'])
+    for (const i of imps) {
+      expect((i.contadores as Record<string, number>).elegidas).toBe(1)
+      const conProducto = filasDe('compras_importacion_filas').filter(f => f.importacion_id === i.id && f.producto_id).map(f => f.fila_numero)
+      expect(conProducto).toHaveLength(1)
+    }
+    expect(filasDe('compras_productos').map(p => p.codigo).sort()).toEqual(['CAB-1', 'CAR-1'])
+  })
+})
+
 describe('segunda lista del mismo proveedor', () => {
   it('se compara contra la primera en la moneda original (dólares), no contra el costo en pesos', async () => {
     const usd = { perfil: { moneda: 'USD', incluyeIva: false, alicuotaIva: 21, formatoNumero: 'punto', plataformaDefault: null } }

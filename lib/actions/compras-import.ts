@@ -34,10 +34,13 @@ import {
   filaExtra,
   filaProductoNuevo,
   filasImportacion,
+  decisionesUtiles,
   huellaDecisiones,
   huellaLista,
   idImportacion,
+  neutralizarSugeridosPropios,
   productoIdsPorSku,
+  productosDeAltas,
   type ImportacionPrevia,
 } from '@/lib/compras-import/escritura'
 import {
@@ -63,6 +66,8 @@ type ErrorDb = { code?: string | null; message?: string | null } | null
 
 const SIN_PERMISO = 'No tenés permiso para importar listas de proveedores'
 const PAGINA = 1000
+/** Tamaño de las listas de un .in() (la URL de PostgREST tiene un largo máximo) */
+const TANDA_IN = 200
 
 async function permiso(nivel: 'ver' | 'operar'): Promise<string | null> {
   try {
@@ -344,14 +349,13 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
         if (id && p) nombres[id] = { nombre: p.nombre, codigo: p.codigo }
       }
     }
-    const codigosCatalogo = [...new Set(catalogoProductos.filter(p => p.codigo).map(p => claveSku(p.codigo as string)))]
-    // ¿Esta misma lista ya se importó? (5.6). Si no se puede leer, no se avisa.
-    const { data: previas } = await createAdminClient()
-      .from('compras_importaciones')
-      .select('estado, aplicada_at')
-      .eq('proveedor_id', e.proveedorId)
-      .eq('archivo_huella', huellaLista(e))
-    const ps = (previas ?? []) as { estado: string; aplicada_at: string | null }[]
+    // Los SKU que ya creó una confirmación a medias de esta lista no cuentan
+    // como "ya existe": el reintento los reusa (el servidor lo verifica igual)
+    const codigosCatalogo = [
+      ...new Set(catalogoProductos.filter(p => p.codigo && !c.propios.has(p.id)).map(p => claveSku(p.codigo as string))),
+    ]
+    // ¿Esta misma lista ya se importó? (5.6)
+    const ps = c.previas
     const yaImportada = ps.filter(p => p.estado === 'aplicada' && p.aplicada_at).map(p => p.aplicada_at as string).sort().pop() ?? null
     const sinTerminar = ps.some(p => p.estado === 'previsualizada')
     return { vista, productos: nombres, avisosCarga, categoriasGomarket, codigosCatalogo, yaImportada, sinTerminar }
@@ -370,6 +374,44 @@ interface VistaCargada {
   categoriasGomarket: CategoriaGomarket[]
   /** Tablas nuevas que no existen todavía */
   faltantes: Set<string>
+  /** Importaciones de esta misma lista (misma huella) */
+  previas: ImportacionPrevia[]
+  /** compras_altas de las que quedaron a medias (previsualizada) */
+  altasAMedias: AltaExistente[]
+  /** Productos que crearon esas confirmaciones a medias */
+  propios: Set<string>
+}
+
+const COLUMNAS_PREVIA = 'id, estado, created_at, aplicada_at, contadores'
+
+async function leerPrevias(supabase: Admin, proveedorId: string, huella: string): Promise<{ data: ImportacionPrevia[]; error: ErrorDb }> {
+  return leerTodo<ImportacionPrevia>((a, b) =>
+    supabase
+      .from('compras_importaciones')
+      .select(COLUMNAS_PREVIA)
+      .eq('proveedor_id', proveedorId)
+      .eq('archivo_huella', huella)
+      .order('created_at')
+      .range(a, b),
+  )
+}
+
+/** compras_altas de un conjunto de importaciones, en tandas (para no armar un .in() enorme) */
+async function leerAltasDe(supabase: Admin, importaciones: string[]): Promise<AltaExistente[]> {
+  const out: AltaExistente[] = []
+  for (let i = 0; i < importaciones.length; i += TANDA_IN) {
+    const r = await leerTodo<AltaExistente>((a, b) =>
+      supabase
+        .from('compras_altas')
+        .select('plataforma, sku, producto_id, importacion_id')
+        .in('importacion_id', importaciones.slice(i, i + TANDA_IN))
+        .order('id')
+        .range(a, b),
+    )
+    if (r.error) throw new Error(`compras_altas: ${r.error.message ?? 'error'}`)
+    out.push(...r.data)
+  }
+  return out
 }
 
 /**
@@ -377,7 +419,7 @@ interface VistaCargada {
  * usan previsualizarLista y confirmarImportacion: el servidor recalcula la
  * vista con ESTA función y nunca usa la que tiene el navegador.
  */
-async function cargarVistaPrevia(supabase: Admin, e: PrevisualizarInput): Promise<VistaCargada | { error: string }> {
+async function cargarVistaPrevia(supabase: Admin, e: PrevisualizarInput, previasLeidas?: ImportacionPrevia[]): Promise<VistaCargada | { error: string }> {
   const faltantes = new Set<string>()
   const avisosCarga: string[] = []
 
@@ -496,7 +538,27 @@ async function cargarVistaPrevia(supabase: Admin, e: PrevisualizarInput): Promis
     },
   })
 
-  return { vista, catalogoProductos, clavesModelo: claves.map(c => ({ producto_id: c.producto_id, clave_modelo: c.clave_modelo })), avisosCarga, categoriasGomarket, faltantes }
+  // Confirmaciones a medias de ESTA lista: sus productos no son "sugerencias" (C1)
+  let previas: ImportacionPrevia[] = previasLeidas ?? []
+  if (!previasLeidas) {
+    const r = await leerPrevias(supabase, e.proveedorId, huellaLista(e))
+    previas = tablaNueva(r, 'compras_importaciones', faltantes)
+  }
+  const aMedias = previas.filter(p => p.estado === 'previsualizada').map(p => p.id)
+  const altasAMedias = aMedias.length ? await leerAltasDe(supabase, aMedias) : []
+  const propios = productosDeAltas(altasAMedias, new Set(catalogoProductos.map(p => p.id)))
+
+  return {
+    vista: neutralizarSugeridosPropios(vista, propios),
+    catalogoProductos,
+    clavesModelo: claves.map(c => ({ producto_id: c.producto_id, clave_modelo: c.clave_modelo })),
+    avisosCarga,
+    categoriasGomarket,
+    faltantes,
+    previas,
+    altasAMedias,
+    propios,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -515,7 +577,17 @@ export interface ResultadoConfirmacion {
   avisos: string[]
 }
 
-export type ErrorConfirmacion = { error: string; bloqueos?: string[]; vistaCambio?: boolean }
+/** Una confirmación anterior de la misma lista quedó a medias con otras decisiones */
+export interface ConfirmacionAMedias {
+  importacionId: string
+  createdAt: string
+  /** Las decisiones con las que se empezó (para volver a ellas y terminarla) */
+  decisiones: DecisionFila[] | null
+  /** SKU que ya dio de alta */
+  skus: string[]
+}
+
+export type ErrorConfirmacion = { error: string; bloqueos?: string[]; vistaCambio?: boolean; aMedias?: ConfirmacionAMedias }
 
 const LOTE = 500
 const ERROR_A_MEDIAS =
@@ -546,13 +618,29 @@ function validarConfirmar(input: unknown):
   }
 }
 
+/** Solo los contadores numéricos (contadores también guarda las decisiones) */
+function soloNumeros(c: Record<string, unknown> | null | undefined): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(c ?? {})) if (typeof v === 'number') out[k] = v
+  return out
+}
+
+function mensajeAMedias(a: ConfirmacionAMedias): string {
+  const skus = a.skus.length > 5 ? `${a.skus.slice(0, 5).join(', ')} y ${a.skus.length - 5} más` : a.skus.join(', ')
+  return (
+    `Una confirmación anterior de esta lista quedó sin terminar y ya dio de alta ${skus}. No se escribió nada. ` +
+    'Para no dejar productos ni altas sueltos, primero terminala: volvé a las decisiones de ese intento y confirmá de nuevo. ' +
+    'Después podés importar la lista otra vez con los cambios. Si otra persona la está confirmando ahora, esperá a que termine y actualizá la vista previa.'
+  )
+}
+
 function repetida(imp: ImportacionPrevia): ResultadoConfirmacion {
   return {
     ok: true,
     importacionId: imp.id,
     repetida: true,
     aplicadaAt: imp.aplicada_at,
-    contadores: (imp.contadores ?? {}) as Record<string, number>,
+    contadores: soloNumeros(imp.contadores as Record<string, unknown>),
     productosCreados: [],
     altasPendientes: [],
     avisos: [],
@@ -598,16 +686,9 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     // Idempotencia primero: un doble clic llega con la vista previa vieja y
     // tiene que devolver lo que ya quedó, no "la lista cambió".
     const huella = huellaLista(e)
-    const idExacto = idImportacion(e.proveedorId, huella, huellaDecisiones(decisiones))
-    const previas = await leerTodo<ImportacionPrevia>((a, b) =>
-      supabase
-        .from('compras_importaciones')
-        .select('id, estado, created_at, aplicada_at, contadores')
-        .eq('proveedor_id', e.proveedorId)
-        .eq('archivo_huella', huella)
-        .order('created_at')
-        .range(a, b),
-    )
+    const hDecisiones = huellaDecisiones(decisiones)
+    const idExacto = idImportacion(e.proveedorId, huella, hDecisiones)
+    const previas = await leerPrevias(supabase, e.proveedorId, huella)
     if (previas.error) {
       if (esTablaFaltante(previas.error)) return { error: 'No se puede confirmar: faltan crear las tablas de importación en la base.' }
       throw new Error(`compras_importaciones: ${previas.error.message ?? 'error'}`)
@@ -617,9 +698,28 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     if (eleccion.tipo === 'anulada') return { error: 'Esta importación fue anulada: no se puede volver a confirmar.' }
     const importacionId = eleccion.id
 
-    const c = await cargarVistaPrevia(supabase, e)
+    const c = await cargarVistaPrevia(supabase, e, previas.data)
     if ('error' in c) return c
     if (c.faltantes.size) return { error: 'No se puede confirmar: faltan crear las tablas de importación en la base.' }
+
+    // Una confirmación a medias con OTRAS decisiones que ya dio de alta algo:
+    // no se reanuda (el plan nuevo no conoce lo que creó) ni se escribe al
+    // lado (quedarían productos y altas sueltos). Se termina primero (C1, I1).
+    for (const otra of eleccion.otrasAMedias) {
+      const suyas = c.altasAMedias.filter(a => a.importacion_id === otra)
+      if (!suyas.length) continue
+      const previa = previas.data.find(p => p.id === otra) as ImportacionPrevia
+      const guardadas = (previa.contadores as Record<string, unknown> | null)?.decisiones
+      const dec = validarDecisiones(guardadas, e.filas.length)
+      const aMedias: ConfirmacionAMedias = {
+        importacionId: otra,
+        createdAt: previa.created_at,
+        decisiones: dec.ok ? dec.valor : null,
+        skus: [...new Set(suyas.map(a => a.sku))].sort(),
+      }
+      return { error: mensajeAMedias(aMedias), aMedias }
+    }
+
     if (huellaVista(c.vista.filas) !== v.huella) return { error: VISTA_CAMBIO, vistaCambio: true }
 
     const [altasLeidas, prov, perfil] = await Promise.all([
@@ -647,6 +747,9 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     const ahora = new Date().toISOString()
     const proveedorNombre = ((prov.data as { nombre?: string } | null)?.nombre ?? null) || null
     const contadores = contadoresConfirmacion(c.vista, plan, e.filas.length)
+    // Con qué decisiones se hizo (para reanudar solo con las mismas y para
+    // volver a ellas si quedó a medias)
+    const contadoresDb = { ...contadores, huella_decisiones: hDecisiones, decisiones: decisionesUtiles(decisiones) }
     const productoIds = productoIdsPorSku(plan, importacionId)
     const ctxAlta = { importacionId, proveedorId: e.proveedorId, proveedorNombre, ahora }
     const avisos: string[] = []
@@ -661,7 +764,7 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
       .upsert(
         filaCabecera({
           id: importacionId, proveedorId: e.proveedorId, perfilId: (perfil.data as { id?: string } | null)?.id ?? null, usuario,
-          archivoNombre: v.archivoNombre, huella, moneda: e.perfil.moneda, cotizacion: e.cotizacion, contadores,
+          archivoNombre: v.archivoNombre, huella, moneda: e.perfil.moneda, cotizacion: e.cotizacion, contadores: contadoresDb,
         }),
         { onConflict: 'id', ignoreDuplicates: true },
       )
@@ -751,23 +854,28 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     // 8. Recién ahora la importación cuenta como "lista anterior"
     const fin = await supabase
       .from('compras_importaciones')
-      .update({ estado: 'aplicada', aplicada_at: ahora, contadores })
+      .update({ estado: 'aplicada', aplicada_at: ahora, contadores: contadoresDb })
       .eq('id', importacionId)
       .eq('estado', 'previsualizada')
       .select('id, aplicada_at')
     if (fin.error) return aMedias('aplicar', fin.error)
+    let aplicadaAt = ahora
     if (!((fin.data ?? []) as unknown[]).length) {
-      // Otra confirmación igual (doble clic simultáneo) terminó primero
-      const { data } = await supabase.from('compras_importaciones').select('id, estado, created_at, aplicada_at, contadores').eq('id', importacionId).maybeSingle()
-      if (data && (data as ImportacionPrevia).estado === 'aplicada') return repetida(data as ImportacionPrevia)
-      return { error: ERROR_A_MEDIAS }
+      // Otra confirmación IGUAL (mismo id = mismas decisiones; doble clic
+      // simultáneo) la marcó primero. Esta petición también escribió (lo
+      // mismo, con los mismos ids): no es "repetida", se informa lo hecho.
+      const { data } = await supabase.from('compras_importaciones').select(COLUMNAS_PREVIA).eq('id', importacionId).maybeSingle()
+      const hecha = data as ImportacionPrevia | null
+      const misma = (hecha?.contadores as Record<string, unknown> | null)?.huella_decisiones === hDecisiones
+      if (!hecha || hecha.estado !== 'aplicada' || !misma) return { error: ERROR_A_MEDIAS }
+      aplicadaAt = hecha.aplicada_at ?? ahora
     }
 
     return {
       ok: true,
       importacionId,
       repetida: false,
-      aplicadaAt: ahora,
+      aplicadaAt,
       contadores,
       productosCreados: plan.productos.filter(p => !p.productoExistente).map(p => ({ sku: p.sku, nombre: p.nombre })),
       altasPendientes: nuevas.map(a => ({ sku: a.sku, nombre: a.nombre, plataforma: a.plataforma, tipo: a.tipo })),

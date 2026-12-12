@@ -48,12 +48,15 @@ export function huellaLista(e: PrevisualizarInput): string {
 }
 
 /** Huella de las decisiones: sin orden y sin las vacías (cantidad 0 = sin cargar). */
-export function huellaDecisiones(decisiones: DecisionFila[]): string {
-  const utiles = decisiones
-    .map(d => ({ ...d, cantidad: d.cantidad || 0 }))
-    .filter(d => d.cantidad > 0 || d.tildada || d.cruce || d.sku !== null || d.nombre !== null || d.categoria !== null)
+/** Las decisiones que cuentan (sin las filas vacías), ordenadas por fila */
+export function decisionesUtiles(decisiones: DecisionFila[]): DecisionFila[] {
+  return decisiones
+    .filter(d => (d.cantidad ?? 0) > 0 || d.tildada || d.cruce || d.sku !== null || d.nombre !== null || d.categoria !== null)
     .sort((a, b) => a.fila - b.fila)
-    .map(d => [d.fila, d.cantidad, d.tildada, d.cruce, d.sku, d.nombre, d.categoria])
+}
+
+export function huellaDecisiones(decisiones: DecisionFila[]): string {
+  const utiles = decisionesUtiles(decisiones).map(d => [d.fila, d.cantidad || 0, d.tildada, d.cruce, d.sku, d.nombre, d.categoria])
   return sha256(JSON.stringify(utiles))
 }
 
@@ -78,26 +81,65 @@ export interface ImportacionPrevia {
 }
 
 export type EleccionImportacion =
-  | { tipo: 'nueva' | 'reanudar'; id: string }
+  | { tipo: 'nueva' | 'reanudar'; id: string; otrasAMedias: string[] }
   | { tipo: 'repetida'; importacion: ImportacionPrevia }
   | { tipo: 'anulada' }
 
 /**
- * Entre las importaciones del proveedor con la MISMA huella de lista:
- *   - la misma confirmación ya aplicada (doble clic, reintento después de
- *     terminar) → repetida: no se escribe nada y se devuelve lo que quedó;
- *   - una que quedó a medias (previsualizada) → se reanuda ESA, aunque las
- *     decisiones hayan cambiado: así un reintento completa lo empezado;
- *   - si no → nueva con el id exacto (reimportar la misma lista con otras
- *     decisiones es otra importación).
+ * Entre las importaciones del proveedor con la MISMA huella de lista. El id
+ * sale de la lista + las decisiones, así que "mismo id" = "misma confirmación":
+ *   - ya aplicada (doble clic, reintento después de terminar) → repetida;
+ *   - a medias con el mismo id → se reanuda (mismas decisiones: reescribe lo
+ *     mismo con los mismos ids);
+ *   - si no → nueva. Una a medias con OTRAS decisiones nunca se reanuda (su
+ *     dueño puede estar escribiéndola ahora, o dejó productos que el plan nuevo
+ *     no conoce): se devuelve en `otrasAMedias` y la acción frena si dio de alta algo.
  */
 export function elegirImportacion(previas: ImportacionPrevia[], idExacto: string): EleccionImportacion {
   const exacta = previas.find(p => p.id === idExacto)
   if (exacta?.estado === 'aplicada') return { tipo: 'repetida', importacion: exacta }
   if (exacta?.estado === 'anulada') return { tipo: 'anulada' }
-  const pendientes = previas.filter(p => p.estado === 'previsualizada').sort((a, b) => a.created_at.localeCompare(b.created_at))
-  if (pendientes.length) return { tipo: 'reanudar', id: pendientes[0].id }
-  return { tipo: 'nueva', id: idExacto }
+  const otrasAMedias = previas
+    .filter(p => p.estado === 'previsualizada' && p.id !== idExacto)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at))
+    .map(p => p.id)
+  return { tipo: exacta ? 'reanudar' : 'nueva', id: idExacto, otrasAMedias }
+}
+
+/**
+ * Productos que ya creó una confirmación a medias, a partir de sus altas: el
+ * producto ligado o, si se cortó antes de ligarlo, el id determinístico si
+ * existe en el catálogo.
+ */
+export function productosDeAltas(altas: AltaExistente[], idsCatalogo: Set<string>): Set<string> {
+  const out = new Set<string>()
+  for (const a of altas) {
+    if (a.producto_id) out.add(a.producto_id)
+    else if (a.importacion_id) {
+      const id = idProductoNuevo(a.importacion_id, a.sku)
+      if (idsCatalogo.has(id)) out.add(id)
+    }
+  }
+  return out
+}
+
+/**
+ * Un «¿es este?» que apunta a un producto que creó una confirmación a medias
+ * de ESTA misma lista no es una sugerencia: es lo que esa confirmación está
+ * dando de alta. Se muestra (y se planea) como estaba antes de crearlo, así
+ * el reintento con las mismas decisiones reusa el producto en vez de pedir
+ * "sí/no" o crear otro.
+ */
+export function neutralizarSugeridosPropios(vista: VistaPrevia, propios: Set<string>): VistaPrevia {
+  if (propios.size === 0) return vista
+  let cambio = false
+  const filas = vista.filas.map(f => {
+    const c = f.cruce
+    if ((c.nivel !== 'sugerido' && c.nivel !== 'es_este') || !c.sugeridoId || !propios.has(c.sugeridoId)) return f
+    cambio = true
+    return { ...f, cruce: { ...c, nivel: 'nuevo' as const, paso: null, productoId: null, sugeridoId: null, skuColor: null, nombresNoSeParecen: false, motivo: 'No coincide con ningún producto' } }
+  })
+  return cambio ? { ...vista, filas } : vista
 }
 
 /**
@@ -147,7 +189,7 @@ export function filaCabecera(x: {
   huella: string
   moneda: string
   cotizacion: number | null
-  contadores: Record<string, number>
+  contadores: Record<string, unknown>
 }) {
   return {
     id: x.id,
