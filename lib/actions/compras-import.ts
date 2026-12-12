@@ -20,6 +20,7 @@ import { getUsuarioActual, requierePermiso } from '@/lib/permisos-server'
 import { fetchCatalogoReplicaCompras, getCategoriasGomarketConId } from '@/lib/gocelular'
 import { ahoraArgentina } from '@/lib/lista-precios'
 import { armarVistaPrevia, type VistaPrevia } from '@/lib/compras-import/vista-previa'
+import { claveSku } from '@/lib/compras-import/confirmacion'
 import {
   AVISO_TABLAS_FALTANTES,
   armarFilasAnteriores,
@@ -30,6 +31,7 @@ import {
   productosConBonoNoTerminado,
   validarPerfil,
   validarPrevisualizar,
+  type PrevisualizarInput,
   type ProductoRow,
 } from '@/lib/compras-import/carga'
 import type { MapeoColumnas } from '@/lib/compras-import/lectura'
@@ -293,6 +295,8 @@ export interface ResultadoPrevisualizar {
   avisosCarga: string[]
   /** Categorías activas de GoMarket (las únicas que se pueden elegir al corregir); [] si no se pudieron leer */
   categoriasGomarket: CategoriaGomarket[]
+  /** claveSku de cada SKU del catálogo: un producto nuevo no puede repetir uno (paso 3a) */
+  codigosCatalogo: string[]
 }
 
 export async function previsualizarLista(input: unknown): Promise<ResultadoPrevisualizar | { error: string }> {
@@ -305,126 +309,10 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
     return { error: 'Cargá la cotización del dólar: la lista es en dólares' }
   }
 
-  const supabase = createAdminClient()
-  const faltantes = new Set<string>()
-  const avisosCarga: string[] = []
-
   try {
-    const { data: prov, error: errProv } = await supabase.from('compras_proveedores').select('id').eq('id', e.proveedorId).maybeSingle()
-    if (errProv || !prov) return { error: 'El proveedor no existe' }
-
-    const [productos, precios, equivalencias, extra, anteriores, replica, bonos, historial, reglas, categorias] = await Promise.all([
-      leerTodo<ProductoRow>((a, b) => supabase.from('compras_productos').select('id, codigo, nombre, plataforma, categoria').order('id').range(a, b)),
-      leerTodo<{ producto_id: string; proveedor_id: string; precio: number }>((a, b) =>
-        supabase.from('compras_precios').select('producto_id, proveedor_id, precio').order('id').range(a, b),
-      ),
-      leerTodo<{ proveedor_id: string; clave_proveedor: string; producto_id: string; sku_color: string | null }>((a, b) =>
-        supabase
-          .from('compras_equivalencias')
-          .select('proveedor_id, clave_proveedor, producto_id, sku_color')
-          .eq('proveedor_id', e.proveedorId)
-          .order('id')
-          .range(a, b),
-      ),
-      // Todas las filas: clave_modelo para el cruce (4c) y grupo para la clasificación (capa 2)
-      leerTodo<{ producto_id: string; clave_modelo: string | null; grupo: string | null }>((a, b) =>
-        supabase
-          .from('compras_producto_extra')
-          .select('producto_id, clave_modelo, grupo')
-          .order('producto_id')
-          .range(a, b),
-      ),
-      leerFilasAnteriores(supabase, e.proveedorId, faltantes),
-      fetchCatalogoReplicaCompras().catch(err => {
-        console.error('[compras-import] réplica:', err instanceof Error ? err.message : 'error')
-        return undefined
-      }),
-      leerBonos(supabase).catch(err => {
-        console.error('[compras-import] bonos:', err instanceof Error ? err.message : 'error')
-        return undefined
-      }),
-      // Lo que cada importación escribió en compras_precios (para "costo cargado a mano")
-      leerTodo<{ producto_id: string | null; costo_nuevo: number; created_at: string }>((a, b) =>
-        supabase
-          .from('compras_precios_historial')
-          .select('producto_id, costo_nuevo, created_at')
-          .eq('proveedor_id', e.proveedorId)
-          .not('importacion_id', 'is', null)
-          .order('id')
-          .range(a, b),
-      ),
-      // Reglas de clasificación: exactas y por categoría de ESTE proveedor + patrones (alcance '').
-      // Dos consultas simples: un in.(<uuid>,) con un elemento vacío no está garantizado en PostgREST.
-      leerReglas(supabase, e.proveedorId),
-      leerCategoriasGomarket(),
-    ])
-
-    if (productos.error) throw new Error(`compras_productos: ${productos.error.message}`)
-    if (precios.error) throw new Error(`compras_precios: ${precios.error.message}`)
-    const eqs = tablaNueva(equivalencias, 'compras_equivalencias', faltantes)
-    const extras = tablaNueva(extra, 'compras_producto_extra', faltantes)
-    const claves = extras.filter((x): x is { producto_id: string; clave_modelo: string; grupo: string | null } => !!x.clave_modelo)
-    // Las reglas nunca tiran abajo la vista previa: sin ellas se clasifica igual, con aviso
-    let reglasClasif: ReglaClasif[] = []
-    if (reglas.error && esTablaFaltante(reglas.error)) faltantes.add('compras_clasif_reglas')
-    else if (reglas.error) {
-      console.error('[compras-import] reglas de clasificación:', reglas.error.message ?? 'error')
-      avisosCarga.push('No se pudieron leer las reglas de clasificación: esta vista previa no usa tus correcciones guardadas. Probá de nuevo en un rato.')
-    } else reglasClasif = reglas.data
-    const dejados = tablaNueva(historial, 'compras_precios_historial', faltantes)
-
-    if (faltantes.size) avisosCarga.push(AVISO_TABLAS_FALTANTES)
-    if (replica === undefined) {
-      avisosCarga.push('No se pudo leer el catálogo de GoCelular: el cruce por EAN y por SKU de color no está disponible en esta vista previa.')
-    } else if (replica === null) {
-      avisosCarga.push('La réplica de GoCelular no está configurada: el cruce por EAN y por SKU de color no está disponible.')
-    }
-    if (categorias === undefined) {
-      avisosCarga.push('No se pudieron leer las categorías de GoMarket: las filas de GoMarket quedan sin categoría y no se pueden corregir hacia GoMarket por ahora.')
-    } else if (categorias === null) {
-      avisosCarga.push('La réplica de GoMarket no está configurada: las filas de GoMarket quedan sin categoría.')
-    }
-    const categoriasGomarket = categorias ?? []
-    let conBono: string[]
-    if (bonos === undefined) {
-      // Sin datos de bonos no se puede asegurar nada: se marcan todos los productos con precio de este proveedor.
-      conBono = precios.data.filter(p => p.proveedor_id === e.proveedorId).map(p => p.producto_id)
-      avisosCarga.push('No se pudieron leer las campañas de bono: por las dudas, todos los productos cruzados vienen marcados con candado.')
-    } else {
-      conBono = productosConBonoNoTerminado(bonos, ahoraArgentina().toISOString().slice(0, 10))
-    }
-
-    const catalogoProductos = armarProductosCatalogo(productos.data, precios.data)
-    const grupoPorProducto = new Map(extras.map(x => [x.producto_id, x.grupo]))
-    const vista = armarVistaPrevia({
-      proveedorId: e.proveedorId,
-      filas: e.filas,
-      perfil: e.perfil,
-      cotizacion: e.cotizacion,
-      recalcularPorCotizacion: e.recalcularPorCotizacion,
-      catalogos: {
-        equivalencias: eqs,
-        productos: catalogoProductos,
-        modelosReplica: replica?.modelos ?? [],
-        skusColorReplica: replica?.skusColor ?? [],
-        skusComercioReplica: replica?.skusComercio ?? [],
-        filasAnteriores: anteriores,
-        clavesModelo: claves.map(c => ({ producto_id: c.producto_id, clave_modelo: c.clave_modelo })),
-      },
-      costosActuales: precios.data.map(p => ({ ...p, precio: Number(p.precio) })),
-      productosConBono: conBono,
-      costosDejadosPorImportacion: dejados.map(h => ({ ...h, costo_nuevo: Number(h.costo_nuevo) })),
-      clasificacion: {
-        plataformaDefault: e.plataformaDefault,
-        categoriasGomarket,
-        reglas: reglasClasif,
-        productos: productos.data.map(p => {
-          const g = grupoPorProducto.get(p.id)
-          return { id: p.id, plataforma: p.plataforma, categoria: p.categoria ?? null, grupo: g === 'Celulares' || g === 'Addons' ? (g as Grupo) : null }
-        }),
-      },
-    })
-
+    const c = await cargarVistaPrevia(createAdminClient(), e)
+    if ('error' in c) return c
+    const { vista, catalogoProductos, avisosCarga, categoriasGomarket } = c
     const porId = new Map(catalogoProductos.map(p => [p.id, p]))
     const nombres: ResultadoPrevisualizar['productos'] = {}
     for (const f of vista.filas) {
@@ -433,12 +321,150 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
         if (id && p) nombres[id] = { nombre: p.nombre, codigo: p.codigo }
       }
     }
-
-    return { vista, productos: nombres, avisosCarga, categoriasGomarket }
+    const codigosCatalogo = [...new Set(catalogoProductos.filter(p => p.codigo).map(p => claveSku(p.codigo as string)))]
+    return { vista, productos: nombres, avisosCarga, categoriasGomarket, codigosCatalogo }
   } catch (err) {
     console.error('[compras-import] vista previa:', err instanceof Error ? err.message : 'error')
     return { error: 'No se pudo armar la vista previa. Probá de nuevo en un rato.' }
   }
+}
+
+interface VistaCargada {
+  vista: VistaPrevia
+  catalogoProductos: ReturnType<typeof armarProductosCatalogo>
+  /** compras_producto_extra con clave_modelo (candado de modelos, 5.4) */
+  clavesModelo: { producto_id: string; clave_modelo: string }[]
+  avisosCarga: string[]
+  categoriasGomarket: CategoriaGomarket[]
+  /** Tablas nuevas que no existen todavía */
+  faltantes: Set<string>
+}
+
+/**
+ * Carga los catálogos (una consulta por tabla) y arma la vista previa. La
+ * usan previsualizarLista y confirmarImportacion: el servidor recalcula la
+ * vista con ESTA función y nunca usa la que tiene el navegador.
+ */
+async function cargarVistaPrevia(supabase: Admin, e: PrevisualizarInput): Promise<VistaCargada | { error: string }> {
+  const faltantes = new Set<string>()
+  const avisosCarga: string[] = []
+
+  const { data: prov, error: errProv } = await supabase.from('compras_proveedores').select('id').eq('id', e.proveedorId).maybeSingle()
+  if (errProv || !prov) return { error: 'El proveedor no existe' }
+
+  const [productos, precios, equivalencias, extra, anteriores, replica, bonos, historial, reglas, categorias] = await Promise.all([
+    leerTodo<ProductoRow>((a, b) => supabase.from('compras_productos').select('id, codigo, nombre, plataforma, categoria').order('id').range(a, b)),
+    leerTodo<{ producto_id: string; proveedor_id: string; precio: number }>((a, b) =>
+      supabase.from('compras_precios').select('producto_id, proveedor_id, precio').order('id').range(a, b),
+    ),
+    leerTodo<{ proveedor_id: string; clave_proveedor: string; producto_id: string; sku_color: string | null }>((a, b) =>
+      supabase
+        .from('compras_equivalencias')
+        .select('proveedor_id, clave_proveedor, producto_id, sku_color')
+        .eq('proveedor_id', e.proveedorId)
+        .order('id')
+        .range(a, b),
+    ),
+    // Todas las filas: clave_modelo para el cruce (4c) y grupo para la clasificación (capa 2)
+    leerTodo<{ producto_id: string; clave_modelo: string | null; grupo: string | null }>((a, b) =>
+      supabase
+        .from('compras_producto_extra')
+        .select('producto_id, clave_modelo, grupo')
+        .order('producto_id')
+        .range(a, b),
+    ),
+    leerFilasAnteriores(supabase, e.proveedorId, faltantes),
+    fetchCatalogoReplicaCompras().catch(err => {
+      console.error('[compras-import] réplica:', err instanceof Error ? err.message : 'error')
+      return undefined
+    }),
+    leerBonos(supabase).catch(err => {
+      console.error('[compras-import] bonos:', err instanceof Error ? err.message : 'error')
+      return undefined
+    }),
+    // Lo que cada importación escribió en compras_precios (para "costo cargado a mano")
+    leerTodo<{ producto_id: string | null; costo_nuevo: number; created_at: string }>((a, b) =>
+      supabase
+        .from('compras_precios_historial')
+        .select('producto_id, costo_nuevo, created_at')
+        .eq('proveedor_id', e.proveedorId)
+        .not('importacion_id', 'is', null)
+        .order('id')
+        .range(a, b),
+    ),
+    // Reglas de clasificación: exactas y por categoría de ESTE proveedor + patrones (alcance '').
+    // Dos consultas simples: un in.(<uuid>,) con un elemento vacío no está garantizado en PostgREST.
+    leerReglas(supabase, e.proveedorId),
+    leerCategoriasGomarket(),
+  ])
+
+  if (productos.error) throw new Error(`compras_productos: ${productos.error.message}`)
+  if (precios.error) throw new Error(`compras_precios: ${precios.error.message}`)
+  const eqs = tablaNueva(equivalencias, 'compras_equivalencias', faltantes)
+  const extras = tablaNueva(extra, 'compras_producto_extra', faltantes)
+  const claves = extras.filter((x): x is { producto_id: string; clave_modelo: string; grupo: string | null } => !!x.clave_modelo)
+  // Las reglas nunca tiran abajo la vista previa: sin ellas se clasifica igual, con aviso
+  let reglasClasif: ReglaClasif[] = []
+  if (reglas.error && esTablaFaltante(reglas.error)) faltantes.add('compras_clasif_reglas')
+  else if (reglas.error) {
+    console.error('[compras-import] reglas de clasificación:', reglas.error.message ?? 'error')
+    avisosCarga.push('No se pudieron leer las reglas de clasificación: esta vista previa no usa tus correcciones guardadas. Probá de nuevo en un rato.')
+  } else reglasClasif = reglas.data
+  const dejados = tablaNueva(historial, 'compras_precios_historial', faltantes)
+
+  if (faltantes.size) avisosCarga.push(AVISO_TABLAS_FALTANTES)
+  if (replica === undefined) {
+    avisosCarga.push('No se pudo leer el catálogo de GoCelular: el cruce por EAN y por SKU de color no está disponible en esta vista previa.')
+  } else if (replica === null) {
+    avisosCarga.push('La réplica de GoCelular no está configurada: el cruce por EAN y por SKU de color no está disponible.')
+  }
+  if (categorias === undefined) {
+    avisosCarga.push('No se pudieron leer las categorías de GoMarket: las filas de GoMarket quedan sin categoría y no se pueden corregir hacia GoMarket por ahora.')
+  } else if (categorias === null) {
+    avisosCarga.push('La réplica de GoMarket no está configurada: las filas de GoMarket quedan sin categoría.')
+  }
+  const categoriasGomarket = categorias ?? []
+  let conBono: string[]
+  if (bonos === undefined) {
+    // Sin datos de bonos no se puede asegurar nada: se marcan todos los productos con precio de este proveedor.
+    conBono = precios.data.filter(p => p.proveedor_id === e.proveedorId).map(p => p.producto_id)
+    avisosCarga.push('No se pudieron leer las campañas de bono: por las dudas, todos los productos cruzados vienen marcados con candado.')
+  } else {
+    conBono = productosConBonoNoTerminado(bonos, ahoraArgentina().toISOString().slice(0, 10))
+  }
+
+  const catalogoProductos = armarProductosCatalogo(productos.data, precios.data)
+  const grupoPorProducto = new Map(extras.map(x => [x.producto_id, x.grupo]))
+  const vista = armarVistaPrevia({
+    proveedorId: e.proveedorId,
+    filas: e.filas,
+    perfil: e.perfil,
+    cotizacion: e.cotizacion,
+    recalcularPorCotizacion: e.recalcularPorCotizacion,
+    catalogos: {
+      equivalencias: eqs,
+      productos: catalogoProductos,
+      modelosReplica: replica?.modelos ?? [],
+      skusColorReplica: replica?.skusColor ?? [],
+      skusComercioReplica: replica?.skusComercio ?? [],
+      filasAnteriores: anteriores,
+      clavesModelo: claves.map(c => ({ producto_id: c.producto_id, clave_modelo: c.clave_modelo })),
+    },
+    costosActuales: precios.data.map(p => ({ ...p, precio: Number(p.precio) })),
+    productosConBono: conBono,
+    costosDejadosPorImportacion: dejados.map(h => ({ ...h, costo_nuevo: Number(h.costo_nuevo) })),
+    clasificacion: {
+      plataformaDefault: e.plataformaDefault,
+      categoriasGomarket,
+      reglas: reglasClasif,
+      productos: productos.data.map(p => {
+        const g = grupoPorProducto.get(p.id)
+        return { id: p.id, plataforma: p.plataforma, categoria: p.categoria ?? null, grupo: g === 'Celulares' || g === 'Addons' ? (g as Grupo) : null }
+      }),
+    },
+  })
+
+  return { vista, catalogoProductos, clavesModelo: claves.map(c => ({ producto_id: c.producto_id, clave_modelo: c.clave_modelo })), avisosCarga, categoriasGomarket, faltantes }
 }
 
 // ---------------------------------------------------------------------------
