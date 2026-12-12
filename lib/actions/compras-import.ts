@@ -776,7 +776,7 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     const contadores = contadoresConfirmacion(c.vista, plan, e.filas.length)
     // Con qué decisiones se hizo (para reanudar solo con las mismas y para
     // volver a ellas si quedó a medias)
-    const contadoresDb = { ...contadores, huella_decisiones: hDecisiones, decisiones: decisionesUtiles(decisiones) }
+    const contadoresDb: Record<string, unknown> = { ...contadores, huella_decisiones: hDecisiones, decisiones: decisionesUtiles(decisiones) }
     const productoIds = productoIdsPorSku(plan, importacionId)
     const ctxAlta = { importacionId, proveedorId: e.proveedorId, proveedorNombre, ahora }
     const avisos: string[] = []
@@ -871,10 +871,27 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     }
 
     // 6. Altas pendientes de los kits (no nacen en compras_productos, 5.4)
-    const nuevas = plan.altas.filter(a => !a.yaPendiente)
+    let nuevas = plan.altas.filter(a => !a.yaPendiente)
     if (nuevas.length) {
       const r = await supabase.from('compras_altas').upsert(nuevas.map(a => filaAlta(a, ctxAlta)), { onConflict: 'plataforma,sku', ignoreDuplicates: true })
       if (r.error) return aMedias('altas pendientes', r.error)
+      // ignoreDuplicates no dice cuáles ignoró: las que tomó otra importación
+      // en el medio no son de esta (M2). Se releen los dueños, como arriba.
+      const ajenas = new Set<string>()
+      for (const plataforma of new Set(nuevas.map(a => a.plataforma))) {
+        const duenos = await duenosDeAltas(supabase, plataforma, nuevas.filter(a => a.plataforma === plataforma).map(a => a.sku))
+        if (duenos.error) return aMedias('altas pendientes', duenos.error)
+        for (const a of duenos.data) if (a.importacion_id !== importacionId) ajenas.add(`${plataforma}|${a.sku}`)
+      }
+      if (ajenas.size) {
+        const suyas = nuevas.filter(a => ajenas.has(`${a.plataforma}|${a.sku}`))
+        nuevas = nuevas.filter(a => !ajenas.has(`${a.plataforma}|${a.sku}`))
+        for (const a of suyas) avisos.push(`${a.sku} ya lo estaba dando de alta otra importación: queda esa alta pendiente.`)
+        contadores.altas_pendientes -= suyas.length
+        contadores.altas_ya_pendientes += suyas.length
+        contadoresDb.altas_pendientes = contadores.altas_pendientes
+        contadoresDb.altas_ya_pendientes = contadores.altas_ya_pendientes
+      }
     }
 
     // 7. Toda la lista (nivel 1 de 5.4): la próxima lista se compara contra esta

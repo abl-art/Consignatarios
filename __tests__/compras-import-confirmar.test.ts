@@ -201,6 +201,38 @@ describe('confirmarImportacion: qué escribe', () => {
     expect(r.contadores).toMatchObject({ productos_nuevos: 1, pendientes_gomarket: 1, altas_pendientes: 2 })
   })
 
+  it('M2: un kit que otra importación dio de alta al mismo tiempo no se cuenta como creado: se avisa', async () => {
+    const cli = sb().cliente as { from: (t: string) => Record<string, unknown> }
+    const original = cli.from
+    cli.from = (t: string) => {
+      const b = original(t)
+      if (t === 'compras_altas') {
+        const up = b.upsert as (p: unknown, o: unknown) => unknown
+        b.upsert = (p: unknown, o: unknown) => {
+          const kit = (Array.isArray(p) ? p : [p]).find((x: { datos?: { tipo?: string } }) => x.datos?.tipo === 'kit') as { sku: string } | undefined
+          if (kit && !filasDe('compras_altas').some(a => a.sku === kit.sku)) {
+            sb().db.compras_altas.push({ id: 'a-ajena', plataforma: 'gocelular', sku: kit.sku, importacion_id: null, estado: 'pendiente', producto_id: null })
+          }
+          return up(p, o)
+        }
+      }
+      return b
+    }
+    let r: Awaited<ReturnType<typeof confirmar>>
+    try {
+      r = await confirmar([d(2, { cantidad: 1 }), d(5, { cantidad: 3 })])
+    } finally {
+      cli.from = original
+    }
+    expect(r).toMatchObject({ ok: true })
+    if (!('ok' in r)) return
+    expect(r.altasPendientes).toEqual([])
+    expect(r.avisos).toContain('KS-MOTO-G06 ya lo estaba dando de alta otra importación: queda esa alta pendiente.')
+    expect(r.contadores).toMatchObject({ altas_pendientes: 0, altas_ya_pendientes: 1, productos_nuevos: 1 })
+    expect(filasDe('compras_importaciones')[0].contadores).toMatchObject({ altas_pendientes: 0, altas_ya_pendientes: 1 })
+    expect(filasDe('compras_altas').filter(a => a.sku === 'KS-MOTO-G06')).toEqual([expect.objectContaining({ id: 'a-ajena', importacion_id: null })])
+  })
+
   it('GoMarket no comprado: no crea producto ni alta', async () => {
     const r = await confirmar([d(2, { cantidad: 1 })])
     expect(r).toMatchObject({ ok: true })
