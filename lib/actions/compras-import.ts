@@ -1,10 +1,12 @@
 'use server'
 
-// Compras > Importar lista de proveedor (pasos 1b y 2a): datos de la pantalla
-// /compras/importar. SOLO LECTURA de catálogo y precios: lo único que escribe
-// es el perfil de columnas del proveedor (compras_import_perfiles) y las
-// correcciones de clasificación (compras_clasif_reglas y
-// compras_categoria_historial). Nunca compras_productos ni compras_precios.
+// Compras > Importar lista de proveedor (pasos 1b, 2a y 3a): datos de la
+// pantalla /compras/importar. La vista previa es SOLO LECTURA. Escriben: el
+// perfil de columnas (compras_import_perfiles), las correcciones de
+// clasificación (compras_clasif_reglas y compras_categoria_historial) y
+// Confirmar (paso 3a: importación, filas, equivalencias, altas y productos
+// nuevos de GoCelular). Nunca compras_precios ni compras_precios_historial
+// (paso 3b, detrás de COMPRAS_IMPORT_APLICAR_COSTOS).
 //
 // Todas las acciones verifican sesión y permiso (compras > importar). El input
 // llega del navegador y sale de un Excel de terceros: se valida con
@@ -20,7 +22,24 @@ import { getUsuarioActual, requierePermiso } from '@/lib/permisos-server'
 import { fetchCatalogoReplicaCompras, getCategoriasGomarketConId } from '@/lib/gocelular'
 import { ahoraArgentina } from '@/lib/lista-precios'
 import { armarVistaPrevia, type VistaPrevia } from '@/lib/compras-import/vista-previa'
-import { claveSku } from '@/lib/compras-import/confirmacion'
+import { claveSku, huellaVista, planConfirmacion, validarDecisiones, type AltaExistente, type AltaParaPlanilla, type DecisionFila } from '@/lib/compras-import/confirmacion'
+import { claveModelo } from '@/lib/compras-import/cruce'
+import {
+  contadoresConfirmacion,
+  elegirImportacion,
+  enriquecerAltas,
+  equivalenciasAEscribir,
+  filaAlta,
+  filaCabecera,
+  filaExtra,
+  filaProductoNuevo,
+  filasImportacion,
+  huellaDecisiones,
+  huellaLista,
+  idImportacion,
+  productoIdsPorSku,
+  type ImportacionPrevia,
+} from '@/lib/compras-import/escritura'
 import {
   AVISO_TABLAS_FALTANTES,
   armarFilasAnteriores,
@@ -465,6 +484,344 @@ async function cargarVistaPrevia(supabase: Admin, e: PrevisualizarInput): Promis
   })
 
   return { vista, catalogoProductos, clavesModelo: claves.map(c => ({ producto_id: c.producto_id, clave_modelo: c.clave_modelo })), avisosCarga, categoriasGomarket, faltantes }
+}
+
+// ---------------------------------------------------------------------------
+// Confirmar sin tocar costos (paso 3a: 4.3, 5.4, 5.6, 5.9)
+// ---------------------------------------------------------------------------
+
+export interface ResultadoConfirmacion {
+  ok: true
+  importacionId: string
+  /** La misma confirmación ya estaba aplicada (doble clic o reintento): no se escribió nada */
+  repetida: boolean
+  aplicadaAt: string | null
+  contadores: Record<string, number>
+  productosCreados: { sku: string; nombre: string }[]
+  altasPendientes: { sku: string; nombre: string; plataforma: string; tipo: string }[]
+  avisos: string[]
+}
+
+export type ErrorConfirmacion = { error: string; bloqueos?: string[]; vistaCambio?: boolean }
+
+const LOTE = 500
+const ERROR_A_MEDIAS =
+  'La confirmación quedó sin terminar: no se pudo guardar todo. Lo que se escribió queda en la importación (figura «sin terminar» en el historial). Volvé a apretar Confirmar con la misma lista para completarla: no se duplica nada.'
+const VISTA_CAMBIO =
+  'La lista cambió desde que armaste la vista previa (alguien modificó el catálogo o las reglas, o un intento anterior de confirmar quedó a medias). Actualizá la vista previa, revisala y confirmá de nuevo.'
+
+function validarConfirmar(input: unknown):
+  | { ok: true; e: PrevisualizarInput; decisiones: DecisionFila[]; archivoNombre: string | null; perfilId: string | null; huella: string }
+  | { ok: false; error: string } {
+  const v = validarPrevisualizar(input)
+  if (!v.ok) return v
+  const x = input as Record<string, unknown>
+  const dec = validarDecisiones(x.decisiones, v.valor.filas.length)
+  if (!dec.ok) return dec
+  const nombre = x.archivoNombre
+  if (nombre !== null && nombre !== undefined && (typeof nombre !== 'string' || nombre.length > 300)) return { ok: false, error: 'Nombre de archivo inválido' }
+  const perfil = x.perfilId
+  if (perfil !== null && perfil !== undefined && !esUuid(perfil)) return { ok: false, error: 'Perfil inválido' }
+  if (typeof x.huellaVista !== 'string' || x.huellaVista.length > 100) return { ok: false, error: 'Falta la vista previa que confirmás' }
+  return {
+    ok: true,
+    e: v.valor,
+    decisiones: dec.valor,
+    archivoNombre: typeof nombre === 'string' ? nombre.trim() || null : null,
+    perfilId: (perfil as string | null | undefined) ?? null,
+    huella: x.huellaVista,
+  }
+}
+
+function repetida(imp: ImportacionPrevia): ResultadoConfirmacion {
+  return {
+    ok: true,
+    importacionId: imp.id,
+    repetida: true,
+    aplicadaAt: imp.aplicada_at,
+    contadores: (imp.contadores ?? {}) as Record<string, number>,
+    productosCreados: [],
+    altasPendientes: [],
+    avisos: [],
+  }
+}
+
+async function enLotes<T>(filas: T[], escribir: (lote: T[]) => PromiseLike<{ error: ErrorDb }>): Promise<ErrorDb> {
+  for (let i = 0; i < filas.length; i += LOTE) {
+    const { error } = await escribir(filas.slice(i, i + LOTE))
+    if (error) return error
+  }
+  return null
+}
+
+/**
+ * Confirmar: el servidor NO usa la vista previa del navegador. Recibe las
+ * filas crudas, el perfil y las decisiones (cantidad, tilde, cruce, SKU,
+ * nombre, categoría), recalcula la vista con cargarVistaPrevia y aplica el
+ * plan (planConfirmacion) sobre ESE resultado.
+ *
+ * Escribe, en este orden (sin transacción: cada paso es idempotente y la
+ * importación solo pasa a «aplicada» al final, ver lib/compras-import/escritura.ts):
+ *   1. compras_importaciones (previsualizada, id determinístico)
+ *   2. compras_altas de los productos de GoCelular (candado por plataforma + SKU)
+ *   3. compras_productos (id determinístico) + compras_producto_extra
+ *   4. compras_altas.producto_id (liga el alta con su producto)
+ *   5. compras_equivalencias
+ *   6. compras_altas de GoMarket y kits (sin producto)
+ *   7. compras_importacion_filas (toda la lista)
+ *   8. compras_importaciones → aplicada
+ * NUNCA compras_precios ni compras_precios_historial: eso es el paso 3b.
+ */
+export async function confirmarImportacion(input: unknown): Promise<ResultadoConfirmacion | ErrorConfirmacion> {
+  const sinPermiso = await permiso('operar')
+  if (sinPermiso) return { error: sinPermiso }
+  const v = validarConfirmar(input)
+  if (!v.ok) return { error: v.error }
+  const { e, decisiones } = v
+  if (e.perfil.moneda === 'USD' && e.cotizacion === null) return { error: 'Cargá la cotización del dólar: la lista es en dólares' }
+  const supabase = createAdminClient()
+
+  try {
+    // Idempotencia primero: un doble clic llega con la vista previa vieja y
+    // tiene que devolver lo que ya quedó, no "la lista cambió".
+    const huella = huellaLista(e)
+    const idExacto = idImportacion(e.proveedorId, huella, huellaDecisiones(decisiones))
+    const previas = await leerTodo<ImportacionPrevia>((a, b) =>
+      supabase
+        .from('compras_importaciones')
+        .select('id, estado, created_at, aplicada_at, contadores')
+        .eq('proveedor_id', e.proveedorId)
+        .eq('archivo_huella', huella)
+        .order('created_at')
+        .range(a, b),
+    )
+    if (previas.error) {
+      if (esTablaFaltante(previas.error)) return { error: 'No se puede confirmar: faltan crear las tablas de importación en la base.' }
+      throw new Error(`compras_importaciones: ${previas.error.message ?? 'error'}`)
+    }
+    const eleccion = elegirImportacion(previas.data, idExacto)
+    if (eleccion.tipo === 'repetida') return repetida(eleccion.importacion)
+    if (eleccion.tipo === 'anulada') return { error: 'Esta importación fue anulada: no se puede volver a confirmar.' }
+    const importacionId = eleccion.id
+
+    const c = await cargarVistaPrevia(supabase, e)
+    if ('error' in c) return c
+    if (c.faltantes.size) return { error: 'No se puede confirmar: faltan crear las tablas de importación en la base.' }
+    if (huellaVista(c.vista.filas) !== v.huella) return { error: VISTA_CAMBIO, vistaCambio: true }
+
+    const [altasLeidas, prov, perfil] = await Promise.all([
+      leerTodo<AltaExistente>((a, b) => supabase.from('compras_altas').select('plataforma, sku, producto_id, importacion_id').order('id').range(a, b)),
+      supabase.from('compras_proveedores').select('nombre').eq('id', e.proveedorId).maybeSingle(),
+      v.perfilId
+        ? supabase.from('compras_import_perfiles').select('id').eq('id', v.perfilId).eq('proveedor_id', e.proveedorId).maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+    ])
+    if (altasLeidas.error) throw new Error(`compras_altas: ${altasLeidas.error.message ?? 'error'}`)
+    const idsCatalogo = new Set(c.catalogoProductos.map(p => p.id))
+    const altasExistentes = enriquecerAltas(altasLeidas.data, importacionId, idsCatalogo)
+    const plan = planConfirmacion({
+      vista: c.vista,
+      decisiones,
+      codigosCatalogo: [...new Set(c.catalogoProductos.filter(p => p.codigo).map(p => claveSku(p.codigo as string)))],
+      altasExistentes,
+      importacionId,
+      claveModeloDe: f => claveModelo(f.descripcion, f.color) || null,
+      clavesModeloExistentes: new Map(c.clavesModelo.map(x => [x.clave_modelo, x.producto_id])),
+    })
+    if (!plan.puedeConfirmar) return { error: 'Todavía no se puede confirmar', bloqueos: plan.bloqueos }
+
+    const usuario = await usuarioActual()
+    const ahora = new Date().toISOString()
+    const proveedorNombre = ((prov.data as { nombre?: string } | null)?.nombre ?? null) || null
+    const contadores = contadoresConfirmacion(c.vista, plan, e.filas.length)
+    const productoIds = productoIdsPorSku(plan, importacionId)
+    const ctxAlta = { importacionId, proveedorId: e.proveedorId, proveedorNombre, ahora }
+    const avisos: string[] = []
+    const aMedias = (paso: string, err: ErrorDb | { message?: string }) => {
+      console.error(`[compras-import] confirmar (${paso}):`, err?.message ?? 'error')
+      return { error: ERROR_A_MEDIAS }
+    }
+
+    // 1. Cabecera: la importación existe (sin terminar) antes de tocar nada más
+    const cab = await supabase
+      .from('compras_importaciones')
+      .upsert(
+        filaCabecera({
+          id: importacionId, proveedorId: e.proveedorId, perfilId: (perfil.data as { id?: string } | null)?.id ?? null, usuario,
+          archivoNombre: v.archivoNombre, huella, moneda: e.perfil.moneda, cotizacion: e.cotizacion, contadores,
+        }),
+        { onConflict: 'id', ignoreDuplicates: true },
+      )
+    if (cab.error) {
+      console.error('[compras-import] confirmar (cabecera):', cab.error.message)
+      return { error: 'No se pudo confirmar: no se guardó nada. Probá de nuevo.' }
+    }
+
+    // 2. Candado por SKU: el alta (plataforma + SKU es único) se toma antes de crear el producto
+    if (plan.productos.length) {
+      const claim = await supabase
+        .from('compras_altas')
+        .upsert(plan.productos.map(p => filaAlta(p, ctxAlta)), { onConflict: 'plataforma,sku', ignoreDuplicates: true })
+      if (claim.error) return aMedias('altas de productos', claim.error)
+      const duenos = await supabase
+        .from('compras_altas')
+        .select('sku, importacion_id')
+        .eq('plataforma', 'gocelular')
+        .in('sku', plan.productos.map(p => p.sku))
+      if (duenos.error) return aMedias('altas de productos', duenos.error)
+      const ajenos = ((duenos.data ?? []) as { sku: string; importacion_id: string | null }[]).filter(a => a.importacion_id !== importacionId)
+      if (ajenos.length) {
+        return { error: `${ERROR_A_MEDIAS} Antes, revisá: ${ajenos.map(a => a.sku).join(', ')} lo está dando de alta otra importación.` }
+      }
+
+      // 3. Productos (mismos campos que el alta manual) y su extra
+      const prods = await supabase
+        .from('compras_productos')
+        .upsert(plan.productos.map(p => filaProductoNuevo(p, productoIds.get(claveSku(p.sku)) as string)), { onConflict: 'id', ignoreDuplicates: true })
+      if (prods.error) return aMedias('productos', prods.error)
+      for (const p of plan.productos) {
+        const id = productoIds.get(claveSku(p.sku)) as string
+        let r = await supabase.from('compras_producto_extra').upsert(filaExtra(p, id, ahora), { onConflict: 'producto_id' })
+        if (r.error?.code === '23505' && p.claveModelo) {
+          // Otro producto tomó la misma clave de modelo en el medio (dos confirmaciones a la vez)
+          avisos.push(`El modelo ${p.sku} parece el mismo que otro producto del catálogo: revisalo en Modelos.`)
+          r = await supabase.from('compras_producto_extra').upsert({ ...filaExtra(p, id, ahora), clave_modelo: null }, { onConflict: 'producto_id' })
+        }
+        if (r.error) return aMedias('extra de productos', r.error)
+      }
+    }
+
+    // 4. Alta ↔ producto (también las de un intento anterior que quedaron sin ligar)
+    const aLigar = new Map<string, string>()
+    for (const p of plan.productos) aLigar.set(p.sku, productoIds.get(claveSku(p.sku)) as string)
+    for (const a of altasExistentes) {
+      if (a.importacion_id === importacionId && a.plataforma === 'gocelular' && a.producto_id && !altasLeidas.data.find(x => x.sku === a.sku)?.producto_id) {
+        aLigar.set(a.sku, a.producto_id)
+      }
+    }
+    for (const [sku, productoId] of aLigar) {
+      const r = await supabase
+        .from('compras_altas')
+        .update({ producto_id: productoId, updated_at: ahora })
+        .eq('plataforma', 'gocelular')
+        .eq('sku', sku)
+        .eq('importacion_id', importacionId)
+      if (r.error) return aMedias('ligar altas', r.error)
+    }
+
+    // 5. Equivalencias: cruces confirmados y claves de los productos creados
+    const eqs = equivalenciasAEscribir(plan, productoIds, e.proveedorId)
+    if (eqs.length) {
+      const r = await supabase.from('compras_equivalencias').upsert(eqs, { onConflict: 'proveedor_id,clave_proveedor' })
+      if (r.error) return aMedias('equivalencias', r.error)
+    }
+
+    // 6. Altas pendientes de GoMarket y kits (no nacen en compras_productos, 5.4)
+    const nuevas = plan.altas.filter(a => !a.yaPendiente)
+    if (nuevas.length) {
+      const r = await supabase.from('compras_altas').upsert(nuevas.map(a => filaAlta(a, ctxAlta)), { onConflict: 'plataforma,sku', ignoreDuplicates: true })
+      if (r.error) return aMedias('altas pendientes', r.error)
+    }
+
+    // 7. Toda la lista (nivel 1 de 5.4): la próxima lista se compara contra esta
+    const filas = filasImportacion({ importacionId, proveedorId: e.proveedorId, crudas: e.filas, vista: c.vista, plan, productoIds })
+    const errFilas = await enLotes(filas, lote =>
+      supabase.from('compras_importacion_filas').upsert(lote, { onConflict: 'importacion_id,fila_numero' }),
+    )
+    if (errFilas) return aMedias('filas', errFilas)
+
+    // Paso 3b (NO implementado): con COMPRAS_IMPORT_APLICAR_COSTOS encendido,
+    // acá se escribiría compras_precios (mismo upsert que setPrecio) y
+    // compras_precios_historial CON importacion_id, un cambio por modelo,
+    // antes de marcar la importación como aplicada.
+
+    // 8. Recién ahora la importación cuenta como "lista anterior"
+    const fin = await supabase
+      .from('compras_importaciones')
+      .update({ estado: 'aplicada', aplicada_at: ahora, contadores })
+      .eq('id', importacionId)
+      .eq('estado', 'previsualizada')
+      .select('id, aplicada_at')
+    if (fin.error) return aMedias('aplicar', fin.error)
+    if (!((fin.data ?? []) as unknown[]).length) {
+      // Otra confirmación igual (doble clic simultáneo) terminó primero
+      const { data } = await supabase.from('compras_importaciones').select('id, estado, created_at, aplicada_at, contadores').eq('id', importacionId).maybeSingle()
+      if (data && (data as ImportacionPrevia).estado === 'aplicada') return repetida(data as ImportacionPrevia)
+      return { error: ERROR_A_MEDIAS }
+    }
+
+    return {
+      ok: true,
+      importacionId,
+      repetida: false,
+      aplicadaAt: ahora,
+      contadores,
+      productosCreados: plan.productos.filter(p => !p.productoExistente).map(p => ({ sku: p.sku, nombre: p.nombre })),
+      altasPendientes: nuevas.map(a => ({ sku: a.sku, nombre: a.nombre, plataforma: a.plataforma, tipo: a.tipo })),
+      avisos,
+    }
+  } catch (err) {
+    console.error('[compras-import] confirmar:', err instanceof Error ? err.message : 'error')
+    return { error: ERROR_A_MEDIAS }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Historial de importaciones y altas pendientes (lectura)
+// ---------------------------------------------------------------------------
+
+export interface ImportacionHistorial {
+  id: string
+  created_at: string
+  aplicada_at: string | null
+  usuario: string | null
+  archivo_nombre: string | null
+  estado: string
+  moneda: string | null
+  tipo_cambio: number | null
+  contadores: Record<string, number>
+}
+
+export async function getHistorialImportaciones(proveedorId: string): Promise<{ importaciones: ImportacionHistorial[] } | { error: string }> {
+  const sinPermiso = await permiso('ver')
+  if (sinPermiso) return { error: sinPermiso }
+  if (!esUuid(proveedorId)) return { error: 'Proveedor inválido' }
+  const supabase = createAdminClient()
+  const { data, error } = await supabase
+    .from('compras_importaciones')
+    .select('id, created_at, aplicada_at, usuario, archivo_nombre, estado, moneda, tipo_cambio, contadores')
+    .eq('proveedor_id', proveedorId)
+    .order('created_at', { ascending: false })
+    .limit(50)
+  if (error) {
+    if (esTablaFaltante(error)) return { importaciones: [] }
+    console.error('[compras-import] historial:', error.message)
+    return { error: 'No se pudo leer el historial de importaciones' }
+  }
+  const filas = ((data ?? []) as ImportacionHistorial[]).map(i => ({ ...i, contadores: (i.contadores ?? {}) as Record<string, number> }))
+  filas.sort((a, b) => b.created_at.localeCompare(a.created_at))
+  return { importaciones: filas }
+}
+
+/** Altas pendientes o enviadas (todas las plataformas y proveedores), para la planilla "Descargar altas pendientes". */
+export async function getAltasPendientes(): Promise<{ altas: AltaParaPlanilla[] } | { error: string }> {
+  const sinPermiso = await permiso('ver')
+  if (sinPermiso) return { error: sinPermiso }
+  const supabase = createAdminClient()
+  const r = await leerTodo<AltaParaPlanilla>((a, b) =>
+    supabase
+      .from('compras_altas')
+      .select('plataforma, sku, color, ean, estado, created_at, datos')
+      .in('estado', ['pendiente', 'enviada'])
+      .order('created_at')
+      .range(a, b),
+  )
+  if (r.error) {
+    if (esTablaFaltante(r.error)) return { altas: [] }
+    console.error('[compras-import] altas pendientes:', r.error.message ?? 'error')
+    return { error: 'No se pudieron leer las altas pendientes' }
+  }
+  return { altas: r.data.map(a => ({ ...a, datos: (a.datos ?? {}) as Record<string, unknown> })) }
 }
 
 // ---------------------------------------------------------------------------

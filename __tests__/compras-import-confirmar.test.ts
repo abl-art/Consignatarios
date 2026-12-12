@@ -1,0 +1,327 @@
+// Paso 3a de "Importar lista": la acción confirmarImportacion contra un
+// Supabase en memoria (con las claves únicas de la migración). No toca bases
+// reales. Cubre 5.11: recálculo en el servidor, solo lo comprado, GoMarket y
+// kits sin compras_productos, doble confirmación, falla a mitad, nunca
+// compras_precios, y la segunda lista comparada contra la primera.
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { crearSupabaseFalso, UNICAS_IMPORTAR } from './helpers/supabase-falso'
+
+const { falso, requierePermiso, getUsuarioActual } = vi.hoisted(() => ({
+  falso: { actual: null as unknown as ReturnType<typeof crearSupabaseFalso> },
+  requierePermiso: vi.fn(),
+  getUsuarioActual: vi.fn(),
+}))
+
+vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => falso.actual.cliente }))
+vi.mock('@/lib/permisos-server', () => ({ requierePermiso, getUsuarioActual }))
+vi.mock('@/lib/gocelular', () => ({
+  fetchCatalogoReplicaCompras: vi.fn(async () => ({ modelos: [], skusColor: [], skusComercio: [] })),
+  getCategoriasGomarketConId: vi.fn(async () => [{ id: '11', name: 'TV, sonido y electrónicos' }, { id: '13', name: 'Línea blanca' }]),
+}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (f: unknown) => f }))
+
+falso.actual = crearSupabaseFalso(UNICAS_IMPORTAR)
+
+import { confirmarImportacion, previsualizarLista, getHistorialImportaciones, getAltasPendientes } from '@/lib/actions/compras-import'
+import { huellaVista, type DecisionFila } from '@/lib/compras-import/confirmacion'
+
+const PROV = '5f2c9a1e-0000-4000-8000-00000000000b'
+const sb = () => falso.actual
+const filasDe = (t: string) => sb().db[t] ?? []
+const ESCRIBE = ['insert', 'upsert', 'update', 'delete']
+const escrituras = (t?: string) => sb().llamadas.filter(l => ESCRIBE.includes(l.op) && (!t || l.tabla === t))
+
+const cruda = (fila: number, codigo: string | null, descripcion: string, precio: number | null, p: Record<string, unknown> = {}) => ({
+  fila, codigo, descripcion, precio, marca: null, ean: null, color: null, alicuota_iva: null, categoria_proveedor: null, original: {}, ...p,
+})
+
+const LISTA = [
+  cruda(2, 'CAB-1', 'Cable USB-C 1m', 3500),
+  cruda(3, 'FUN-1', 'Funda silicona Samsung A36', 4000),
+  cruda(4, 'PH-HL300', 'Heladera Philco 300L', 650000, { categoria_proveedor: 'Línea blanca' }),
+  cruda(5, 'KS-MOTO-G06', 'Kit de Seguridad Moto G06', 9000),
+  cruda(6, 'CAR-1', 'Cargador 20W', 5000),
+]
+
+const cuerpo = (p: Record<string, unknown> = {}) => ({
+  proveedorId: PROV,
+  filas: LISTA,
+  perfil: { moneda: 'ARS', incluyeIva: false, alicuotaIva: 21, formatoNumero: 'coma', plataformaDefault: null },
+  cotizacion: null,
+  recalcularPorCotizacion: false,
+  ...p,
+})
+
+const d = (fila: number, p: Partial<DecisionFila> = {}): DecisionFila => ({ fila, cantidad: null, tildada: false, cruce: null, sku: null, nombre: null, categoria: null, ...p })
+
+/** Lo que hace la pantalla: pide la vista previa y confirma con la huella de lo que vio */
+async function confirmar(decisiones: DecisionFila[], p: Record<string, unknown> = {}) {
+  const c = cuerpo(p)
+  const r = await previsualizarLista(c)
+  if ('error' in r) throw new Error(r.error)
+  return confirmarImportacion({ ...c, archivoNombre: 'lista.xlsx', perfilId: null, decisiones, huellaVista: huellaVista(r.vista.filas) })
+}
+
+beforeEach(() => {
+  sb().reiniciar()
+  sb().db.compras_proveedores = [{ id: PROV, nombre: 'SYNA' }]
+  requierePermiso.mockReset().mockResolvedValue(undefined)
+  getUsuarioActual.mockReset().mockResolvedValue({ email: 'compras@x.com' })
+})
+afterEach(() => {
+  // Nunca, en ningún test de este archivo, se escribe un costo (paso 3b)
+  expect(escrituras('compras_precios')).toEqual([])
+  expect(escrituras('compras_precios_historial')).toEqual([])
+  delete process.env.COMPRAS_IMPORT_APLICAR_COSTOS
+})
+
+describe('confirmarImportacion: permisos y validación', () => {
+  it('pide permiso operar; sin permiso no lee ni escribe', async () => {
+    requierePermiso.mockRejectedValue(new Error('x'))
+    const r = await confirmarImportacion({ ...cuerpo(), decisiones: [], huellaVista: 'x' })
+    expect(r).toEqual({ error: 'No tenés permiso para importar listas de proveedores' })
+    expect(requierePermiso).toHaveBeenCalledWith('compras', 'importar', 'operar')
+    expect(sb().llamadas).toHaveLength(0)
+  })
+
+  it('decisiones inválidas (cantidad negativa): error y no consulta', async () => {
+    const r = await confirmarImportacion({ ...cuerpo(), decisiones: [{ fila: 2, cantidad: -3 }], huellaVista: 'x' })
+    expect(r).toHaveProperty('error')
+    expect(sb().llamadas).toHaveLength(0)
+  })
+})
+
+describe('confirmarImportacion: el servidor recalcula y no confía en el navegador', () => {
+  it('ignora la vista, los productos y los precios que mande el navegador: usa su propio cálculo', async () => {
+    const c = cuerpo()
+    const pv = await previsualizarLista(c)
+    if ('error' in pv) throw new Error(pv.error)
+    const r = await confirmarImportacion({
+      ...c,
+      huellaVista: huellaVista(pv.vista.filas),
+      decisiones: [{ ...d(2, { cantidad: 1, cruce: 'confirmar' }), productoId: 'p-trucho', costoPesos: 1 }],
+      // Una vista "manipulada": la fila 2 cruzada con otro producto y otro precio
+      vista: { filas: [{ fila: 2, estado: 'sin_cambios', cruce: { nivel: 'seguro', productoId: 'p-trucho' }, precio: { costoPesos: 1 } }] },
+    })
+    expect(r).toMatchObject({ ok: true })
+    expect(filasDe('compras_equivalencias').some(e => e.producto_id === 'p-trucho')).toBe(false)
+    const f2 = filasDe('compras_importacion_filas').find(f => f.fila_numero === 2)!
+    expect(f2).toMatchObject({ precio_original: 3500, costo_pesos: 3500, resultado: 'nuevo' })
+    expect(f2.producto_id).toBe(filasDe('compras_productos')[0].id)
+    expect(filasDe('compras_productos')).toHaveLength(1)
+  })
+
+  it('si la vista recalculada no es la que vio el usuario: no escribe nada y pide actualizarla', async () => {
+    const c = cuerpo()
+    const pv = await previsualizarLista(c)
+    if ('error' in pv) throw new Error(pv.error)
+    const vieja = huellaVista(pv.vista.filas)
+    // Entre la vista previa y Confirmar, alguien da de alta el cable a mano
+    sb().db.compras_productos = [{ id: 'p-manual', codigo: 'CAB-1', nombre: 'Cable USB-C', plataforma: 'gocelular', categoria: 'Accesorios' }]
+    const r = await confirmarImportacion({ ...c, decisiones: [d(2, { cantidad: 1 })], huellaVista: vieja })
+    expect(r).toMatchObject({ vistaCambio: true })
+    expect('error' in r && r.error).toMatch(/Actualizá la vista previa/)
+    expect(escrituras()).toEqual([])
+  })
+
+  it('con bloqueos (fila elegida con error): no escribe nada y devuelve los motivos', async () => {
+    const r = await confirmar([d(7, { cantidad: 1 })], { filas: [...LISTA, cruda(7, 'PH-LV8', 'Lavarropas Philco 8kg', null)] })
+    expect(r).toMatchObject({ error: 'Todavía no se puede confirmar' })
+    expect('bloqueos' in r && r.bloqueos?.[0]).toMatch(/^Fila 7: tiene un error \(Precio vacío\)/)
+    expect(escrituras()).toEqual([])
+  })
+})
+
+describe('confirmarImportacion: qué escribe', () => {
+  it('registra toda la lista, crea solo lo que se compra y deja la importación aplicada', async () => {
+    const r = await confirmar([d(2, { cantidad: 10 }), d(3, { tildada: true })])
+    expect(r).toMatchObject({ ok: true, repetida: false })
+    if (!('ok' in r)) return
+    // Toda la lista en compras_importacion_filas
+    expect(filasDe('compras_importacion_filas').map(f => f.fila_numero).sort()).toEqual([2, 3, 4, 5, 6])
+    // Solo lo elegido en compras_productos, con la forma del alta manual
+    const prods = filasDe('compras_productos')
+    expect(prods.map(p => p.codigo).sort()).toEqual(['CAB-1', 'FUN-1'])
+    expect(prods.find(p => p.codigo === 'CAB-1')).toMatchObject({ nombre: 'Cable USB-C 1m', plataforma: 'gocelular', ean: null })
+    expect(Object.keys(prods[0]).sort()).toEqual(['categoria', 'codigo', 'created_at', 'ean', 'id', 'nombre', 'plataforma'])
+    // Extra, equivalencias y altas de esos dos
+    expect(filasDe('compras_producto_extra')).toHaveLength(2)
+    expect(filasDe('compras_equivalencias').map(e => e.clave_proveedor).sort()).toEqual(['CAB1', 'FUN1'])
+    const altas = filasDe('compras_altas')
+    expect(altas.map(a => `${a.plataforma}|${a.sku}|${a.producto_id ? 'con producto' : 'sin producto'}`).sort()).toEqual([
+      'gocelular|CAB-1|con producto', 'gocelular|FUN-1|con producto',
+    ])
+    // Cabecera
+    const [imp] = filasDe('compras_importaciones')
+    expect(imp).toMatchObject({ id: r.importacionId, proveedor_id: PROV, estado: 'aplicada', usuario: 'compras@x.com', archivo_nombre: 'lista.xlsx', moneda: 'ARS' })
+    expect(imp.aplicada_at).toBeTruthy()
+    expect(imp.contadores).toMatchObject({ filas: 5, elegidas: 2, unidades: 10, productos_nuevos: 2, altas_pendientes: 0 })
+    expect(r.productosCreados.map(p => p.sku).sort()).toEqual(['CAB-1', 'FUN-1'])
+  })
+
+  it('GoMarket y kits nunca crean fila en compras_productos: quedan en compras_altas sin producto', async () => {
+    const r = await confirmar([d(4, { cantidad: 2 }), d(5, { cantidad: 3 })])
+    expect(r).toMatchObject({ ok: true })
+    expect(filasDe('compras_productos')).toEqual([])
+    expect(escrituras('compras_productos')).toEqual([])
+    expect(filasDe('compras_producto_extra')).toEqual([])
+    const altas = filasDe('compras_altas')
+    expect(altas.map(a => [a.plataforma, a.sku, a.producto_id, a.estado])).toEqual(
+      expect.arrayContaining([['gomarket', 'PH-HL300', null, 'pendiente'], ['gocelular', 'KS-MOTO-G06', null, 'pendiente']]),
+    )
+    expect(altas).toHaveLength(2)
+    expect((altas.find(a => a.sku === 'PH-HL300')!.datos as Record<string, unknown>)).toMatchObject({ tipo: 'gomarket', categoria: 'Línea blanca', categoria_id: '13', proveedor_nombre: 'SYNA' })
+    expect((altas.find(a => a.sku === 'KS-MOTO-G06')!.datos as Record<string, unknown>).tipo).toBe('kit')
+  })
+
+  it('con el flag de costos prendido tampoco escribe costos (3b no está implementado)', async () => {
+    process.env.COMPRAS_IMPORT_APLICAR_COSTOS = 'on'
+    expect(await confirmar([d(2, { cantidad: 1 })])).toMatchObject({ ok: true })
+  })
+})
+
+describe('confirmarImportacion: idempotencia', () => {
+  it('doble confirmación (seguida): la segunda no escribe nada y devuelve la primera', async () => {
+    const dec = [d(2, { cantidad: 1 }), d(4, { cantidad: 1 })]
+    const r1 = await confirmar(dec)
+    const antes = escrituras().length
+    // Lo que ve el navegador después de la primera: la fila 2 ya cruza con el producto creado
+    const r2 = await confirmarImportacion({ ...cuerpo(), archivoNombre: 'lista.xlsx', perfilId: null, decisiones: dec, huellaVista: 'cualquiera' })
+    expect(r2).toMatchObject({ ok: true, repetida: true })
+    if (!('ok' in r1) || !('ok' in r2)) return
+    expect(r2.importacionId).toBe(r1.importacionId)
+    expect(escrituras().length).toBe(antes)
+    expect(filasDe('compras_importaciones')).toHaveLength(1)
+    expect(filasDe('compras_productos')).toHaveLength(1)
+    expect(filasDe('compras_altas')).toHaveLength(2)
+  })
+
+  it('doble clic (las dos a la vez): una sola importación, un solo producto, una sola alta por SKU', async () => {
+    const c = cuerpo()
+    const pv = await previsualizarLista(c)
+    if ('error' in pv) throw new Error(pv.error)
+    const input = { ...c, archivoNombre: 'lista.xlsx', perfilId: null, decisiones: [d(2, { cantidad: 1 }), d(4, { cantidad: 1 })], huellaVista: huellaVista(pv.vista.filas) }
+    const [a, b] = await Promise.all([confirmarImportacion(input), confirmarImportacion(input)])
+    expect(a).toMatchObject({ ok: true })
+    expect(b).toMatchObject({ ok: true })
+    expect(filasDe('compras_importaciones')).toHaveLength(1)
+    expect(filasDe('compras_importaciones')[0].estado).toBe('aplicada')
+    expect(filasDe('compras_productos')).toHaveLength(1)
+    expect(filasDe('compras_altas')).toHaveLength(2)
+    expect(filasDe('compras_importacion_filas')).toHaveLength(5)
+  })
+
+  it('reimportar la misma lista con otra compra: importación nueva; lo ya creado cruza y no se duplica', async () => {
+    const r1 = await confirmar([d(2, { cantidad: 1 })])
+    const r2 = await confirmar([d(2, { cantidad: 5 }), d(6, { cantidad: 1 })])
+    expect(r2).toMatchObject({ ok: true, repetida: false })
+    if (!('ok' in r1) || !('ok' in r2)) return
+    expect(r2.importacionId).not.toBe(r1.importacionId)
+    expect(filasDe('compras_importaciones')).toHaveLength(2)
+    expect(filasDe('compras_productos').map(p => p.codigo).sort()).toEqual(['CAB-1', 'CAR-1'])
+  })
+})
+
+describe('confirmarImportacion: falla a mitad de camino', () => {
+  it('falla al crear los productos: la importación queda sin terminar; el reintento la completa sin duplicar', async () => {
+    const dec = [d(2, { cantidad: 1 }), d(4, { cantidad: 1 })]
+    sb().fallarUnaVez('compras_productos', 'upsert')
+    const r1 = await confirmar(dec)
+    expect(r1).toMatchObject({ error: expect.stringMatching(/quedó sin terminar/) })
+    const [imp] = filasDe('compras_importaciones')
+    expect(imp.estado).toBe('previsualizada')
+    expect(filasDe('compras_productos')).toEqual([])
+    // Visible en el historial como sin terminar
+    const h = await getHistorialImportaciones(PROV)
+    expect('importaciones' in h && h.importaciones[0]).toMatchObject({ id: imp.id, estado: 'previsualizada' })
+
+    const r2 = await confirmar(dec)
+    expect(r2).toMatchObject({ ok: true, importacionId: imp.id })
+    expect(filasDe('compras_importaciones')).toHaveLength(1)
+    expect(filasDe('compras_importaciones')[0].estado).toBe('aplicada')
+    expect(filasDe('compras_productos')).toHaveLength(1)
+    expect(filasDe('compras_altas')).toHaveLength(2)
+  })
+
+  it('falla al registrar las filas (último paso antes de aplicar): el reintento termina la misma importación', async () => {
+    const dec = [d(4, { cantidad: 1 })]
+    sb().fallarUnaVez('compras_importacion_filas', 'upsert')
+    expect(await confirmar(dec)).toHaveProperty('error')
+    expect(filasDe('compras_importaciones')[0].estado).toBe('previsualizada')
+    expect(filasDe('compras_altas')).toHaveLength(1)
+    const r = await confirmar(dec)
+    expect(r).toMatchObject({ ok: true })
+    expect(filasDe('compras_importaciones')).toHaveLength(1)
+    expect(filasDe('compras_altas')).toHaveLength(1)
+    expect(filasDe('compras_importacion_filas')).toHaveLength(5)
+  })
+
+  it('falla al ligar el alta con el producto: el reintento reusa el producto creado (no crea otro)', async () => {
+    const dec = [d(2, { cantidad: 1 })]
+    sb().fallarUnaVez('compras_altas', 'update')
+    expect(await confirmar(dec)).toHaveProperty('error')
+    expect(filasDe('compras_productos')).toHaveLength(1)
+    // El producto ya existe: la vista previa nueva lo muestra («¿es este?») y el usuario confirma de nuevo
+    const c = cuerpo()
+    const pv = await previsualizarLista(c)
+    if ('error' in pv) throw new Error(pv.error)
+    const f2 = pv.vista.filas.find(f => f.fila === 2)!
+    const dec2 = f2.cruce.sugeridoId ? [d(2, { cantidad: 1, cruce: 'confirmar' })] : dec
+    const r = await confirmarImportacion({ ...c, archivoNombre: 'lista.xlsx', perfilId: null, decisiones: dec2, huellaVista: huellaVista(pv.vista.filas) })
+    expect(r).toMatchObject({ ok: true })
+    expect(filasDe('compras_productos')).toHaveLength(1)
+    expect(filasDe('compras_importaciones')).toHaveLength(1)
+    expect(filasDe('compras_importaciones')[0].estado).toBe('aplicada')
+    expect(filasDe('compras_equivalencias').map(e => e.producto_id)).toEqual([filasDe('compras_productos')[0].id])
+    // Y el alta quedó ligada a ese producto
+    expect(filasDe('compras_altas')[0]).toMatchObject({ sku: 'CAB-1', producto_id: filasDe('compras_productos')[0].id })
+  })
+
+  it('falla al aplicar (cambio de estado): todo escrito, queda sin terminar y el reintento solo lo aplica', async () => {
+    const dec = [d(2, { cantidad: 1 })]
+    sb().fallarUnaVez('compras_importaciones', 'update')
+    expect(await confirmar(dec)).toHaveProperty('error')
+    expect(filasDe('compras_importaciones')[0].estado).toBe('previsualizada')
+    const c = cuerpo()
+    const pv = await previsualizarLista(c)
+    if ('error' in pv) throw new Error(pv.error)
+    const r = await confirmarImportacion({ ...c, archivoNombre: 'lista.xlsx', perfilId: null, decisiones: dec, huellaVista: huellaVista(pv.vista.filas) })
+    expect(r).toMatchObject({ ok: true })
+    expect(filasDe('compras_productos')).toHaveLength(1)
+    expect(filasDe('compras_importaciones')[0].estado).toBe('aplicada')
+  })
+})
+
+describe('segunda lista del mismo proveedor', () => {
+  it('se compara contra la primera en la moneda original (dólares), no contra el costo en pesos', async () => {
+    const usd = { perfil: { moneda: 'USD', incluyeIva: false, alicuotaIva: 21, formatoNumero: 'punto', plataformaDefault: null } }
+    const r1 = await confirmar([d(2, { cantidad: 1 })], { ...usd, cotizacion: 1000, filas: [cruda(2, 'CAB-1', 'Cable USB-C 1m', 10), cruda(3, 'FUN-1', 'Funda silicona', 20)] })
+    expect(r1).toMatchObject({ ok: true })
+    const r2 = await previsualizarLista(cuerpo({ ...usd, cotizacion: 1200, filas: [cruda(2, 'CAB-1', 'Cable USB-C 1m', 11), cruda(3, 'FUN-1', 'Funda silicona', 20)] }))
+    if ('error' in r2) throw new Error(r2.error)
+    const [cable, funda] = r2.vista.filas
+    // El cable (comprado: cruza por la equivalencia) subió 10% en dólares
+    expect(cable).toMatchObject({ comparadoContra: 'lista_anterior', precioAnterior: 10, variacionPct: 10, estado: 'cambiado' })
+    expect(cable.cruce).toMatchObject({ nivel: 'seguro', productoId: filasDe('compras_productos')[0].id })
+    // La funda (no comprada) se ve contra la lista anterior: mismo precio en dólares = sin cambios, aunque cambió el dólar
+    expect(funda).toMatchObject({ comparadoContra: 'lista_anterior', precioAnterior: 20 })
+    expect(funda.vistoEl).toBeTruthy()
+    expect(funda.estado).not.toBe('cambiado')
+  })
+})
+
+describe('historial y altas pendientes', () => {
+  it('historial del proveedor (más reciente primero) y planilla de altas pendientes', async () => {
+    await confirmar([d(4, { cantidad: 1 }), d(2, { cantidad: 1 })])
+    const h = await getHistorialImportaciones(PROV)
+    expect(h).toMatchObject({ importaciones: [{ estado: 'aplicada', usuario: 'compras@x.com', archivo_nombre: 'lista.xlsx' }] })
+    const a = await getAltasPendientes()
+    expect('altas' in a && a.altas.map(x => x.sku).sort()).toEqual(['CAB-1', 'PH-HL300'])
+    expect(requierePermiso).toHaveBeenLastCalledWith('compras', 'importar', 'ver')
+  })
+
+  it('historial: proveedor inválido no consulta', async () => {
+    expect(await getHistorialImportaciones('x')).toEqual({ error: 'Proveedor inválido' })
+    expect(sb().llamadas).toHaveLength(0)
+  })
+})
