@@ -63,3 +63,26 @@ describe('nombreSkuGomarket', () => {
     expect(nombreSkuGomarket('Heladera Gafa', '  ')).toBe('Heladera Gafa')
   })
 })
+
+describe('planSyncGomarket con altas pendientes de GoMarket (cambio del 12/12/2026)', () => {
+  it('no oculta un producto creado desde Importar mientras su alta está pendiente; sí uno sin alta', () => {
+    const plan = planSyncGomarket(
+      [sku('OTRO', 'Otro')],
+      [prod('1', 'PH-HL300', 'Heladera Philco 300L', 'Línea blanca'), prod('2', 'MANUAL-99', 'Sin alta pendiente')],
+      new Set(['PH-HL300']),
+    )
+    expect(plan.ocultar).toEqual(['2'])
+    expect(plan.nuevos).toEqual([{ codigo: 'OTRO', nombre: 'Otro', categoria: 'Electro', plataforma: 'gomarket' }])
+  })
+
+  it('cuando el SKU aparece activo en GoMarket: actualiza el mismo producto (no lo duplica)', () => {
+    const plan = planSyncGomarket(
+      [sku('PH-HL300', 'Heladera Philco 300 L', 'Línea blanca')],
+      [prod('1', 'PH-HL300', 'Heladera Philco 300L', 'Línea blanca')],
+      new Set(['PH-HL300']),
+    )
+    expect(plan.nuevos).toEqual([])
+    expect(plan.actualizar).toEqual([{ id: '1', nombre: 'Heladera Philco 300 L', categoria: 'Línea blanca', oculto: false }])
+    expect(plan.ocultar).toEqual([])
+  })
+})

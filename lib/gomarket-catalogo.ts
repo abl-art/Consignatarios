@@ -34,8 +34,17 @@ export const CATEGORIA_GOMARKET_DEFAULT = 'GOmarket'
  * si el SKU volvió a estar activo), y oculta los que ya no existen o están
  * inactivos en GOmarket — incluye altas manuales cuyo SKU no exista allá:
  * una compra con ese SKU rebotaría con unknown_sku de todas formas.
+ *
+ * `protegidos` (cambio del 12/12/2026): códigos que no se ocultan aunque no
+ * estén activos en GOmarket — los productos creados desde Compras > Importar
+ * con su alta de GoMarket pendiente o enviada (todavía no existen allá).
+ * Sin él, el comportamiento es el de siempre.
  */
-export function planSyncGomarket(catalogo: SkuGomarket[], existentes: ProductoGestorGomarket[]): PlanSyncGomarket {
+export function planSyncGomarket(
+  catalogo: SkuGomarket[],
+  existentes: ProductoGestorGomarket[],
+  protegidos?: ReadonlySet<string>,
+): PlanSyncGomarket {
   const porCodigo = new Map(existentes.map(p => [p.codigo, p]))
   const activos = new Map(catalogo.filter(s => s.activo).map(s => [s.sku, s]))
 
@@ -53,7 +62,7 @@ export function planSyncGomarket(catalogo: SkuGomarket[], existentes: ProductoGe
   }
 
   const ocultar = existentes
-    .filter(p => !activos.has(p.codigo) && !p.oculto)
+    .filter(p => !activos.has(p.codigo) && !p.oculto && !protegidos?.has(p.codigo))
     .map(p => p.id)
 
   return { nuevos, actualizar, ocultar }

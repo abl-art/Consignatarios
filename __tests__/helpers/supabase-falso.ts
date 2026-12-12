@@ -9,7 +9,8 @@
 // NO simula (anotado, no cubierto): claves foráneas (p. ej. compras_altas.
 // producto_id → compras_productos), CHECK (p. ej. compras_producto_extra.grupo
 // en Celulares/Addons, compras_altas.estado), NOT NULL, el largo máximo de la
-// URL de PostgREST en un .in() grande, ni el orden de .order() (devuelve las
+// URL de PostgREST en un .in() grande (sí anota su largo en `inMax`), el corte
+// en 1000 filas de una lectura sin .range(), ni el orden de .order() (devuelve las
 // filas en el orden en que se insertaron). Un upsert parcial tampoco valida
 // NOT NULL de las columnas que no manda. Las únicas parciales (clave_modelo
 // "where not null") se tratan como únicas que ignoran los null; Postgres además

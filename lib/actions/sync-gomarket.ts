@@ -24,7 +24,12 @@ export async function syncProductosGomarket() {
     .select('id, codigo, nombre, categoria, oculto')
     .eq('plataforma', 'gomarket')
 
-  const plan = planSyncGomarket(catalogo, (existentes ?? []) as ProductoGestorGomarket[])
+  // Los creados desde Compras > Importar con el alta de GoMarket pendiente o
+  // enviada todavía no existen allá: no se ocultan. Si no se pueden leer esas
+  // altas, en esta pasada no se oculta nada (lo seguro).
+  const protegidos = await codigosConAltaGomarket(supabase)
+  const plan = planSyncGomarket(catalogo, (existentes ?? []) as ProductoGestorGomarket[], protegidos ?? undefined)
+  if (!protegidos) plan.ocultar = []
 
   if (plan.nuevos.length > 0) {
     await supabase.from('compras_productos').insert(plan.nuevos)
@@ -36,6 +41,28 @@ export async function syncProductosGomarket() {
   }
   if (plan.ocultar.length > 0) {
     await supabase.from('compras_productos').update({ oculto: true }).in('id', plan.ocultar)
+  }
+}
+
+/** SKU de las altas de GoMarket pendientes o enviadas (de a 1000: PostgREST corta ahí). null = no se pudieron leer. */
+async function codigosConAltaGomarket(supabase: ReturnType<typeof createAdminClient>): Promise<Set<string> | null> {
+  const out = new Set<string>()
+  const PAGINA = 1000
+  for (let desde = 0; ; desde += PAGINA) {
+    const { data, error } = await supabase
+      .from('compras_altas')
+      .select('id, sku')
+      .eq('plataforma', 'gomarket')
+      .in('estado', ['pendiente', 'enviada'])
+      .order('id')
+      .range(desde, desde + PAGINA - 1)
+    if (error) {
+      console.error('[sync-gomarket] altas pendientes:', error.message)
+      return null
+    }
+    const filas = (data ?? []) as { sku: string }[]
+    for (const f of filas) out.add(f.sku)
+    if (filas.length < PAGINA) return out
   }
 }
 
