@@ -203,8 +203,9 @@ describe('capa 4: palabras clave y marca', () => {
     expect(r.opciones.map(o => o.categoriaId).sort()).toEqual(['13', '16'])
   })
 
-  it('solo la categoría del proveedor → una señal (60)', () => {
-    expect(clasificar(fila('Philco PH-300', { categoriaProveedor: 'Línea Blanca' }))).toMatchObject({ categoriaId: '13', confianza: 60, semaforo: 'amarillo' })
+  it('solo la categoría del proveedor: con el nombre de una categoría de GoMarket, 85; si solo la nombra por palabras, 60', () => {
+    expect(clasificar(fila('Philco PH-300', { categoriaProveedor: 'Línea Blanca' }))).toMatchObject({ categoriaId: '13', confianza: 85, semaforo: 'verde' })
+    expect(clasificar(fila('Philco PH-300', { categoriaProveedor: 'HELADERAS' }))).toMatchObject({ categoriaId: '13', confianza: 60, semaforo: 'amarillo' })
     expect(clasificar(fila('Galaxy X', { categoriaProveedor: 'CELULARES' }))).toMatchObject({ grupo: 'Celulares', semaforo: 'amarillo' })
   })
 
@@ -317,5 +318,48 @@ describe('apoyo al aprendizaje', () => {
       { categoriaProveedor: null, destino },
       { categoriaProveedor: 'Telefonía', destino },
     ])).toEqual([{ categoriaProveedor: 'audio', texto: 'Audio', destino, cantidad: 2 }])
+  })
+})
+
+describe('caso real BGH: la columna Categoría escrita a mano (perfil GoMarket)', () => {
+  const bgh = ctx({ plataformaDefault: 'gomarket' })
+  const filasBgh: [string, string, string][] = [
+    ['Lic OPTIMIX PL Neg 550W MOUL LI2778A0', 'Moulinex', 'Prquenos Electrodomesticos'],
+    ['TV 32" BGH VIDAA - B3225H5 ', 'BGH', 'TV, Sonido y Electronicos'],
+    ['TV 50" BGH GOOGLE TV - B5026UH6G', 'BGH', 'TV, Sonido y Electronicos'],
+  ]
+  const esperado = ['14', '11', '11']
+
+  filasBgh.forEach(([d, marca, cp], i) => {
+    it(`"${cp}" resuelve a la categoría real de GoMarket en verde (${d.trim()})`, () => {
+      const r = clasificar(fila(d, { marca, categoriaProveedor: cp }), bgh)
+      expect(r).toMatchObject({ plataforma: 'gomarket', categoriaId: esperado[i], semaforo: 'verde' })
+    })
+  })
+
+  it('sin acentos, otra capitalización o un error de tipeo chico', () => {
+    for (const [cp, id] of [['Linea Blanca', '13'], ['LINEA BLANCA', '13'], ['linea blnca', '13'], ['Pequenos electrodomesticos', '14'], ['Climatizacion', '15'], ['Mobilidad', '16']] as const) {
+      expect(clasificar(fila('Modelo X100', { categoriaProveedor: cp }), bgh)).toMatchObject({ categoriaId: id, semaforo: 'verde' })
+    }
+  })
+
+  it('un texto que no se parece a ninguna categoría no se fuerza', () => {
+    for (const cp of ['Varios', 'Ofertas', 'Linea Marron']) {
+      const r = clasificar(fila('Modelo X100', { categoriaProveedor: cp }), bgh)
+      expect(r.semaforo).not.toBe('verde')
+      expect(r.categoriaId).toBeNull()
+    }
+    // "TV" no es el nombre de ninguna: queda como sugerencia a revisar, no en verde
+    expect(clasificar(fila('Modelo X100', { categoriaProveedor: 'TV' }), bgh).semaforo).toBe('amarillo')
+  })
+
+  it('si la descripción dice otra cosa, no se fuerza: amarillo', () => {
+    const r = clasificar(fila('Heladera Philco 300L', { categoriaProveedor: 'TV, Sonido y Electronicos' }), bgh)
+    expect(r.semaforo).not.toBe('verde')
+  })
+
+  it('un accesorio sigue sin ir en verde a GoMarket aunque la columna lo diga', () => {
+    const r = clasificar(fila('Soporte TV 55', { categoriaProveedor: 'TV, Sonido y Electronicos' }), bgh)
+    expect(r.plataforma === 'gomarket' && r.semaforo === 'verde').toBe(false)
   })
 })

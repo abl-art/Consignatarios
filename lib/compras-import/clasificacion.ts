@@ -322,21 +322,72 @@ function puntaje(senales: number, coincideCategoriaProveedor: boolean): number {
   return 60
 }
 
+/** Distancia de edición (Levenshtein) con corte: devuelve tope + 1 si la pasa. */
+export function distanciaEdicion(a: string, b: string, tope: number): number {
+  if (Math.abs(a.length - b.length) > tope) return tope + 1
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]
+    let minFila = i
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+      if (cur[j] < minFila) minFila = cur[j]
+    }
+    if (minFila > tope) return tope + 1
+    prev = cur
+  }
+  return prev[b.length]
+}
+
+/** Tope de errores de tipeo según el largo: nada en textos cortos, 1 hasta 11 letras, 2 desde 12. */
+function topeTipeo(largo: number): number {
+  if (largo < 6) return 0
+  return largo < 12 ? 1 : 2
+}
+
+/**
+ * Categoría de GoMarket por su NOMBRE escrito en la lista: igual sin acentos,
+ * signos ni mayúsculas, o con un error de tipeo chico ("Prquenos
+ * Electrodomesticos"). Tiene que haber una sola candidata a la menor
+ * distancia; si dos empatan, no se elige.
+ */
+export function categoriaPorNombre(texto: string | null, k: Pick<Clasificador, 'categoriaPorClave'>): CategoriaGomarket | null {
+  if (!texto) return null
+  const c = claveCategoria(texto)
+  if (!c) return null
+  const exacta = k.categoriaPorClave.get(c)
+  if (exacta) return exacta
+  const tope = topeTipeo(c.length)
+  if (tope === 0) return null
+  let mejor: CategoriaGomarket | null = null
+  let mejorD = tope + 1
+  let empate = false
+  for (const [clave, cat] of k.categoriaPorClave) {
+    const d = distanciaEdicion(c, clave, tope)
+    if (d < mejorD) { mejor = cat; mejorD = d; empate = false }
+    else if (d === mejorD && d <= tope) empate = true
+  }
+  return mejorD <= tope && !empate ? mejor : null
+}
+
 /** A qué destino apunta la categoría del proveedor por sí sola (o un tipo superpuesto) */
-function destinoCategoriaProveedor(cp: string | null, k: Clasificador): { destino: OpcionClasificacion | null; superpuesto: (typeof SUPERPUESTOS)[number] | null } {
-  if (!cp) return { destino: null, superpuesto: null }
-  const exacta = k.categoriaPorClave.get(claveCategoria(cp))
-  if (exacta) return { destino: gomarket(exacta), superpuesto: null }
+function destinoCategoriaProveedor(
+  cp: string | null,
+  k: Clasificador,
+): { destino: OpcionClasificacion | null; superpuesto: (typeof SUPERPUESTOS)[number] | null; porNombre: boolean } {
+  if (!cp) return { destino: null, superpuesto: null, porNombre: false }
+  const porNombre = categoriaPorNombre(cp, k)
+  if (porNombre) return { destino: gomarket(porNombre), superpuesto: null, porNombre: true }
   const t = preparar(cp)
   const sup = SUPERPUESTOS.find(s => coincidencias(t, s.palabras).length > 0) ?? null
-  if (sup) return { destino: null, superpuesto: sup }
-  if (coincidencias(t, ACCESORIO).length) return { destino: GOCELULAR('Addons'), superpuesto: null }
-  if (coincidencias(t, PALABRAS_CELULAR).length) return { destino: GOCELULAR('Celulares'), superpuesto: null }
+  if (sup) return { destino: null, superpuesto: sup, porNombre: false }
+  if (coincidencias(t, ACCESORIO).length) return { destino: GOCELULAR('Addons'), superpuesto: null, porNombre: false }
+  if (coincidencias(t, PALABRAS_CELULAR).length) return { destino: GOCELULAR('Celulares'), superpuesto: null, porNombre: false }
   for (const [clave, palabras] of Object.entries(GOMARKET)) {
     const cat = k.categoriaPorClave.get(clave)
-    if (cat && coincidencias(t, palabras).length) return { destino: gomarket(cat), superpuesto: null }
+    if (cat && coincidencias(t, palabras).length) return { destino: gomarket(cat), superpuesto: null, porNombre: false }
   }
-  return { destino: null, superpuesto: null }
+  return { destino: null, superpuesto: null, porNombre: false }
 }
 
 function capa4(f: FilaParaClasificar, k: Clasificador): ClasificacionFila {
@@ -417,7 +468,11 @@ function capa4(f: FilaParaClasificar, k: Clasificador): ClasificacionFila {
     const coincide = cp.destino !== null && mismoDestino(cp.destino, dest)
     return resultado(dest, puntaje(palabras.length, coincide), 'palabras_clave', 4, `Palabras de «${dest.categoria}»: ${palabras.join(', ')}${coincide ? motivoCp : ''}`)
   }
-  if (celSenales > 0) {
+  if (celSenales > 0 && cp.porNombre && cp.destino && !(marca && celSenales === 1)) {
+    const opciones = [GOCELULAR('Celulares'), cp.destino]
+    return resultado(opciones[0], 50, 'palabras_clave', 4, `Parece celular, pero la categoría del proveedor dice «${f.categoriaProveedor}»: elegí`, opciones)
+  }
+  if (celSenales > 0 && !(marca && celSenales === 1 && cp.porNombre)) {
     const dest = GOCELULAR('Celulares')
     const coincide = cp.destino !== null && mismoDestino(cp.destino, dest)
     // Celular = marca + memoria sin palabras de accesorio (orden 4 de la plataforma): 85
@@ -433,6 +488,10 @@ function capa4(f: FilaParaClasificar, k: Clasificador): ClasificacionFila {
     if (catGm) opciones.push(gomarket(catGm))
     const elegido = k.plataformaDefault === 'gomarket' && catGm ? opciones[1] : opciones[0]
     return resultado(elegido, 60, 'palabras_clave', 4, `La categoría del proveedor dice «${f.categoriaProveedor}», que existe en los dos catálogos: elegí`, opciones)
+  }
+  if (cp.destino && cp.porNombre) {
+    // La lista trae el nombre de una categoría de GoMarket (aunque sea sin acentos o con un error chico)
+    return resultado(cp.destino, 85, 'palabras_clave', 4, `La categoría del proveedor «${f.categoriaProveedor?.trim()}» es «${cp.destino.categoria}»`)
   }
   if (cp.destino) {
     return resultado(cp.destino, 60, 'palabras_clave', 4, `Solo por la categoría del proveedor «${f.categoriaProveedor}»`)

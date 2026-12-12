@@ -32,11 +32,13 @@ import {
   type Tolerancia,
 } from './comparacion'
 import { LIMITE_FILAS, type FilaCruda } from './lectura'
-import type { Moneda, Plataforma } from './tipos'
+import { clasificarFila, prepararClasificador, type ClasificacionFila, type ContextoClasificacion } from './clasificacion'
+import type { Moneda } from './tipos'
 
 export type { FilaCruda } from './lectura'
 export type { CatalogosCruce, ProductoCatalogo, ResultadoCruce, NivelCruce, PasoCruce } from './cruce'
 export type { AvisoGlobal, CostoModelo, EstadoFila, Tolerancia } from './comparacion'
+export type { ClasificacionFila, OpcionClasificacion, Semaforo, OrigenClasificacion } from './clasificacion'
 
 /** Datos del perfil que hacen falta para normalizar el precio */
 export interface PerfilPrecio {
@@ -70,17 +72,14 @@ export interface EntradaVistaPrevia {
    */
   costosDejadosPorImportacion: { producto_id: string | null; costo_nuevo: number; created_at: string }[]
   tolerancia?: Tolerancia
+  /**
+   * Datos para clasificar (paso 2a, 5.5): reglas, categorías de GoMarket,
+   * plataforma del perfil y catálogo con su categoría. Sin esto, cada fila
+   * sale con `clasificacion: null` (como en el paso 1).
+   */
+  clasificacion?: Omit<ContextoClasificacion, 'proveedorId'>
 }
 
-/** Lo completa el paso 2 (clasificación, 5.5). En el paso 1 viaja en null. */
-export interface ClasificacionFila {
-  plataforma: Plataforma | null
-  grupo: 'Celulares' | 'Addons' | null
-  categoria: string | null
-  confianza: number | null
-  semaforo: 'verde' | 'amarillo' | 'rojo' | null
-  origen: string | null
-}
 
 export interface PrecioFila {
   /** Número leído de la lista (con IVA si el perfil dice que lo incluye) → precio_original */
@@ -255,6 +254,8 @@ export function armarVistaPrevia(e: EntradaVistaPrevia): VistaPrevia {
     if (!actual || h.created_at > actual.fecha) dejado.set(h.producto_id, { costo: Number(h.costo_nuevo), fecha: h.created_at })
   }
 
+  const clasificador = e.clasificacion ? prepararClasificador({ ...e.clasificacion, proveedorId: e.proveedorId }) : null
+
   const filas: FilaVistaPrevia[] = []
   for (const n of normalizadas) {
     const d = dup.get(n.cruda.fila)
@@ -322,7 +323,20 @@ export function armarVistaPrevia(e: EntradaVistaPrevia): VistaPrevia {
       costoCargadoAMano: cmp?.costoCargadoAMano ?? false,
       conBono: tieneBono,
       aplicarPorDefecto: estado !== 'error' && (cmp?.aplicarPorDefecto ?? false),
-      clasificacion: null,
+      clasificacion: clasificador
+        ? clasificarFila(
+            {
+              clave: n.clave,
+              codigo: n.codigo,
+              descripcion: n.descripcion,
+              marca: texto(n.cruda.marca),
+              categoriaProveedor: n.cruda.categoria_proveedor,
+              // Solo un cruce seguro dice "el producto ya existe" (capa 2)
+              productoId: cruce.nivel === 'seguro' ? cruce.productoId : null,
+            },
+            clasificador,
+          )
+        : null,
       original: n.cruda.original,
     })
   }
