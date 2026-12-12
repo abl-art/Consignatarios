@@ -14,6 +14,7 @@ import {
 } from './clasificacion'
 
 import { MAX_CANTIDAD, type DecisionFila, type PlanConfirmacion } from './confirmacion'
+import type { ResumenCostos } from './costos'
 
 /** Hasta 500 filas se muestran todas; por encima, de a páginas (5.10). */
 export const FILAS_POR_PAGINA = 500
@@ -298,8 +299,8 @@ export function bloqueosDeFila(bloqueos: string[]): { porFila: Map<number, strin
 
 const plural = (n: number, uno: string, varios: string) => `${n.toLocaleString('es-AR')} ${n === 1 ? uno : varios}`
 
-/** "Vas a: …" (4.3), sin costos: este paso no los toca. */
-export function lineasResumen(plan: Pick<PlanConfirmacion, 'resumen'>): string[] {
+/** "Vas a: …" (4.3). Sin `costos` (flag apagado): los costos no cambian. */
+export function lineasResumen(plan: Pick<PlanConfirmacion, 'resumen'>, costos?: ResumenCostos | null): string[] {
   const r = plan.resumen
   const out: string[] = []
   out.push(
@@ -335,6 +336,59 @@ export function lineasResumen(plan: Pick<PlanConfirmacion, 'resumen'>): string[]
     )
   }
   if (r.noElegidas) out.push(`${plural(r.noElegidas, 'fila no se compra', 'filas no se compran')}: solo quedan registradas como lista del proveedor.`)
-  out.push('Los costos no cambian en este paso.')
+  if (costos) out.push(...lineasCostos(costos, 'antes'))
+  else out.push('Los costos no cambian en este paso.')
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Costos (paso 3b, flag COMPRAS_IMPORT_APLICAR_COSTOS)
+// ---------------------------------------------------------------------------
+
+/** Cuántos costos se actualizan, cuáles se saltean y por qué; 'antes' = «Vas a:», 'despues' = resultado. */
+export function lineasCostos(r: ResumenCostos, cuando: 'antes' | 'despues'): string[] {
+  const antes = cuando === 'antes'
+  const s = r.salteados
+  const out: string[] = []
+  if (r.actualizados) {
+    const extra = [
+      r.nuevos ? `${plural(r.nuevos, 'es el primer costo de un producto nuevo', 'son el primer costo de un producto nuevo')}` : null,
+      r.porCotizacion ? `${r.porCotizacion.toLocaleString('es-AR')} solo por la nueva cotización` : null,
+    ].filter(Boolean)
+    const base = `${antes ? 'Actualizar' : 'Se actualizaron'} ${plural(r.actualizados, 'costo de modelo', 'costos de modelo')} en Modelos y Precios, con su historial`
+    const pvp = r.actualizados === 1 ? 'ese modelo' : 'esos modelos'
+    out.push(
+      `${base}${extra.length ? ` (${extra.join('; ')})` : ''}.` +
+        (antes ? ` Puede cambiar el PVP sugerido de ${pvp} en la Lista de Precios; no se publica nada en la tienda.` : ''),
+    )
+  } else {
+    out.push(antes ? 'No cambia ningún costo.' : 'No cambió ningún costo.')
+  }
+  if (s.sin_bonos) {
+    out.push(
+      `No se pudieron leer las campañas de bono: por las dudas no se ${antes ? 'actualiza' : 'actualizó'} ningún costo (${s.sin_bonos.toLocaleString('es-AR')} ${antes ? (s.sin_bonos === 1 ? 'queda' : 'quedan') : (s.sin_bonos === 1 ? 'quedó' : 'quedaron')} sin aplicar). Probá de nuevo en un rato.`,
+    )
+  }
+  if (s.bono) {
+    out.push(
+      `No se ${antes ? 'actualiza' : 'actualizó'} el costo de ${plural(s.bono, 'modelo con bono', 'modelos con bono')}: el cron de bonos podría publicar el nuevo PVP en la tienda. Si hace falta, cargalo a mano en Modelos y Precios.`,
+    )
+  }
+  const verbo = (n: number) => (antes ? (n === 1 ? 'actualiza' : 'actualizan') : (n === 1 ? 'actualizó' : 'actualizaron'))
+  const escribe = (n: number) => (antes ? (n === 1 ? 'escribe' : 'escriben') : (n === 1 ? 'escribió' : 'escribieron'))
+  if (s.error) out.push(`${plural(s.error, 'fila con error', 'filas con error')} no ${verbo(s.error)} su costo.`)
+  if (s.sin_cruce) out.push(`${plural(s.sin_cruce, 'fila sin cruzar', 'filas sin cruzar')} con el catálogo no ${escribe(s.sin_cruce)} costo.`)
+  if (s.kit) {
+    out.push(
+      s.kit === 1
+        ? `1 Kit de Seguridad no ${escribe(1)} costo: se escribe cuando exista en GoCelular.`
+        : `${plural(s.kit, 'Kit de Seguridad', 'Kits de Seguridad')} no ${escribe(s.kit)} costo: se escribe cuando existan en GoCelular.`,
+    )
+  }
+  if (s.cruce_confirmado) {
+    out.push(
+      `${plural(s.cruce_confirmado, 'fila con un cruce que', 'filas con un cruce que')} ${antes ? 'confirmás ahora' : 'confirmaste'} no ${verbo(s.cruce_confirmado)} su costo en esta importación: revisalo en Modelos y Precios.`,
+    )
+  }
   return out
 }
