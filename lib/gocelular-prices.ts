@@ -106,12 +106,18 @@ export interface MapeoTienda {
  * nombre normalizado. Cada producto de tienda acepta una sola fila; lo que no
  * matchea queda en sinMapear para mostrarlo (no se publica a ciegas).
  */
-export function mapearProductosTienda(
-  filas: FilaListaPrecios[],
-  catalogo: CatalogoProducto[],
-): { mapeadas: MapeoTienda[]; sinMapear: FilaListaPrecios[] } {
-  const porCodigo = new Map<string, CatalogoProducto>()
-  const porNombre = new Map<string, CatalogoProducto>()
+// Genérica solo en los tipos (usa codigo/nombre de la fila y
+// store_product_id/model_code/display_name del catálogo) para que el importador
+// de listas de compras la reutilice; con los tipos de siempre infiere lo mismo.
+export function mapearProductosTienda<
+  F extends Pick<FilaListaPrecios, 'codigo' | 'nombre'> = FilaListaPrecios,
+  P extends Pick<CatalogoProducto, 'store_product_id' | 'model_code' | 'display_name'> = CatalogoProducto,
+>(
+  filas: F[],
+  catalogo: P[],
+): { mapeadas: { fila: F; producto: P }[]; sinMapear: F[] } {
+  const porCodigo = new Map<string, P>()
+  const porNombre = new Map<string, P>()
   for (const p of catalogo) {
     if (p.model_code && !porCodigo.has(p.model_code)) porCodigo.set(p.model_code, p)
     const clave = normalizarModelo(p.display_name)
@@ -119,8 +125,8 @@ export function mapearProductosTienda(
   }
 
   const usados = new Set<string>()
-  const mapeadas: MapeoTienda[] = []
-  const sinMapear: FilaListaPrecios[] = []
+  const mapeadas: { fila: F; producto: P }[] = []
+  const sinMapear: F[] = []
   for (const fila of filas) {
     const producto =
       (fila.codigo ? porCodigo.get(fila.codigo) : undefined) ??

@@ -63,6 +63,25 @@ export interface ImportacionFilaRow {
   created_at: string
 }
 
+/**
+ * Fila de la "lista anterior" de un proveedor (5.3): filas de
+ * compras_importacion_filas de importaciones con estado 'aplicada' de ESE
+ * proveedor, más la fecha de aplicación de su importación (para quedarse con
+ * la más reciente por clave). precio_original = el número leído de la lista,
+ * antes de quitar IVA; incluye_iva/alicuota_iva = cómo se leyó.
+ */
+export type FilaAnterior = Pick<
+  ImportacionFilaRow,
+  | 'clave_comparacion'
+  | 'producto_id'
+  | 'precio_original'
+  | 'moneda'
+  | 'incluye_iva'
+  | 'alicuota_iva'
+  | 'cotizacion'
+  | 'costo_pesos'
+> & { aplicada_at: string }
+
 export interface EquivalenciaRow {
   id: string
   proveedor_id: string
