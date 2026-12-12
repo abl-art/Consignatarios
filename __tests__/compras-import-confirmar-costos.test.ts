@@ -247,7 +247,7 @@ describe('qué NO escribe y por qué', () => {
 
   it('freno de ±30%: la fila queda con error y no escribe', async () => {
     const r = await confirmar([], { filas: [cruda(2, 'CAB-1', 'Cable USB-C 1m', 5000)] })
-    expect(r).toMatchObject({ ok: true, costos: { actualizados: 0, salteados: { error: 1 } } })
+    expect(r).toMatchObject({ ok: true, costos: { actualizados: 0, salteados: { freno: 1, error: 0 } } })
     expect(escrituras('compras_precios')).toEqual([])
   })
 

@@ -175,10 +175,10 @@ export interface ContextoProveedor {
 
 async function leerFilasAnteriores(supabase: Admin, proveedorId: string, faltantes: Set<string>): Promise<FilaAnterior[]> {
   const imps = tablaNueva(
-    await leerTodo<{ id: string; aplicada_at: string | null; estado: string }>((a, b) =>
+    await leerTodo<{ id: string; aplicada_at: string | null; estado: string; contadores: Record<string, unknown> | null }>((a, b) =>
       supabase
         .from('compras_importaciones')
-        .select('id, aplicada_at, estado')
+        .select('id, aplicada_at, estado, contadores')
         .eq('proveedor_id', proveedorId)
         .eq('estado', 'aplicada')
         .order('id')
@@ -189,15 +189,15 @@ async function leerFilasAnteriores(supabase: Admin, proveedorId: string, faltant
   )
   if (imps.length === 0) return []
   const ids = imps.map(i => i.id)
-  const filas: (Omit<FilaAnterior, 'aplicada_at'> & { importacion_id: string })[] = []
+  const filas: (Omit<FilaAnterior, 'aplicada_at' | 'aplico_costos'> & { importacion_id: string; resultado: string | null })[] = []
   for (let i = 0; i < ids.length; i += 200) {
     const lote = ids.slice(i, i + 200)
     filas.push(
       ...tablaNueva(
-        await leerTodo<Omit<FilaAnterior, 'aplicada_at'> & { importacion_id: string }>((a, b) =>
+        await leerTodo<Omit<FilaAnterior, 'aplicada_at' | 'aplico_costos'> & { importacion_id: string; resultado: string | null }>((a, b) =>
           supabase
             .from('compras_importacion_filas')
-            .select('importacion_id, clave_comparacion, producto_id, precio_original, moneda, incluye_iva, alicuota_iva, cotizacion, costo_pesos')
+            .select('importacion_id, clave_comparacion, producto_id, precio_original, moneda, incluye_iva, alicuota_iva, cotizacion, costo_pesos, resultado')
             .eq('proveedor_id', proveedorId)
             .in('importacion_id', lote)
             .order('id')
@@ -527,6 +527,7 @@ async function cargarVistaPrevia(supabase: Admin, e: PrevisualizarInput, previas
     perfil: e.perfil,
     cotizacion: e.cotizacion,
     recalcularPorCotizacion: e.recalcularPorCotizacion,
+    conCostos: costosHabilitados(process.env.COMPRAS_IMPORT_APLICAR_COSTOS),
     catalogos: {
       equivalencias: eqs,
       productos: catalogoProductos,
@@ -768,11 +769,21 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     // tiene que devolver lo que ya quedó, no "la lista cambió".
     const huella = huellaLista(e)
     const hDecisiones = huellaDecisiones(decisiones)
-    const idExacto = idImportacion(e.proveedorId, huella, hDecisiones)
+    let idExacto = idImportacion(e.proveedorId, huella, hDecisiones)
     const previas = await leerPrevias(supabase, e.proveedorId, huella)
     if (previas.error) {
       if (esTablaFaltante(previas.error)) return { error: 'No se puede confirmar: faltan crear las tablas de importación en la base.' }
       throw new Error(`compras_importaciones: ${previas.error.message ?? 'error'}`)
+    }
+    // Transición (revisión I1): la misma lista con las mismas decisiones ya se
+    // aplicó con el flag de costos apagado. No es «repetida»: sus costos nunca
+    // se escribieron. Se confirma como otra importación (id propio, estable:
+    // un doble clic sobre esta sí da «repetida»).
+    if (conCostos) {
+      const sinCostos = previas.data.find(p => p.id === idExacto)
+      if (sinCostos?.estado === 'aplicada' && resumenDeContadores(sinCostos.contadores as Record<string, unknown> | null) === null) {
+        idExacto = idImportacion(e.proveedorId, huella, `${hDecisiones}|costos`)
+      }
     }
     const eleccion = elegirImportacion(previas.data, idExacto)
     if (eleccion.tipo === 'repetida') return repetida(eleccion.importacion)
@@ -841,9 +852,14 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
 
     // Paso 3b: qué costos se escriben (sobre la vista y el plan del servidor)
     let costos: ResumenCostos | null = null
+    let forzadas = new Set<number>()
+    let frenadas = new Map<number, string>()
     let aEscribir: (CostoAEscribir & { productoId: string; plazo: string })[] = []
     if (conCostos) {
-      const pc = planCostos({ vista: c.vista, plan, sinBonos: c.sinBonos })
+      const pc = planCostos({ vista: c.vista, plan, sinBonos: c.sinBonos, decisiones })
+      if (pc.bloqueos.length) return { error: 'Todavía no se puede confirmar', bloqueos: pc.bloqueos }
+      forzadas = new Set(pc.filasForzadas)
+      frenadas = new Map(pc.filasFrenadas.map(x => [x.fila, x.motivo]))
       const nombreDe = new Map<string, string>([
         ...c.catalogoProductos.map(p => [p.id, p.nombre] as [string, string]),
         ...plan.productos.map(p => [productoIds.get(claveSku(p.sku)) as string, p.nombre] as [string, string]),
@@ -983,7 +999,7 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     }
 
     // 7. Toda la lista (nivel 1 de 5.4): la próxima lista se compara contra esta
-    const filas = filasImportacion({ importacionId, proveedorId: e.proveedorId, crudas: e.filas, vista: c.vista, plan, productoIds })
+    const filas = filasImportacion({ importacionId, proveedorId: e.proveedorId, crudas: e.filas, vista: c.vista, plan, productoIds, forzadas, frenadas })
     const errFilas = await enLotes(filas, lote =>
       supabase.from('compras_importacion_filas').upsert(lote, { onConflict: 'importacion_id,fila_numero' }),
     )
