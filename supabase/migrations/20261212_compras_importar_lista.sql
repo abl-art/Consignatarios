@@ -10,7 +10,7 @@
 --   compras_proveedores.id = uuid (SUPUESTO: no hay DDL versionado; el único
 --                           indicio es el id literal de Mil200 en
 --                           lib/actions/proveedor-kits.ts). Sin FK a propósito.
--- FK pendiente: verificar tipo de id en la base (compras_proveedores) y agregar
+-- uuid verificado en la base (12/12). Sin FK a propósito: el historial no debe bloquear eliminarProveedor y agregar
 -- la FK en una migración posterior.
 -- Las FK a compras_productos usan ON DELETE CASCADE/SET NULL para no cambiar el
 -- comportamiento de eliminarProducto() (que hoy borra sin restricciones).
@@ -21,7 +21,7 @@
 
 create table if not exists compras_import_perfiles (
   id uuid primary key default gen_random_uuid(),
-  proveedor_id uuid not null, -- FK pendiente: verificar tipo de id en la base (compras_proveedores)
+  proveedor_id uuid not null references compras_proveedores(id) on delete cascade,
   nombre text,
   firma_encabezados text not null,
   hoja text,
@@ -41,7 +41,7 @@ create unique index if not exists compras_import_perfiles_prov_firma_uidx
 
 create table if not exists compras_importaciones (
   id uuid primary key default gen_random_uuid(),
-  proveedor_id uuid not null, -- FK pendiente: verificar tipo de id en la base (compras_proveedores)
+  proveedor_id uuid not null, -- uuid verificado en la base (12/12). Sin FK a propósito: el historial no debe bloquear eliminarProveedor
   perfil_id uuid references compras_import_perfiles(id) on delete set null,
   usuario text,
   archivo_nombre text,
@@ -62,7 +62,7 @@ create index if not exists compras_importaciones_huella_idx
 create table if not exists compras_importacion_filas (
   id uuid primary key default gen_random_uuid(),
   importacion_id uuid not null references compras_importaciones(id) on delete cascade,
-  proveedor_id uuid not null, -- desnormalizado para el índice de "lista anterior"; FK pendiente (compras_proveedores)
+  proveedor_id uuid not null, -- desnormalizado para el índice de "lista anterior"; sin FK a propósito (ver arriba)
   fila_numero int not null,
   codigo text,
   clave_comparacion text,
@@ -92,7 +92,7 @@ create index if not exists compras_importacion_filas_prov_clave_idx
 
 create table if not exists compras_equivalencias (
   id uuid primary key default gen_random_uuid(),
-  proveedor_id uuid not null, -- FK pendiente: verificar tipo de id en la base (compras_proveedores)
+  proveedor_id uuid not null references compras_proveedores(id) on delete cascade,
   clave_proveedor text not null,
   producto_id uuid not null references compras_productos(id) on delete cascade,
   sku_color text,
@@ -166,7 +166,7 @@ create index if not exists compras_altas_estado_idx on compras_altas (estado);
 create table if not exists compras_precios_historial (
   id uuid primary key default gen_random_uuid(),
   producto_id uuid references compras_productos(id) on delete set null,
-  proveedor_id uuid not null, -- FK pendiente: verificar tipo de id en la base (compras_proveedores)
+  proveedor_id uuid not null, -- uuid verificado en la base (12/12). Sin FK a propósito: el historial no debe bloquear eliminarProveedor
   costo_anterior numeric,
   costo_nuevo numeric not null,
   porcentaje numeric,
@@ -198,7 +198,7 @@ create index if not exists compras_categoria_historial_prod_idx
 create table if not exists compras_notas (
   id uuid primary key default gen_random_uuid(),
   numero bigint generated always as identity,
-  proveedor_id uuid not null, -- FK pendiente: verificar tipo de id en la base (compras_proveedores)
+  proveedor_id uuid not null, -- uuid verificado en la base (12/12). Sin FK a propósito: el historial no debe bloquear eliminarProveedor
   plataforma text not null check (plataforma in ('gocelular', 'gomarket')),
   estado text not null default 'abierta'
     check (estado in ('abierta', 'cerrada', 'enviada', 'recibida', 'anulada')),
