@@ -63,7 +63,7 @@ function entradaBase(filas: EntradaVistaPrevia['filas'], p: Partial<EntradaVista
 const planilla: unknown[][] = [
   ['DISTRIBUIDORA DE PRUEBA'],
   ['Lista 12/12/2026'],
-  ['SKU', 'Descripción', 'Precio'],
+  ['Código', 'Descripción', 'Precio'],
   ['SM-A366BZKAARO', 'Samsung Galaxy A36 256GB Negro', 412000], //  1 → fila 4
   ['SM-A366BLVAARO', 'Samsung Galaxy A36 256GB Lavanda', 415000], // 2 → fila 5
   ['SM-A366BLVAARO', 'Samsung Galaxy A36 256GB Lavanda', 415000], // 3 → fila 6
@@ -126,7 +126,7 @@ describe('aceptación: ejemplo fijo de 10 filas (5.11)', () => {
     expect(vp.modelos.find(m => m.productoId === 'p-cable')).toBeUndefined()
   })
 
-  it('6: sin SKU → Nuevo con SKU provisorio PROV-…', () => {
+  it('6: sin código → Nuevo con código provisorio PROV-…', () => {
     const f = porFila(9)
     expect(f.estado).toBe('nuevo')
     expect(f.codigo).toBeNull()
@@ -168,7 +168,7 @@ describe('armarVistaPrevia: otros casos', () => {
     expect(armarVistaPrevia(entradaBase([f])).filas[0].estado).toBe('error')
   })
 
-  it('SKU que es un UPC de 12 dígitos sirve como EAN para cruzar', () => {
+  it('código que es un UPC de 12 dígitos sirve como EAN para cruzar', () => {
     const vp = armarVistaPrevia(entradaBase([fila(2, '012345678905', 'X', 100)], {
       catalogos: {
         ...entradaBase([]).catalogos,
@@ -291,13 +291,13 @@ describe('correcciones de la revisión: primera importación', () => {
   })
 })
 
-describe('correcciones de la revisión: SKU de modelo + columna Color (7)', () => {
+describe('correcciones de la revisión: código de modelo + columna Color (7)', () => {
   const fila = (n: number, codigo: unknown, descripcion: string, precio: unknown, color: string | null) => ({
     fila: n, codigo, descripcion, precio, marca: null, ean: null, color, alicuota_iva: null,
     categoria_proveedor: null, original: {},
   })
 
-  it('mismo SKU, colores distintos y precios distintos → dos filas válidas, no "SKU repetido"', () => {
+  it('mismo código, colores distintos y precios distintos → dos filas válidas, no "SKU repetido"', () => {
     const e = entradaBase([fila(2, 'SAM-A36-256', 'A36 256', 412000, 'Negro'), fila(3, 'SAM-A36-256', 'A36 256', 415000, 'Lavanda')])
     e.catalogos.filasAnteriores = [ant('SAMA36256|NEGRO', 'p-a36', 412000), ant('SAMA36256|LAVANDA', 'p-a36', 412000)]
     const vp = armarVistaPrevia(e)
@@ -307,7 +307,7 @@ describe('correcciones de la revisión: SKU de modelo + columna Color (7)', () =
     expect(vp.modelos[0]).toMatchObject({ costoNuevo: 415000, cambia: true })
   })
 
-  it('mismo SKU y mismo precio en dos colores → no se fusionan (Azul no desaparece)', () => {
+  it('mismo código y mismo precio en dos colores → no se fusionan (Azul no desaparece)', () => {
     const vp = armarVistaPrevia(entradaBase([fila(2, 'A35', 'Galaxy A35', 300000, 'Negro'), fila(3, 'A35', 'Galaxy A35', 300000, 'Azul')]))
     expect(vp.filas).toHaveLength(2)
     expect(vp.filas.map(f => f.color)).toEqual(['Negro', 'Azul'])

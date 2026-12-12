@@ -47,7 +47,7 @@ describe('claveComparacion', () => {
     expect(claveComparacion('123')).toBe('123')
     expect(claveComparacion('0-0123')).toBe('123')
   })
-  it('un SKU solo de ceros queda "0"', () => {
+  it('un código solo de ceros queda "0"', () => {
     expect(claveComparacion('000')).toBe('0')
   })
   it('es idempotente', () => {
@@ -55,7 +55,7 @@ describe('claveComparacion', () => {
   })
 })
 
-describe('claveDescripcion (filas sin SKU)', () => {
+describe('claveDescripcion (filas sin código)', () => {
   it('normaliza acentos, mayúsculas y puntuación, con el color', () => {
     expect(claveDescripcion('Funda para Tablet 10"', null)).toBe('DESC:FUNDA PARA TABLET 10')
     expect(claveDescripcion('funda  para tablet 10', null)).toBe('DESC:FUNDA PARA TABLET 10')

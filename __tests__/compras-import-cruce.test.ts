@@ -62,7 +62,7 @@ describe('cascada de cruce', () => {
     expect(r).toMatchObject({ nivel: 'seguro', paso: '2_ean', productoId: 'p-a36', skuColor: 'SM-A366BZKAARO' })
   })
 
-  it('2. EAN contra commerce_skus → producto con ese SKU', () => {
+  it('2. EAN contra commerce_skus → producto con ese código', () => {
     const heladera = { id: 'p-hel', codigo: 'GM-HEL-1', nombre: 'Heladera', plataforma: 'gomarket', proveedores: [] }
     const idx = prepararIndicesCruce(catalogos({
       productos: [heladera],
@@ -71,7 +71,7 @@ describe('cascada de cruce', () => {
     expect(cruzarFila(fila({ ean: '4006381333931' }), idx)).toMatchObject({ nivel: 'seguro', paso: '2_ean', productoId: 'p-hel' })
   })
 
-  it('3. SKU exacto contra el SKU de color de GoCelular (aunque el nombre del modelo difiera, cruza por model_code)', () => {
+  it('3. código exacto contra el SKU de color de GoCelular (aunque el nombre del modelo difiera, cruza por model_code)', () => {
     const idx = prepararIndicesCruce(catalogos({
       productos: [a36],
       modelosReplica: [{ model_code: 'SAM-A36-256', name: 'Galaxy A36 5G (256)' }],
@@ -81,7 +81,7 @@ describe('cascada de cruce', () => {
     expect(r).toMatchObject({ nivel: 'seguro', paso: '3_sku_color', productoId: 'p-a36', skuColor: 'SM-A366BLVAARO' })
   })
 
-  it('4. SKU exacto de un producto que este proveedor ya vende → seguro', () => {
+  it('4. código exacto de un producto que este proveedor ya vende → seguro', () => {
     const idx = prepararIndicesCruce(catalogos({ proveedorId: PROV_A, productos: [cableA] }))
     expect(cruzarFila(fila({ clave: '1001', codigo: '1001' }), idx)).toMatchObject({ nivel: 'seguro', paso: '4_codigo', productoId: 'p-cable-a' })
   })
@@ -104,7 +104,7 @@ describe('cascada de cruce', () => {
     expect(cruzarFila(fila({ clave: '1001', codigo: '1001' }), idx)).toMatchObject({ nivel: 'seguro', productoId: 'p-carg-b' })
   })
 
-  it('SKUs duplicados en el catálogo (00123 y 123) vendidos por este proveedor → ambiguo, no elige al azar', () => {
+  it('códigos duplicados en el catálogo (00123 y 123) vendidos por este proveedor → ambiguo, no elige al azar', () => {
     const p1 = { id: 'p1', codigo: '00123', nombre: 'Uno', plataforma: 'gocelular', proveedores: [PROV_B] }
     const p2 = { id: 'p2', codigo: '123', nombre: 'Dos', plataforma: 'gocelular', proveedores: [PROV_B] }
     const r = cruzarFila(fila({ clave: '123', codigo: '123' }), prepararIndicesCruce(catalogos({ productos: [p1, p2] })))
@@ -112,7 +112,7 @@ describe('cascada de cruce', () => {
     expect(r.candidatos.sort()).toEqual(['p1', 'p2'])
   })
 
-  it('SKU de dos productos de OTROS proveedores → ambiguo', () => {
+  it('código de dos productos de OTROS proveedores → ambiguo', () => {
     const p1 = { id: 'p1', codigo: '00123', nombre: 'Uno', plataforma: 'gocelular', proveedores: [PROV_A] }
     const p2 = { id: 'p2', codigo: '123', nombre: 'Dos', plataforma: 'gocelular', proveedores: [] }
     expect(cruzarFila(fila({ clave: '123', codigo: '123' }), prepararIndicesCruce(catalogos({ productos: [p1, p2] }))).nivel).toBe('ambiguo')
@@ -166,7 +166,7 @@ describe('cascada de cruce', () => {
     })
   })
 
-  it('se detiene en el primer acierto: la equivalencia gana al SKU', () => {
+  it('se detiene en el primer acierto: la equivalencia gana al código', () => {
     const idx = prepararIndicesCruce(catalogos({
       productos: [a36, cargadorB],
       equivalencias: [{ proveedor_id: PROV_B, clave_proveedor: '1001', producto_id: 'p-a36', sku_color: null }],
@@ -209,12 +209,12 @@ describe('correcciones de la revisión', () => {
     expect(r.nivel).not.toBe('seguro')
     expect(r.productoId).toBeNull()
   })
-  it('5: un producto de GoMarket con SKU que solo coincide por clave (sin ceros/guiones) tampoco cruza seguro', () => {
+  it('5: un producto de GoMarket con código que solo coincide por clave (sin ceros/guiones) tampoco cruza seguro', () => {
     const gm = { id: 'g1', codigo: '1001', nombre: 'Heladera', plataforma: 'gomarket', proveedores: [] }
     const idx = prepararIndicesCruce(catalogos({ productos: [gm], skusComercioReplica: [{ sku: '001001', ean: '4006381333931' }] }))
     expect(cruzarFila(fila({ clave: 'HEL300', codigo: 'HEL-300', ean: '4006381333931' }), idx).productoId).toBeNull()
   })
-  it('6: dos productos con el mismo SKU que reclaman el mismo modelo → ambiguo (no el primero)', () => {
+  it('6: dos productos con el mismo código que reclaman el mismo modelo → ambiguo (no el primero)', () => {
     const p1 = { id: 'p1', codigo: 'SAM-A36', nombre: 'Samsung A36', plataforma: 'gocelular', proveedores: [PROV_B] }
     const p2 = { id: 'p2', codigo: 'SAM-A36', nombre: 'Samsung A36 (dup)', plataforma: 'gocelular', proveedores: [PROV_B] }
     const idx = prepararIndicesCruce(catalogos({

@@ -25,12 +25,12 @@ describe('detectarFilaEncabezado', () => {
     expect(detectarFilaEncabezado([['a', 'b'], [1, 2], ['x', 3]])).toBeNull()
   })
   it('una fila con solo dos títulos no alcanza', () => {
-    expect(detectarFilaEncabezado([['SKU', 'Descripción', 'Otro'], ['SKU', 'Detalle', 'Costo']])).toBe(1)
+    expect(detectarFilaEncabezado([['Código', 'Descripción', 'Otro'], ['Código', 'Detalle', 'Costo']])).toBe(1)
   })
 })
 
 describe('proponerMapeo', () => {
-  it('reconoce sinónimos y acentos; EAN gana sobre SKU en "Cód. barras"', () => {
+  it('reconoce sinónimos y acentos; EAN gana sobre código en "Cód. barras"', () => {
     expect(proponerMapeo(conLogo[4])).toEqual({ codigo: 0, descripcion: 1, marca: 2, precio: 3, ean: 4 })
   })
   it('sku / detalle / costo / rubro / color / iva', () => {
@@ -43,7 +43,7 @@ describe('proponerMapeo', () => {
     expect(proponerMapeo(['Art', 'Producto', 'Neto'])).toEqual({ codigo: 0, descripcion: 1, precio: 2 })
   })
   it('cada campo se asigna una sola vez: la primera columna gana', () => {
-    expect(proponerMapeo(['SKU', 'Descripción', 'Precio lista', 'Precio oferta'])).toEqual({
+    expect(proponerMapeo(['Código', 'Descripción', 'Precio lista', 'Precio oferta'])).toEqual({
       codigo: 0, descripcion: 1, precio: 2,
     })
   })
@@ -51,19 +51,19 @@ describe('proponerMapeo', () => {
 
 describe('firmaEncabezados', () => {
   it('normaliza mayúsculas, acentos, espacios y vacíos finales', () => {
-    expect(firmaEncabezados([' SKU ', 'DESCRIPCIÓN', 'Precio  USD', null, ''])).toBe('codigo|descripcion|precio usd')
+    expect(firmaEncabezados([' Código ', 'DESCRIPCIÓN', 'Precio  USD', null, ''])).toBe('codigo|descripcion|precio usd')
     expect(firmaEncabezados(['codigo', 'descripcion', 'precio usd'])).toBe('codigo|descripcion|precio usd')
   })
   it('cambia si cambia el formato', () => {
-    expect(firmaEncabezados(['SKU', 'Precio', 'Descripción'])).not.toBe(firmaEncabezados(['SKU', 'Descripción', 'Precio']))
+    expect(firmaEncabezados(['Código', 'Precio', 'Descripción'])).not.toBe(firmaEncabezados(['Código', 'Descripción', 'Precio']))
   })
 })
 
 describe('elegirHoja', () => {
   it('propone la hoja con más filas con precio', () => {
     const portada = [['Bienvenidos'], ['Condiciones']]
-    const celulares = [['SKU', 'Descripción', 'Precio'], ['A', 'x', 10], ['B', 'y', 20]]
-    const accesorios = [['SKU', 'Descripción', 'Precio'], ['A', 'x', 10], ['B', 'y', 20], ['C', 'z', 30]]
+    const celulares = [['Código', 'Descripción', 'Precio'], ['A', 'x', 10], ['B', 'y', 20]]
+    const accesorios = [['Código', 'Descripción', 'Precio'], ['A', 'x', 10], ['B', 'y', 20], ['C', 'z', 30]]
     expect(elegirHoja([
       { nombre: 'Portada', matriz: portada },
       { nombre: 'Celulares', matriz: celulares },
@@ -78,7 +78,7 @@ describe('elegirHoja', () => {
 
 describe('extraerFilas', () => {
   const matriz: unknown[][] = [
-    ['SKU', 'Descripción', 'Precio'],
+    ['Código', 'Descripción', 'Precio'],
     ['CN-1', 'Cargador', 9000],
     [],
     ['LÍNEA BLANCA', null, null],
@@ -109,7 +109,7 @@ describe('extraerFilas', () => {
   })
   it('si el perfil tiene columna de categoría, manda la columna (la sección solo si la celda está vacía)', () => {
     const m: unknown[][] = [
-      ['SKU', 'Descripción', 'Precio', 'Rubro'],
+      ['Código', 'Descripción', 'Precio', 'Rubro'],
       ['LÍNEA BLANCA'],
       ['A', 'Heladera', 10, 'Heladeras'],
       ['B', 'Lavarropas', 20, null],
@@ -120,22 +120,22 @@ describe('extraerFilas', () => {
   it('guarda la fila original con los títulos como claves y los valores crudos', () => {
     expect(r.filas[0]).toMatchObject({
       codigo: 'CN-1', descripcion: 'Cargador', precio: 9000,
-      original: { 'SKU': 'CN-1', 'Descripción': 'Cargador', 'Precio': 9000 },
+      original: { 'Código': 'CN-1', 'Descripción': 'Cargador', 'Precio': 9000 },
     })
   })
-  it('una fila sin precio pero con SKU y descripción NO es sección (queda para marcar error)', () => {
-    const x = extraerFilas([['SKU', 'Descripción', 'Precio'], ['PH-LV8', 'Lavarropas', null]], 0, { codigo: 0, descripcion: 1, precio: 2 })
+  it('una fila sin precio pero con código y descripción NO es sección (queda para marcar error)', () => {
+    const x = extraerFilas([['Código', 'Descripción', 'Precio'], ['PH-LV8', 'Lavarropas', null]], 0, { codigo: 0, descripcion: 1, precio: 2 })
     expect(x.filas).toHaveLength(1)
   })
   it(`rechaza más de ${LIMITE_FILAS} filas de datos`, () => {
-    const m: unknown[][] = [['SKU', 'Descripción', 'Precio']]
+    const m: unknown[][] = [['Código', 'Descripción', 'Precio']]
     for (let i = 0; i < LIMITE_FILAS + 1; i++) m.push([`C${i}`, 'x', 1])
     const x = extraerFilas(m, 0, { codigo: 0, descripcion: 1, precio: 2 })
     expect(x.error).toMatch(/5\.000 filas/)
     expect(x.filas).toEqual([])
   })
   it('exactamente el límite pasa', () => {
-    const m: unknown[][] = [['SKU', 'Descripción', 'Precio']]
+    const m: unknown[][] = [['Código', 'Descripción', 'Precio']]
     for (let i = 0; i < LIMITE_FILAS; i++) m.push([`C${i}`, 'x', 1])
     expect(extraerFilas(m, 0, { codigo: 0, descripcion: 1, precio: 2 }).filas).toHaveLength(LIMITE_FILAS)
   })
@@ -144,7 +144,7 @@ describe('extraerFilas', () => {
 describe('correcciones de la revisión: sección vs. producto sin precio (8)', () => {
   const mapeo = { codigo: 0, descripcion: 1, precio: 2 }
   it('texto solo en la columna de DESCRIPCIÓN con precio vacío es un producto (Precio vacío), no una sección', () => {
-    const m = [['SKU', 'Descripción', 'Precio'], ['SECCIÓN', null, null], [null, 'Lavarropas 8kg', null], ['H1', 'Heladera', 1000]]
+    const m = [['Código', 'Descripción', 'Precio'], ['SECCIÓN', null, null], [null, 'Lavarropas 8kg', null], ['H1', 'Heladera', 1000]]
     const r = extraerFilas(m, 0, mapeo)
     expect(r.ignoradas).toEqual([{ fila: 2, motivo: 'seccion' }])
     expect(r.filas.map(f => f.descripcion)).toEqual(['Lavarropas 8kg', 'Heladera'])
