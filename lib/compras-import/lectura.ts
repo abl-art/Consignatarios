@@ -67,13 +67,13 @@ const SINONIMOS: [CampoColumna, string[]][] = [
 ]
 
 function sinAcentos(s: string): string {
-  return s.normalize('NFD').replace(/[̀-ͯ]/g, '')
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
 }
 
 /** Título normalizado: minúsculas, sin acentos, espacios unificados. */
 export function normalizarTitulo(valor: unknown): string {
   if (valor === null || valor === undefined) return ''
-  return sinAcentos(String(valor)).toLowerCase().replace(/[\s ]+/g, ' ').trim()
+  return sinAcentos(String(valor)).toLowerCase().replace(/[\s\u00a0]+/g, ' ').trim()
 }
 
 function tokens(titulo: string): string[] {
@@ -127,7 +127,7 @@ export function firmaEncabezados(encabezado: unknown[]): string {
 }
 
 function vacia(c: unknown): boolean {
-  return c === null || c === undefined || (typeof c === 'string' && c.replace(/[\s ​﻿]/g, '') === '')
+  return c === null || c === undefined || (typeof c === 'string' && c.replace(/[\s\u00a0\u200b\ufeff]/g, '') === '')
 }
 
 function pareceNumero(c: unknown): boolean {
@@ -165,7 +165,7 @@ function miles(n: number): string {
 
 function texto(c: unknown): string | null {
   if (vacia(c)) return null
-  return String(c).replace(/[\s ]+/g, ' ').trim()
+  return String(c).replace(/[\s\u00a0]+/g, ' ').trim()
 }
 
 /**
