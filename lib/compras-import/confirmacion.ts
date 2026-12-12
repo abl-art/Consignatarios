@@ -538,6 +538,34 @@ export function planConfirmacion(e: EntradaPlan): PlanConfirmacion {
 }
 
 // ---------------------------------------------------------------------------
+// Huella de la vista (lo que vio el usuario)
+// ---------------------------------------------------------------------------
+
+/**
+ * Huella corta de lo que decide la confirmación en cada fila: estado, cruce y
+ * destino de la clasificación. El navegador la manda con lo que vio y el
+ * servidor la compara con la vista que recalcula: si alguien cambió el
+ * catálogo o las reglas en el medio, no se confirma algo distinto de lo que se
+ * mostró. No es seguridad (el servidor nunca usa la vista del navegador), es
+ * "confirmás lo que viste". FNV-1a de 32 bits, isomorfa.
+ */
+export function huellaVista(filas: FilaVistaPrevia[]): string {
+  let h = 0x811c9dc5
+  const sumar = (s: string) => {
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i)
+      h = Math.imul(h, 0x01000193) >>> 0
+    }
+  }
+  for (const f of filas) {
+    const c = f.clasificacion
+    sumar([f.fila, f.estado, f.cruce.nivel, f.cruce.productoId ?? '', f.cruce.sugeridoId ?? '', c?.plataforma ?? '', c?.grupo ?? '', c?.categoriaId ?? ''].join('|'))
+    sumar('\n')
+  }
+  return `${filas.length}-${h.toString(16).padStart(8, '0')}`
+}
+
+// ---------------------------------------------------------------------------
 // Planilla "Descargar altas pendientes" (5.4, flag apagado)
 // ---------------------------------------------------------------------------
 

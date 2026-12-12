@@ -8,6 +8,7 @@ import {
   claveSku,
   esKitSeguridad,
   filasPlanillaAltas,
+  huellaVista,
   nombreSugerido,
   planConfirmacion,
   skuCelular,
@@ -315,6 +316,21 @@ describe('planConfirmacion: reintento de una importación a medias', () => {
     })
     expect(p.bloqueos).toEqual([])
     expect(p.altas[0]).toMatchObject({ yaPendiente: true })
+  })
+})
+
+describe('huellaVista (lo que vio el usuario contra lo que recalcula el servidor)', () => {
+  it('igual con la misma vista; cambia si cambia el estado, el cruce o la clasificación', () => {
+    const base = [fila(1), fila(2, { cruce: seguro('p-1'), estado: 'sin_cambios' })]
+    const h = huellaVista(base)
+    expect(huellaVista([fila(1), fila(2, { cruce: seguro('p-1'), estado: 'sin_cambios' })])).toBe(h)
+    expect(huellaVista([fila(1, { estado: 'error' }), base[1]])).not.toBe(h)
+    expect(huellaVista([fila(1), fila(2, { cruce: seguro('p-2'), estado: 'sin_cambios' })])).not.toBe(h)
+    expect(huellaVista([fila(1, { clasificacion: verde({ plataforma: 'gomarket', grupo: null, categoriaId: '13' }) }), base[1]])).not.toBe(h)
+    expect(huellaVista([base[0]])).not.toBe(h)
+  })
+  it('no depende de la confianza ni del motivo de la clasificación', () => {
+    expect(huellaVista([fila(1, { clasificacion: verde({ confianza: 100, motivo: 'x', origen: 'correccion' }) })])).toBe(huellaVista([fila(1)]))
   })
 })
 
