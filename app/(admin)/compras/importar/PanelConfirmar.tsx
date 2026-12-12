@@ -3,7 +3,8 @@
 import { useId } from 'react'
 import type { ErrorConfirmacion, ResultadoConfirmacion } from '@/lib/actions/compras-import'
 import type { PlanConfirmacion } from '@/lib/compras-import/confirmacion'
-import { lineasResumen } from '@/lib/compras-import/pantalla'
+import { lineasCostos, lineasResumen } from '@/lib/compras-import/pantalla'
+import type { ResumenCostos } from '@/lib/compras-import/costos'
 
 function fechaHora(iso: string | null): string {
   if (!iso) return ''
@@ -16,6 +17,7 @@ const TIPO: Record<string, string> = { gomarket: 'GoMarket', kit: 'Kit de Seguri
 /** Resumen antes de confirmar (4.3), botón Confirmar y resultado. */
 export default function PanelConfirmar({
   plan,
+  costos,
   bloqueosGenerales,
   filasConBloqueo,
   erroresUI,
@@ -27,6 +29,8 @@ export default function PanelConfirmar({
   onActualizar,
 }: {
   plan: PlanConfirmacion
+  /** Paso 3b: costos que se aplican al confirmar; null = flag apagado */
+  costos: ResumenCostos | null
   bloqueosGenerales: string[]
   filasConBloqueo: number
   erroresUI: string[]
@@ -55,7 +59,7 @@ export default function PanelConfirmar({
             <li>Productos nuevos en el catálogo: {(c.productos_nuevos ?? 0).toLocaleString('es-AR')}.</li>
             <li>Altas pendientes de GoMarket y Kits de Seguridad: {(c.altas_pendientes ?? 0).toLocaleString('es-AR')}.</li>
             <li>Cruces confirmados guardados: {(c.equivalencias ?? 0).toLocaleString('es-AR')}.</li>
-            <li>Los costos no cambiaron.</li>
+            {resultado.costos ? lineasCostos(resultado.costos, 'despues').map(l => <li key={l}>{l}</li>) : <li>Los costos no cambiaron.</li>}
           </ul>
         )}
         {resultado.productosCreados.length > 0 && (
@@ -93,7 +97,7 @@ export default function PanelConfirmar({
       <div className="text-sm text-gray-800">
         <p className="font-medium">Vas a:</p>
         <ul className="list-disc pl-5 space-y-0.5">
-          {lineasResumen(plan).map(l => <li key={l}>{l}</li>)}
+          {lineasResumen(plan, costos).map(l => <li key={l}>{l}</li>)}
         </ul>
       </div>
 

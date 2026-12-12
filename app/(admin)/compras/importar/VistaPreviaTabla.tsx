@@ -37,6 +37,7 @@ import {
   skuSugerido,
   type PlanFila,
 } from '@/lib/compras-import/confirmacion'
+import { planCostos } from '@/lib/compras-import/costos'
 import PanelConfirmar from './PanelConfirmar'
 import {
   etiquetaDestino,
@@ -62,7 +63,7 @@ function fecha(iso: string): string {
 
 function Candado() {
   return (
-    <span className="inline-flex items-center text-violet-700" title="Este modelo tiene un bono: su costo no se actualiza solo.">
+    <span className="inline-flex items-center text-violet-700" title="Este modelo tiene bono: al cambiar su costo, el precio de la tienda puede actualizarse solo cuando el bono arranque o venza.">
       <svg aria-hidden="true" className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
       </svg>
@@ -328,6 +329,12 @@ export default function VistaPreviaTabla({
       }),
     [filasVista, vista.avisos, vista.bloqueaConfirmar, vista.errorGeneral, decisiones, resultado.codigosCatalogo],
   )
+  // Paso 3b (flag): los mismos costos que escribe el servidor, para «Vas a:»
+  const conCostos = !!resultado.costos?.habilitado
+  const costos = useMemo(
+    () => (conCostos ? planCostos({ vista: { filas: filasVista, modelos: vista.modelos }, plan, sinBonos: !!resultado.costos?.sinBonos }).resumen : null),
+    [conCostos, filasVista, vista.modelos, plan, resultado.costos?.sinBonos],
+  )
   const bloqueos = useMemo(() => bloqueosDeFila(plan.bloqueos), [plan.bloqueos])
   const planPorFila = useMemo(() => new Map<number, PlanFila>(plan.filas.map(p => [p.fila, p])), [plan.filas])
   const cambiar = (fila: number, p: Partial<DecisionUI>) => {
@@ -337,7 +344,7 @@ export default function VistaPreviaTabla({
 
   async function confirmarLista() {
     if (!plan.puedeConfirmar || erroresUI.length || confirmar.desactualizada) return
-    const input = { ...confirmar.cuerpo, archivoNombre: confirmar.archivoNombre, perfilId: confirmar.perfilId, decisiones, huellaVista: huellaVista(filasVista) }
+    const input = { ...confirmar.cuerpo, archivoNombre: confirmar.archivoNombre, perfilId: confirmar.perfilId, decisiones, huellaVista: huellaVista(filasVista, conCostos ? vista.modelos : undefined) }
     const tam = errorTamanoVistaPrevia(input)
     if (tam) { setErrorConf({ error: tam }); return }
     setConfirmando(true)
@@ -358,7 +365,6 @@ export default function VistaPreviaTabla({
 
   const cambian = vista.modelos.filter(m => m.cambia)
   const porCotizacion = cambian.filter(m => m.porCotizacion).length
-  const conBonoSinAplicar = vista.modelos.filter(m => m.conBono && !m.cambia).length
 
   function elegirEstado(e: EstadoFila) {
     setEstado(actual => (actual === e ? null : e))
@@ -486,11 +492,10 @@ export default function VistaPreviaTabla({
         </span>
       </div>
 
-      {(cambian.length > 0 || conBonoSinAplicar > 0) && (
+      {!conCostos && cambian.length > 0 && (
         <p className="text-xs text-gray-500">
-          Confirmar todavía no toca costos. Cuando se habilite aplicar costos (paso siguiente): {cambian.length} costos de modelo cambiarían
+          Confirmar todavía no toca costos. Cuando se habilite aplicar costos: {cambian.length} costos de modelo cambiarían
           {porCotizacion > 0 ? `, ${porCotizacion} solo por la cotización` : ''}.
-          {conBonoSinAplicar > 0 ? ` ${conBonoSinAplicar} modelos con bono quedan sin aplicar.` : ''}
         </p>
       )}
 
@@ -630,6 +635,7 @@ export default function VistaPreviaTabla({
 
       <PanelConfirmar
         plan={plan}
+        costos={costos}
         bloqueosGenerales={bloqueos.generales}
         filasConBloqueo={bloqueos.porFila.size}
         erroresUI={erroresUI}
