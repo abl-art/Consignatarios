@@ -43,6 +43,15 @@ describe('syncProductosGomarket', () => {
     expect(oculto('p-act')).toBe(false)
   })
 
+  it('vuelve a mostrar los que tienen alta pendiente o enviada y quedaron ocultos (los ocultó un deploy viejo, 12/12/2026); no los demás ocultos', async () => {
+    sb().db.compras_productos = [
+      prod('p-pend', 'PH-PEND', { oculto: true }), prod('p-env', 'PH-ENV', { oculto: true }), prod('p-conf', 'PH-CONF', { oculto: true }),
+      prod('p-act', 'ACTIVO-1', { nombre: 'Activo' }),
+    ]
+    await syncProductosGomarket()
+    expect([oculto('p-pend'), oculto('p-env'), oculto('p-conf')]).toEqual([false, false, true])
+  })
+
   it('lee las altas de a páginas (más de 1000)', async () => {
     sb().db.compras_altas = [
       ...Array.from({ length: 1000 }, (_, i) => alta(`X-${i}`, 'pendiente')),

@@ -23,6 +23,7 @@ export interface PlanSyncGomarket {
   nuevos: { codigo: string; nombre: string; categoria: string; plataforma: 'gomarket' }[]
   actualizar: { id: string; nombre: string; categoria: string; oculto: boolean }[]
   ocultar: string[] // ids
+  reactivar: string[] // ids: ocultos con alta de GoMarket pendiente o enviada
 }
 
 // Un SKU sin categoría cae en la genérica hasta que la tengan asignada en GOmarket
@@ -39,6 +40,12 @@ export const CATEGORIA_GOMARKET_DEFAULT = 'GOmarket'
  * estén activos en GOmarket — los productos creados desde Compras > Importar
  * con su alta de GoMarket pendiente o enviada (todavía no existen allá).
  * Sin él, el comportamiento es el de siempre.
+ *
+ * `reactivar` (12/12/2026): un protegido que quedó oculto se vuelve a mostrar.
+ * Pasó en producción: un deploy anterior, sin la protección, siguió atendiendo
+ * un pedido y ocultó productos recién importados; sin esto quedaban ocultos
+ * para siempre. Costo: mientras el alta esté pendiente, ocultarlo a mano no
+ * dura.
  */
 export function planSyncGomarket(
   catalogo: SkuGomarket[],
@@ -65,7 +72,11 @@ export function planSyncGomarket(
     .filter(p => !activos.has(p.codigo) && !p.oculto && !protegidos?.has(p.codigo))
     .map(p => p.id)
 
-  return { nuevos, actualizar, ocultar }
+  const reactivar = existentes
+    .filter(p => p.oculto && !activos.has(p.codigo) && !!protegidos?.has(p.codigo))
+    .map(p => p.id)
+
+  return { nuevos, actualizar, ocultar, reactivar }
 }
 
 export function nombreSkuGomarket(productName: string, variantName: string | null): string {

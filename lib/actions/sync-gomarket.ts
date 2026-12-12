@@ -42,6 +42,9 @@ export async function syncProductosGomarket() {
   if (plan.ocultar.length > 0) {
     await supabase.from('compras_productos').update({ oculto: true }).in('id', plan.ocultar)
   }
+  if (plan.reactivar.length > 0) {
+    await supabase.from('compras_productos').update({ oculto: false }).in('id', plan.reactivar)
+  }
 }
 
 /** SKU de las altas de GoMarket pendientes o enviadas (de a 1000: PostgREST corta ahí). null = no se pudieron leer. */

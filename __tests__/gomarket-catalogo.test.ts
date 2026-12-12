@@ -85,4 +85,22 @@ describe('planSyncGomarket con altas pendientes de GoMarket (cambio del 12/12/20
     expect(plan.actualizar).toEqual([{ id: '1', nombre: 'Heladera Philco 300 L', categoria: 'Línea blanca', oculto: false }])
     expect(plan.ocultar).toEqual([])
   })
+
+  // Caso real del 12/12/2026: un deploy anterior (sin esta protección) siguió
+  // atendiendo un pedido y ocultó los 4 TV BGH recién importados.
+  it('vuelve a mostrar un producto con alta pendiente que quedó oculto; no toca un oculto sin alta', () => {
+    const plan = planSyncGomarket(
+      [sku('OTRO', 'Otro')],
+      [prod('1', 'PNE040288', 'TV 32 BGH', 'TV, sonido y electrónicos', true), prod('2', 'BAJA-1', 'Dado de baja', 'Electro', true), prod('3', 'OTRO', 'Otro')],
+      new Set(['PNE040288']),
+    )
+    expect(plan.reactivar).toEqual(['1'])
+    expect(plan.ocultar).toEqual([])
+    expect(plan.actualizar).toEqual([])
+  })
+
+  it('sin protegidos no reactiva nada', () => {
+    const plan = planSyncGomarket([sku('OTRO', 'Otro')], [prod('1', 'X', 'X', 'Electro', true), prod('3', 'OTRO', 'Otro')])
+    expect(plan.reactivar).toEqual([])
+  })
 })
