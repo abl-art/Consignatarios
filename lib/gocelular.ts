@@ -4155,3 +4155,34 @@ export const fetchPendientesGomarket = cachear(fetchPendientesGomarketLive, 'pen
 export const fetchPreciosListingGomarket = cachear(fetchPreciosListingGomarketLive, 'precios-listing-gomarket', UNA_HORA)
 export const fetchAsns = cachear(fetchAsnsLive, 'asns', CINCO_MIN)
 export const fetchOrdenesPreparacion = cachear(fetchOrdenesPreparacionLive, 'ordenes-preparacion', CINCO_MIN)
+
+// ---------------------------------------------------------------------------
+// Compras > Importar lista: catálogo de la réplica para el cruce de SKU (5.2).
+// Una consulta por tabla, solo lectura, cacheado 10 minutos. null = sin réplica
+// configurada. Los SKU van todos (activos o no: un SKU dado de baja sigue
+// identificando al mismo modelo); los modelos, solo activos.
+// ---------------------------------------------------------------------------
+export interface CatalogoReplicaCompras {
+  modelos: { model_code: string; name: string }[]
+  skusColor: { sku: string; ean: string | null; model_code: string }[]
+  skusComercio: { sku: string; ean: string | null }[]
+}
+
+async function fetchCatalogoReplicaComprasLive(): Promise<CatalogoReplicaCompras | null> {
+  const pool = getPool()
+  if (!pool) return null
+  const [modelos, skusColor, skusComercio] = await Promise.all([
+    pool.query<{ model_code: string; name: string }>(
+      `SELECT model_code, name FROM device_models WHERE active = true AND model_code IS NOT NULL`,
+    ),
+    pool.query<{ sku: string; ean: string | null; model_code: string }>(
+      `SELECT sku, ean, model_code FROM device_model_skus WHERE sku IS NOT NULL AND model_code IS NOT NULL`,
+    ),
+    pool.query<{ sku: string; ean: string | null }>(
+      `SELECT sku, ean FROM commerce_skus WHERE sku IS NOT NULL`,
+    ),
+  ])
+  return { modelos: modelos.rows, skusColor: skusColor.rows, skusComercio: skusComercio.rows }
+}
+
+export const fetchCatalogoReplicaCompras = cachear(fetchCatalogoReplicaComprasLive, 'catalogo-replica-compras', DIEZ_MIN)
