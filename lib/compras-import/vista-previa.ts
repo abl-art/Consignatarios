@@ -215,7 +215,7 @@ export function armarVistaPrevia(e: EntradaVistaPrevia): VistaPrevia {
     const alic = leerAlicuota(f.alicuota_iva) ?? alicuotaIva
     const neto = p.precio !== null ? netoDeIva(p.precio, incluyeIva, alic) : null
     const costoPesos = neto !== null ? costoEnPesos(neto, moneda, cotizacion) : null
-    if (!cod.codigo && !descripcion && !cod.error) motivos.push('Falta código y descripción')
+    if (!cod.codigo && !descripcion && !cod.error) motivos.push('Falta SKU y descripción')
 
     const clave = claveFila(cod.codigo, descripcion, color)
     return {
@@ -264,7 +264,7 @@ export function armarVistaPrevia(e: EntradaVistaPrevia): VistaPrevia {
     if (d?.rol === 'principal') avisos.push(`repetido en filas ${listaFilas([n.cruda.fila, ...d.otras])}`)
     if (d?.rol === 'conflicto') {
       const todas = [n.cruda.fila, ...d.otras].sort((a, b) => a - b).map(x => `fila ${x}`)
-      const que = n.codigo ? 'Código' : 'Producto'
+      const que = n.codigo ? 'SKU' : 'Producto'
       motivos.push(`${que} repetido en la lista con dos precios distintos (${listaFilas(todas)})`)
     }
 

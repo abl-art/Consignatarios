@@ -281,7 +281,7 @@ export function cruzarFila(fila: FilaParaCruce, idx: IndicesCruce): ResultadoCru
     const ids = [...(idx.porCodigo.get(claveCodigo) ?? [])]
     const propios = ids.filter(id => idx.productos.get(id)?.proveedores.includes(idx.proveedorId))
     if (propios.length > 1) return ambiguo('4_codigo', propios)
-    if (propios.length === 1) return seguro('4_codigo', propios[0], 'Mismo código que un producto que este proveedor ya vende')
+    if (propios.length === 1) return seguro('4_codigo', propios[0], 'Mismo SKU que un producto que este proveedor ya vende')
     if (ids.length > 1) return ambiguo('4_codigo_otro_proveedor', ids)
     if (ids.length === 1) {
       const noSeParecen = !nombresSeParecen(fila.descripcion, nombre(ids[0]))
@@ -291,7 +291,7 @@ export function cruzarFila(fila: FilaParaCruce, idx: IndicesCruce): ResultadoCru
         paso: '4_codigo_otro_proveedor',
         sugeridoId: ids[0],
         nombresNoSeParecen: noSeParecen,
-        motivo: `¿Es este? «${nombre(ids[0])}» tiene el mismo código pero lo vende otro proveedor` +
+        motivo: `¿Es este? «${nombre(ids[0])}» tiene el mismo SKU pero lo vende otro proveedor` +
           (noSeParecen ? ' (los nombres no se parecen)' : ''),
       }
     }

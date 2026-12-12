@@ -66,7 +66,7 @@ function CeldaPrecio({ f }: { f: FilaVistaPrevia }) {
           <Variacion pct={f.variacionPct} />
         </p>
       ) : f.comparadoContra === 'costo_pesos' && f.precioAnterior !== null ? (
-        <p title="No hay lista anterior de este proveedor para este código: se compara contra el costo en pesos cargado">
+        <p title="No hay lista anterior de este proveedor para este SKU: se compara contra el costo en pesos cargado">
           <span className="text-gray-500">{precioAr(f.precioAnterior, 'ARS')}</span> → <span className="text-gray-900 font-medium">{precioAr(p.costoPesos, 'ARS')}</span>{' '}
           <Variacion pct={f.variacionPct} />
         </p>
@@ -171,7 +171,7 @@ export default function VistaPreviaTabla({
             type="search"
             value={busqueda}
             onChange={e => { setBusqueda(e.target.value); setPagina(1) }}
-            placeholder="Buscar por descripción, código o producto…"
+            placeholder="Buscar por descripción, SKU o producto…"
             className="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
         </div>

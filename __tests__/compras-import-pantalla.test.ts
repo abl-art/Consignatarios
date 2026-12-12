@@ -39,7 +39,7 @@ describe('filtrarFilas', () => {
   it('por estado', () => {
     expect(filtrarFilas(filas, 'error', '').map(x => x.fila)).toEqual([4])
   })
-  it('busca sin acentos ni mayúsculas, todas las palabras, en código y categoría', () => {
+  it('busca sin acentos ni mayúsculas, todas las palabras, en SKU y categoría', () => {
     expect(filtrarFilas(filas, null, 'linea blanca').map(x => x.fila)).toEqual([4])
     expect(filtrarFilas(filas, null, '1001').map(x => x.fila)).toEqual([3])
     expect(filtrarFilas(filas, null, 'cable heladera')).toHaveLength(0)
@@ -77,7 +77,7 @@ describe('formato', () => {
 })
 
 describe('detectarHojaYPerfil', () => {
-  const lista = [['Lista'], ['Código', 'Descripción', 'Precio'], ['A', 'X', 1]]
+  const lista = [['Lista'], ['SKU', 'Descripción', 'Precio'], ['A', 'X', 1]]
   const otra = [['nada']]
   const firma = 'codigo|descripcion|precio'
 

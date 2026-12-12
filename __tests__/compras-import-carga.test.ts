@@ -27,7 +27,7 @@ const entrada = (p: Record<string, unknown> = {}) => ({
 })
 
 describe('esTablaFaltante', () => {
-  it('reconoce tabla inexistente por código de Postgres o de PostgREST', () => {
+  it('reconoce tabla inexistente por SKU de Postgres o de PostgREST', () => {
     expect(esTablaFaltante({ code: '42P01', message: 'relation "x" does not exist' })).toBe(true)
     expect(esTablaFaltante({ code: 'PGRST205', message: "Could not find the table 'public.x' in the schema cache" })).toBe(true)
     expect(esTablaFaltante({ message: 'Could not find the table public.x in the schema cache' })).toBe(true)
@@ -154,7 +154,7 @@ describe('validarPerfil', () => {
     const r = validarPerfil(perfil())
     expect(r).toMatchObject({ ok: true, valor: { columnas: { codigo: 0, descripcion: 1, precio: 2 }, moneda: 'USD', alicuotaIva: 10.5 } })
   })
-  it('el código puede faltar (supuesto S1)', () => {
+  it('el SKU puede faltar (supuesto S1)', () => {
     expect(validarPerfil(perfil({ columnas: { descripcion: 0, precio: 1 } })).ok).toBe(true)
   })
   it.each([

@@ -478,7 +478,7 @@ export default function ModelosClient({
             type="text"
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
-            placeholder="Buscar producto por nombre o código…"
+            placeholder="Buscar producto por nombre o SKU…"
             className="w-full pl-9 pr-8 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
           {busqueda && (

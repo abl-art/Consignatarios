@@ -16,7 +16,7 @@ export interface ConfigLista {
 
 const OPCIONES: { valor: CampoColumna | ''; label: string }[] = [
   { valor: '', label: 'Ignorar' },
-  { valor: 'codigo', label: 'Código' },
+  { valor: 'codigo', label: 'SKU' },
   { valor: 'descripcion', label: 'Descripción' },
   { valor: 'precio', label: 'Precio' },
   { valor: 'marca', label: 'Marca' },

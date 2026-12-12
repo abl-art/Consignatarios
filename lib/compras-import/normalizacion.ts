@@ -43,13 +43,13 @@ function celdaATexto(valor: unknown): { texto: string | null; perdido: boolean }
 export function codigoMostrado(valor: unknown): { codigo: string | null; error: string | null } {
   const { texto, perdido } = celdaATexto(valor)
   if (perdido) {
-    return { codigo: null, error: `Código en notación científica o con dígitos perdidos (${String(valor)}): corregí la celda en el Excel` }
+    return { codigo: null, error: `SKU en notación científica o con dígitos perdidos (${String(valor)}): corregí la celda en el Excel` }
   }
   if (texto === null) return { codigo: null, error: null }
   const limpio = texto.replace(INVISIBLES, ' ').replace(/ +/g, ' ').trim().toUpperCase()
   if (limpio === '') return { codigo: null, error: null }
   if (CIENTIFICO.test(limpio)) {
-    return { codigo: null, error: `Código en notación científica (${limpio}): se perdieron dígitos, corregí la celda en el Excel` }
+    return { codigo: null, error: `SKU en notación científica (${limpio}): se perdieron dígitos, corregí la celda en el Excel` }
   }
   return { codigo: limpio, error: null }
 }
