@@ -307,10 +307,20 @@ export function lineasResumen(plan: Pick<PlanConfirmacion, 'resumen'>): string[]
       ? 'Registrar la fila de la lista: la próxima lista de este proveedor se compara contra esta.'
       : `Registrar las ${r.filas.toLocaleString('es-AR')} filas de la lista: la próxima lista de este proveedor se compara contra esta.`,
   )
-  if (r.productosNuevos) out.push(`Dar de alta ${plural(r.productosNuevos, 'producto nuevo', 'productos nuevos')} en el catálogo (GoCelular).`)
+  const gm = r.productosGomarket
+  const gc = r.productosNuevos - gm
+  if (gc) out.push(`Dar de alta ${plural(gc, 'producto nuevo', 'productos nuevos')} en el catálogo (GoCelular).`)
+  // Cambio del 12/12/2026 (Emiliano): GoMarket se crea en 360 y queda pendiente allá (aviso, no freno)
+  if (gm) {
+    out.push(
+      gm === 1
+        ? 'Dar de alta 1 producto de GoMarket en 360 para poder pedirlo: queda pendiente de crear en GoMarket.'
+        : `Dar de alta ${plural(gm, 'producto', 'productos')} de GoMarket en 360 para poder pedirlos: quedan pendientes de crear en GoMarket.`,
+    )
+  }
   if (r.altasPendientes) {
     out.push(
-      `Dejar ${plural(r.altasPendientes, 'alta pendiente', 'altas pendientes')} de GoMarket o Kits de Seguridad: se crean en el catálogo cuando existan allá` +
+      `Dejar ${plural(r.altasPendientes, 'alta pendiente', 'altas pendientes')} de Kits de Seguridad: se crean en el catálogo cuando existan en GoCelular` +
         (r.altasYaPendientes ? ` (${plural(r.altasYaPendientes, 'ya estaba pendiente', 'ya estaban pendientes')}).` : '.'),
     )
   } else if (r.altasYaPendientes) {

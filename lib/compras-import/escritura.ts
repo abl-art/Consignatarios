@@ -149,7 +149,7 @@ export function neutralizarSugeridosPropios(vista: VistaPrevia, propios: Set<str
  */
 export function enriquecerAltas(altas: AltaExistente[], importacionId: string, idsCatalogo: Set<string>): AltaExistente[] {
   return altas.map(a => {
-    if (a.producto_id || a.importacion_id !== importacionId || a.plataforma !== 'gocelular') return a
+    if (a.producto_id || a.importacion_id !== importacionId) return a
     const id = idProductoNuevo(importacionId, a.sku)
     return idsCatalogo.has(id) ? { ...a, producto_id: id } : a
   })
@@ -172,7 +172,9 @@ export function contadoresConfirmacion(vista: VistaPrevia, plan: PlanConfirmacio
     elegidas: r.elegidas,
     unidades: r.unidades,
     productos_nuevos: r.productosNuevos,
-    altas_pendientes: r.altasPendientes,
+    pendientes_gomarket: r.productosGomarket,
+    // Lo que falta crear afuera: kits y productos de GoMarket (estos ya están en 360)
+    altas_pendientes: r.altasPendientes + r.productosGomarket,
     altas_ya_pendientes: r.altasYaPendientes,
     equivalencias: r.equivalencias,
     existentes: r.existentes,
@@ -266,21 +268,26 @@ export function filasImportacion(x: {
   return out
 }
 
-/** compras_productos: los mismos campos que agregarProducto (lib/actions/compras.ts) + el id determinístico. */
+/**
+ * compras_productos: los mismos campos que agregarProducto (lib/actions/compras.ts) + el id determinístico.
+ * GoMarket: la forma de planSyncGomarket (codigo = SKU, categoria = nombre de
+ * la categoría de GoMarket); cuando el SKU exista allá, el sync lo encuentra
+ * por codigo y lo actualiza en vez de duplicarlo.
+ */
 export function filaProductoNuevo(p: ProductoACrear, id: string) {
-  return { id, codigo: p.sku, nombre: p.nombre, categoria: p.categoria, plataforma: 'gocelular' as const, ean: p.ean?.trim() || null }
+  return { id, codigo: p.sku, nombre: p.nombre, categoria: p.categoria, plataforma: p.plataforma, ean: p.ean?.trim() || null }
 }
 
 export function filaExtra(p: ProductoACrear, id: string, ahora: string) {
   return { producto_id: id, grupo: p.grupo, confianza: p.confianza, origen: p.origen, clave_modelo: p.claveModelo, updated_at: ahora }
 }
 
-/** compras_altas: una por plataforma + SKU, en estado pendiente. producto_id se completa después (GoCelular) o en la conciliación. */
+/** compras_altas: una por plataforma + SKU, en estado pendiente. producto_id se completa después (productos de GoCelular y GoMarket); los kits quedan sin producto. */
 export function filaAlta(
   x: ProductoACrear | AltaACrear,
   ctx: { importacionId: string; proveedorId: string; proveedorNombre: string | null; ahora: string },
 ) {
-  const tipo = 'tipo' in x ? x.tipo : 'producto'
+  const tipo = 'tipo' in x ? x.tipo : x.plataforma === 'gomarket' ? 'gomarket' : 'producto'
   const colores = x.colores
   const textos = [...new Set(colores.map(c => c.color).filter((c): c is string => !!c))]
   return {
@@ -296,7 +303,7 @@ export function filaAlta(
       tipo,
       nombre: x.nombre,
       categoria: x.categoria,
-      categoria_id: 'categoriaId' in x ? x.categoriaId : null,
+      categoria_id: x.categoriaId,
       grupo: x.grupo,
       codigos_proveedor: colores.map(c => c.codigo).filter((c): c is string => !!c),
       descripcion_proveedor: [...new Set(colores.map(c => c.descripcion))].join(' / '),

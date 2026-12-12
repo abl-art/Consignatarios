@@ -9,11 +9,13 @@
 //   - elegida = cantidad > 0 o tildada (decisión 2: solo se da de alta lo que se compra);
 //   - un «¿es este?» / sugerido confirmado → equivalencia (se compre o no);
 //   - elegida y ya cruzada → no se crea nada;
-//   - elegida y nueva → producto local (GoCelular, salvo Kits de Seguridad) o
-//     alta pendiente (GoMarket y kits: no nacen en compras_productos, 5.4).
+//   - elegida y nueva → producto en 360 (GoCelular y, desde el 12/12/2026 a
+//     pedido de Emiliano, también GoMarket: queda además pendiente de crear en
+//     GoMarket) o alta pendiente sin producto (Kits de Seguridad, 5.4).
 // No decide nada de costos: compras_precios es el paso 3b.
 
 import { categoriaAccesorio } from '@/lib/categoria-accesorio'
+import { CATEGORIA_GOMARKET_DEFAULT } from '@/lib/gomarket-catalogo'
 import type { ClasificacionFila, Grupo } from './clasificacion'
 import type { FilaVistaPrevia, VistaPrevia } from './vista-previa'
 import type { Plataforma } from './tipos'
@@ -216,7 +218,7 @@ export function categoriaSugerida(grupo: Grupo, descripcion: string): CategoriaG
   return c === 'smartwatch' ? 'Smartwatches' : c === 'auricular' ? 'Auriculares' : c === 'parlante' ? 'Parlantes' : 'Accesorios'
 }
 
-/** Kits de Seguridad (KS-*): como GoMarket, no se crean en compras_productos (syncKitsGocelular los ocultaría para siempre, 5.4). */
+/** Kits de Seguridad (KS-*): no se crean en compras_productos (syncKitsGocelular los ocultaría para siempre, 5.4). */
 export function esKitSeguridad(codigo: string | null, descripcion: string): boolean {
   if ((codigo ?? '').trim().toUpperCase().startsWith('KS-')) return true
   return /\bkits?\s+(de\s+)?seguridad\b/.test(plano(descripcion))
@@ -241,8 +243,8 @@ export type AccionFila =
   | 'ninguna'          // no se compra y no hay cruce que guardar
   | 'existente'        // se compra y ya está en el catálogo
   | 'equivalencia'     // se confirmó el cruce sugerido (y no hace falta más)
-  | 'crear_producto'   // producto local nuevo (GoCelular, no kit)
-  | 'alta_pendiente'   // GoMarket o kit: solo compras_altas
+  | 'crear_producto'   // producto nuevo en 360 (GoCelular no kit, o GoMarket)
+  | 'alta_pendiente'   // kit: solo compras_altas
   | 'bloqueada'
 
 export interface PlanFila {
@@ -277,10 +279,15 @@ interface GrupoNuevo {
 }
 
 export interface ProductoACrear extends GrupoNuevo {
-  plataforma: 'gocelular'
+  /** GoMarket desde el 12/12/2026: se crea en 360 y queda pendiente de crear en GoMarket */
+  plataforma: Plataforma
   nombre: string
-  categoria: CategoriaGocelular
-  grupo: Grupo
+  /** GoCelular: categoría fina (CATEGORIAS_GOCELULAR); GoMarket: el NOMBRE de su categoría (como lo escribe planSyncGomarket) */
+  categoria: string
+  /** Solo GoMarket */
+  categoriaId: string | null
+  /** null en GoMarket (compras_producto_extra.grupo es Celulares / Addons) */
+  grupo: Grupo | null
   ean: string | null
   confianza: number | null
   origen: string | null
@@ -290,6 +297,7 @@ export interface ProductoACrear extends GrupoNuevo {
   productoExistente: string | null
 }
 
+/** Solo Kits de Seguridad (los de GoMarket son ProductoACrear desde el 12/12/2026) */
 export interface AltaACrear extends GrupoNuevo {
   tipo: 'gomarket' | 'kit'
   plataforma: Plataforma
@@ -350,7 +358,11 @@ export interface ResumenConfirmacion {
   filas: number
   elegidas: number
   unidades: number
+  /** Productos que se crean en 360 (GoCelular y GoMarket) */
   productosNuevos: number
+  /** De esos, los de GoMarket: quedan pendientes de crear en GoMarket */
+  productosGomarket: number
+  /** Altas sin producto (Kits de Seguridad) */
   altasPendientes: number
   altasYaPendientes: number
   equivalencias: number
@@ -441,13 +453,13 @@ export function planConfirmacion(e: EntradaPlan): PlanConfirmacion {
     const plataforma: Plataforma = tipo === 'gomarket' ? 'gomarket' : 'gocelular'
     const existente = altasExist.get(`${plataforma}|${k}`)
     const deEstaImportacion = !!existente && !!e.importacionId && existente.importacion_id === e.importacionId
-    const reanuda = tipo === 'producto' && deEstaImportacion ? existente?.producto_id ?? null : null
+    const reanuda = tipo !== 'kit' && deEstaImportacion ? existente?.producto_id ?? null : null
 
     if (codigos.has(k) && !reanuda) {
       bloquear(`ya existe un producto con el SKU ${sku}. Si es el mismo, cruzalo; si no, usá otro SKU.`)
       continue
     }
-    if (tipo === 'producto' && existente && !deEstaImportacion) {
+    if (tipo !== 'kit' && existente && !deEstaImportacion) {
       bloquear(`el SKU ${sku} ya tiene un alta pendiente de otra importación.`)
       continue
     }
@@ -460,7 +472,7 @@ export function planConfirmacion(e: EntradaPlan): PlanConfirmacion {
       }
     }
     pf.sku = sku
-    pf.accion = tipo === 'producto' ? 'crear_producto' : 'alta_pendiente'
+    pf.accion = tipo === 'kit' ? 'alta_pendiente' : 'crear_producto'
     candidatos.push({ f, pf, cl, tipo, plataforma, grupo, sku, k, nombre, categoria, reanuda, yaPendiente: !!existente && !deEstaImportacion })
   }
 
@@ -490,9 +502,13 @@ export function planConfirmacion(e: EntradaPlan): PlanConfirmacion {
       if (cp !== null && (base.costoPesos === null || cp > base.costoPesos)) base.costoPesos = cp
     }
     const ean = grupoSku.length === 1 ? x.f.ean : null
-    if (x.tipo === 'producto') {
+    if (x.tipo !== 'kit') {
+      const gm = x.tipo === 'gomarket'
       productos.push({
-        ...base, plataforma: 'gocelular', nombre: x.nombre, categoria: x.categoria as CategoriaGocelular, grupo: x.grupo as Grupo,
+        ...base, plataforma: x.plataforma, nombre: x.nombre,
+        categoria: gm ? x.cl.categoria ?? CATEGORIA_GOMARKET_DEFAULT : (x.categoria as CategoriaGocelular),
+        categoriaId: gm ? x.cl.categoriaId : null,
+        grupo: x.grupo,
         ean, confianza: x.cl.confianza, origen: x.cl.origen,
         claveModelo: x.grupo === 'Celulares' ? e.claveModeloDe?.(x.f) || null : null,
         productoExistente: x.reanuda,
@@ -537,6 +553,7 @@ export function planConfirmacion(e: EntradaPlan): PlanConfirmacion {
       elegidas: elegidas.length,
       unidades,
       productosNuevos: productosL.filter(p => !p.productoExistente).length,
+      productosGomarket: productosL.filter(p => !p.productoExistente && p.plataforma === 'gomarket').length,
       altasPendientes: altasL.filter(a => !a.yaPendiente).length,
       altasYaPendientes: altasL.filter(a => a.yaPendiente).length,
       equivalencias: equivalencias.length,
@@ -544,6 +561,27 @@ export function planConfirmacion(e: EntradaPlan): PlanConfirmacion {
       noElegidas: filas.length - elegidas.length,
     },
   }
+}
+
+// ---------------------------------------------------------------------------
+// Pendientes de crear en GoMarket (cambio del 12/12/2026: aviso, no freno)
+// ---------------------------------------------------------------------------
+
+/** Resultado de Confirmar: los de GoMarket creados en 360 en esta confirmación */
+export function avisoPendientesGomarket(n: number): string {
+  return n === 1
+    ? '1 producto de GoMarket quedó creado en 360 y pendiente de crear en GoMarket: ya se puede pedir; el informe de la compra a GoMarket espera a que exista allá.'
+    : `${n.toLocaleString('es-AR')} productos de GoMarket quedaron creados en 360 y pendientes de crear en GoMarket: ya se pueden pedir; el informe de la compra a GoMarket espera a que existan allá.`
+}
+
+/**
+ * «N productos pendientes de crear en GoMarket», a partir de las altas
+ * pendientes o enviadas (getAltasPendientes). null = ninguno.
+ */
+export function textoPendientesGomarket(altas: Pick<AltaParaPlanilla, 'plataforma' | 'estado'>[]): string | null {
+  const n = altas.filter(a => a.plataforma === 'gomarket' && (a.estado === 'pendiente' || a.estado === 'enviada')).length
+  if (!n) return null
+  return n === 1 ? '1 producto pendiente de crear en GoMarket' : `${n.toLocaleString('es-AR')} productos pendientes de crear en GoMarket`
 }
 
 // ---------------------------------------------------------------------------
@@ -601,7 +639,11 @@ export const ENCABEZADOS_PLANILLA_ALTAS = [
   'Descripción del proveedor', 'Costo en pesos (sin IVA)', 'Proveedor', 'Estado', 'Fecha',
 ]
 
-const TIPO_ALTA: Record<string, string> = { producto: 'Producto de GoCelular', gomarket: 'GoMarket', kit: 'Kit de Seguridad' }
+const TIPO_ALTA: Record<string, string> = {
+  producto: 'Producto de GoCelular',
+  gomarket: 'GoMarket: ya está en 360, pendiente de crear en GoMarket',
+  kit: 'Kit de Seguridad',
+}
 
 export function filasPlanillaAltas(altas: AltaParaPlanilla[]): (string | number | null)[][] {
   const out: (string | number | null)[][] = [ENCABEZADOS_PLANILLA_ALTAS]

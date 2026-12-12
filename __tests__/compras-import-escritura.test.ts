@@ -140,24 +140,30 @@ describe('filas que escribe Confirmar', () => {
     // La fusionada copia a su principal y dice de cuál es
     expect(filas[2]).toMatchObject({ fila_numero: 4, resultado: 'sin_cambios', producto_id: 'p-1', motivo: 'Repetida de la fila 2' })
     expect(filas[3]).toMatchObject({ fila_numero: 5, resultado: 'error', motivo: 'Precio vacío', precio_original: null, producto_id: null })
-    // Producto nuevo: el id determinístico; GoMarket: sin producto
+    // Producto nuevo: el id determinístico; GoMarket también (cambio del 12/12/2026)
     expect(filas[1].producto_id).toBe(idProductoNuevo(IMP, 'JBL-1'))
-    expect(filas[4].producto_id).toBeNull()
+    expect(filas[4].producto_id).toBe(idProductoNuevo(IMP, 'PH-1'))
     expect(filas[1].clasificacion).toMatchObject({ plataforma: 'gocelular', grupo: 'Addons' })
   })
 
   it('producto nuevo: los mismos campos que el alta manual (codigo, nombre, categoria, plataforma, ean) + id', () => {
-    const p = plan.productos[0]
+    const p = plan.productos.find(x => x.sku === 'JBL-1')!
     expect(filaProductoNuevo(p, 'ID')).toEqual({ id: 'ID', codigo: 'JBL-1', nombre: 'Parlante JBL', categoria: 'Parlantes', plataforma: 'gocelular', ean: null })
     expect(filaExtra(p, 'ID', '2026-12-12T10:00:00Z')).toEqual({ producto_id: 'ID', grupo: 'Addons', confianza: 85, origen: 'palabras_clave', clave_modelo: null, updated_at: '2026-12-12T10:00:00Z' })
   })
 
-  it('altas: una por SKU, con los datos de la planilla; GoMarket sin producto', () => {
+  it('producto nuevo de GoMarket: la forma que le da el sync (categoría = nombre de la de GoMarket), sin grupo ni clave de modelo', () => {
+    const p = plan.productos.find(x => x.sku === 'PH-1')!
+    expect(filaProductoNuevo(p, 'ID')).toEqual({ id: 'ID', codigo: 'PH-1', nombre: 'Heladera', categoria: 'Línea blanca', plataforma: 'gomarket', ean: null })
+    expect(filaExtra(p, 'ID', '2026-12-12T10:00:00Z')).toMatchObject({ producto_id: 'ID', grupo: null, clave_modelo: null })
+  })
+
+  it('altas: una por SKU, con los datos de la planilla (el producto se liga después)', () => {
     const ctx = { importacionId: IMP, proveedorId: PROV, proveedorNombre: 'SYNA', ahora: '2026-12-12T10:00:00Z' }
-    const a = filaAlta(plan.altas[0], ctx)
+    const a = filaAlta(plan.productos.find(x => x.sku === 'PH-1')!, ctx)
     expect(a).toMatchObject({ plataforma: 'gomarket', sku: 'PH-1', importacion_id: IMP, producto_id: null, estado: 'pendiente', color: null })
     expect(a.datos).toMatchObject({ tipo: 'gomarket', nombre: 'Heladera', categoria: 'Línea blanca', categoria_id: '13', codigos_proveedor: ['PH-1'], costo_pesos: 100000, proveedor_nombre: 'SYNA', filas: [6] })
-    const b = filaAlta(plan.productos[0], ctx)
+    const b = filaAlta(plan.productos.find(x => x.sku === 'JBL-1')!, ctx)
     expect(b).toMatchObject({ plataforma: 'gocelular', sku: 'JBL-1', producto_id: null })
     expect(b.datos).toMatchObject({ tipo: 'producto', categoria: 'Parlantes', grupo: 'Addons' })
   })
@@ -165,12 +171,13 @@ describe('filas que escribe Confirmar', () => {
   it('equivalencias: los cruces confirmados y cada clave de un producto nuevo', () => {
     expect(equivalenciasAEscribir(plan, ids, PROV)).toEqual([
       { proveedor_id: PROV, clave_proveedor: 'C3', producto_id: idProductoNuevo(IMP, 'JBL-1'), sku_color: null },
+      { proveedor_id: PROV, clave_proveedor: 'C6', producto_id: idProductoNuevo(IMP, 'PH-1'), sku_color: null },
     ])
   })
 
   it('cabecera en estado previsualizada, con huella y contadores', () => {
     const cont = contadoresConfirmacion(v, plan, crudas.length)
-    expect(cont).toMatchObject({ nuevo: 4, filas: 5, elegidas: 3, unidades: 3, productos_nuevos: 1, altas_pendientes: 1, equivalencias: 0, existentes: 1 })
+    expect(cont).toMatchObject({ nuevo: 4, filas: 5, elegidas: 3, unidades: 3, productos_nuevos: 2, pendientes_gomarket: 1, altas_pendientes: 1, equivalencias: 0, existentes: 1 })
     const c = filaCabecera({ id: IMP, proveedorId: PROV, perfilId: null, usuario: 'u@x', archivoNombre: 'lista.xlsx', huella: 'H', moneda: 'USD', cotizacion: 1000, contadores: cont })
     expect(c).toEqual({ id: IMP, proveedor_id: PROV, perfil_id: null, usuario: 'u@x', archivo_nombre: 'lista.xlsx', archivo_huella: 'H', moneda: 'USD', tipo_cambio: 1000, estado: 'previsualizada', contadores: cont })
   })
@@ -207,5 +214,11 @@ describe('enriquecerAltas (reintento después de crear el producto y antes de li
     ]
     const r = enriquecerAltas(altas, IMP, new Set([pid, idProductoNuevo('otra', 'C-3')]))
     expect(r.map(a => a.producto_id)).toEqual([pid, null, null])
+  })
+
+  it('también las de GoMarket (desde el 12/12/2026 crean producto)', () => {
+    const pid = idProductoNuevo(IMP, 'PH-1')
+    const r = enriquecerAltas([{ plataforma: 'gomarket', sku: 'PH-1', producto_id: null, importacion_id: IMP }], IMP, new Set([pid]))
+    expect(r[0].producto_id).toBe(pid)
   })
 })

@@ -43,18 +43,26 @@ describe('bloqueosDeFila', () => {
 
 describe('lineasResumen', () => {
   const plan = (p: Partial<PlanConfirmacion['resumen']>): Pick<PlanConfirmacion, 'resumen'> => ({
-    resumen: { filas: 70, elegidas: 10, unidades: 86, productosNuevos: 3, altasPendientes: 2, altasYaPendientes: 1, equivalencias: 4, existentes: 5, noElegidas: 60, ...p },
+    resumen: { filas: 70, elegidas: 10, unidades: 86, productosNuevos: 3, productosGomarket: 0, altasPendientes: 2, altasYaPendientes: 1, equivalencias: 4, existentes: 5, noElegidas: 60, ...p },
   })
   it('dice qué se registra, qué se crea, qué queda pendiente y qué se saltea; los costos no cambian', () => {
     expect(lineasResumen(plan({}))).toEqual([
       'Registrar las 70 filas de la lista: la próxima lista de este proveedor se compara contra esta.',
       'Dar de alta 3 productos nuevos en el catálogo (GoCelular).',
-      'Dejar 2 altas pendientes de GoMarket o Kits de Seguridad: se crean en el catálogo cuando existan allá (1 ya estaba pendiente).',
+      'Dejar 2 altas pendientes de Kits de Seguridad: se crean en el catálogo cuando existan en GoCelular (1 ya estaba pendiente).',
       'Guardar 4 cruces confirmados: la próxima lista los cruza sola.',
       '10 filas elegidas (86 unidades); 5 ya estaban en el catálogo. La nota de pedido llega en un paso siguiente.',
       '60 filas no se compran: solo quedan registradas como lista del proveedor.',
       'Los costos no cambian en este paso.',
     ])
+  })
+  it('GoMarket (cambio del 12/12/2026): se crean en 360 y quedan pendientes de crear en GoMarket', () => {
+    const l = lineasResumen(plan({ productosNuevos: 5, productosGomarket: 2 }))
+    expect(l).toContain('Dar de alta 3 productos nuevos en el catálogo (GoCelular).')
+    expect(l).toContain('Dar de alta 2 productos de GoMarket en 360 para poder pedirlos: quedan pendientes de crear en GoMarket.')
+    const solo = lineasResumen(plan({ productosNuevos: 1, productosGomarket: 1 }))
+    expect(solo).toContain('Dar de alta 1 producto de GoMarket en 360 para poder pedirlo: queda pendiente de crear en GoMarket.')
+    expect(solo.join(' ')).not.toMatch(/GoCelular\)/)
   })
   it('en singular y sin las líneas en cero', () => {
     expect(lineasResumen(plan({ filas: 1, elegidas: 1, unidades: 1, productosNuevos: 1, altasPendientes: 0, altasYaPendientes: 0, equivalencias: 0, existentes: 0, noElegidas: 0 }))).toEqual([

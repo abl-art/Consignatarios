@@ -22,7 +22,7 @@ import { getUsuarioActual, requierePermiso } from '@/lib/permisos-server'
 import { fetchCatalogoReplicaCompras, getCategoriasGomarketConId } from '@/lib/gocelular'
 import { ahoraArgentina } from '@/lib/lista-precios'
 import { armarVistaPrevia, type VistaPrevia } from '@/lib/compras-import/vista-previa'
-import { claveSku, huellaVista, planConfirmacion, validarDecisiones, type AltaExistente, type AltaParaPlanilla, type DecisionFila, type ProductoACrear } from '@/lib/compras-import/confirmacion'
+import { avisoPendientesGomarket, claveSku, huellaVista, planConfirmacion, validarDecisiones, type AltaExistente, type AltaParaPlanilla, type DecisionFila, type ProductoACrear } from '@/lib/compras-import/confirmacion'
 import { claveModelo } from '@/lib/compras-import/cruce'
 import {
   contadoresConfirmacion,
@@ -572,7 +572,9 @@ export interface ResultadoConfirmacion {
   repetida: boolean
   aplicadaAt: string | null
   contadores: Record<string, number>
-  productosCreados: { sku: string; nombre: string }[]
+  productosCreados: { sku: string; nombre: string; plataforma: string }[]
+  /** Productos de GoMarket creados en 360 que quedan pendientes de crear en GoMarket */
+  pendientesGomarket: { sku: string; nombre: string }[]
   altasPendientes: { sku: string; nombre: string; plataforma: string; tipo: string }[]
   avisos: string[]
 }
@@ -642,6 +644,7 @@ function repetida(imp: ImportacionPrevia): ResultadoConfirmacion {
     aplicadaAt: imp.aplicada_at,
     contadores: soloNumeros(imp.contadores as Record<string, unknown>),
     productosCreados: [],
+    pendientesGomarket: [],
     altasPendientes: [],
     avisos: [],
   }
@@ -682,11 +685,14 @@ async function enLotes<T>(filas: T[], escribir: (lote: T[]) => PromiseLike<{ err
  * Escribe, en este orden (sin transacción: cada paso es idempotente y la
  * importación solo pasa a «aplicada» al final, ver lib/compras-import/escritura.ts):
  *   1. compras_importaciones (previsualizada, id determinístico)
- *   2. compras_altas de los productos de GoCelular (candado por plataforma + SKU)
+ *   2. compras_altas de los productos nuevos de GoCelular y GoMarket (candado por plataforma + SKU)
  *   3. compras_productos (id determinístico) + compras_producto_extra
  *   4. compras_altas.producto_id (liga el alta con su producto)
  *   5. compras_equivalencias
- *   6. compras_altas de GoMarket y kits (sin producto)
+ *   6. compras_altas de los Kits de Seguridad (sin producto)
+ * Los de GoMarket (desde el 12/12/2026, a pedido de Emiliano) quedan en 360
+ * para poder pedirlos y con el alta pendiente de crear en GoMarket: el sync
+ * de GoMarket no los oculta mientras esa alta esté pendiente o enviada.
  *   7. compras_importacion_filas (toda la lista)
  *   8. compras_importaciones → aplicada
  * NUNCA compras_precios ni compras_precios_historial: eso es el paso 3b.
@@ -800,9 +806,14 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
         .from('compras_altas')
         .upsert(plan.productos.map(p => filaAlta(p, ctxAlta)), { onConflict: 'plataforma,sku', ignoreDuplicates: true })
       if (claim.error) return aMedias('altas de productos', claim.error)
-      const duenos = await duenosDeAltas(supabase, 'gocelular', plan.productos.map(p => p.sku))
-      if (duenos.error) return aMedias('altas de productos', duenos.error)
-      const ajenos = duenos.data.filter(a => a.importacion_id !== importacionId)
+      const ajenos: { sku: string }[] = []
+      for (const plataforma of ['gocelular', 'gomarket']) {
+        const skus = plan.productos.filter(p => p.plataforma === plataforma).map(p => p.sku)
+        if (!skus.length) continue
+        const duenos = await duenosDeAltas(supabase, plataforma, skus)
+        if (duenos.error) return aMedias('altas de productos', duenos.error)
+        ajenos.push(...duenos.data.filter(a => a.importacion_id !== importacionId))
+      }
       if (ajenos.length) {
         return { error: `${ERROR_A_MEDIAS} Antes, revisá: ${ajenos.map(a => a.sku).join(', ')} lo está dando de alta otra importación.` }
       }
@@ -840,7 +851,7 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     // existen, así que nunca inserta.
     const aLigar = new Map<string, { plataforma: string; sku: string; producto_id: string; updated_at: string }>()
     for (const p of plan.productos) {
-      aLigar.set(`gocelular|${p.sku}`, { plataforma: 'gocelular', sku: p.sku, producto_id: productoIds.get(claveSku(p.sku)) as string, updated_at: ahora })
+      aLigar.set(`${p.plataforma}|${p.sku}`, { plataforma: p.plataforma, sku: p.sku, producto_id: productoIds.get(claveSku(p.sku)) as string, updated_at: ahora })
     }
     for (const a of altasExistentes) {
       const k = `${a.plataforma}|${a.sku}`
@@ -859,7 +870,7 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
       if (r.error) return aMedias('equivalencias', r.error)
     }
 
-    // 6. Altas pendientes de GoMarket y kits (no nacen en compras_productos, 5.4)
+    // 6. Altas pendientes de los kits (no nacen en compras_productos, 5.4)
     const nuevas = plan.altas.filter(a => !a.yaPendiente)
     if (nuevas.length) {
       const r = await supabase.from('compras_altas').upsert(nuevas.map(a => filaAlta(a, ctxAlta)), { onConflict: 'plataforma,sku', ignoreDuplicates: true })
@@ -898,13 +909,17 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
       aplicadaAt = hecha.aplicada_at ?? ahora
     }
 
+    const creados = plan.productos.filter(p => !p.productoExistente)
+    const pendientesGomarket = creados.filter(p => p.plataforma === 'gomarket').map(p => ({ sku: p.sku, nombre: p.nombre }))
+    if (pendientesGomarket.length) avisos.push(avisoPendientesGomarket(pendientesGomarket.length))
     return {
       ok: true,
       importacionId,
       repetida: false,
       aplicadaAt,
       contadores,
-      productosCreados: plan.productos.filter(p => !p.productoExistente).map(p => ({ sku: p.sku, nombre: p.nombre })),
+      productosCreados: creados.map(p => ({ sku: p.sku, nombre: p.nombre, plataforma: p.plataforma })),
+      pendientesGomarket,
       altasPendientes: nuevas.map(a => ({ sku: a.sku, nombre: a.nombre, plataforma: a.plataforma, tipo: a.tipo })),
       avisos,
     }

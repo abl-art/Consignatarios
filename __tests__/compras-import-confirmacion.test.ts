@@ -9,6 +9,7 @@ import {
   esKitSeguridad,
   filasPlanillaAltas,
   huellaVista,
+  textoPendientesGomarket,
   nombreSugerido,
   planConfirmacion,
   skuCelular,
@@ -166,21 +167,33 @@ describe('planConfirmacion: solo se crea lo que se compra', () => {
     expect(p.productos[0]).toMatchObject({ sku: 'JBL-GO4', nombre: 'Parlante JBL Go 4', categoria: 'Parlantes', grupo: 'Addons', ean: '7790000000001', filas: [1], claves: ['C1'] })
   })
 
-  it('GoMarket y kits nunca crean producto: van a altas pendientes', () => {
+  it('GoMarket comprado crea producto en 360 (cambio del 12/12/2026); los kits siguen yendo solo a altas pendientes', () => {
     const v = vista([
-      fila(1, { descripcion: 'Heladera Philco 300L', codigo: 'PH-HL300', clasificacion: verde({ plataforma: 'gomarket', grupo: null, categoria: 'Línea blanca', categoriaId: '13' }) }),
+      fila(1, { descripcion: 'Heladera Philco 300L', codigo: 'PH-HL300', ean: '779123', clasificacion: verde({ plataforma: 'gomarket', grupo: null, categoria: 'Línea blanca', categoriaId: '13' }) }),
       fila(2, { descripcion: 'Kit de Seguridad Moto G06', codigo: 'KS-MOTO-G06' }),
       fila(3, { descripcion: 'Kit seguridad A07', codigo: 'X-77' }),
     ])
     const p = planConfirmacion({ vista: v, decisiones: [d(1, { cantidad: 1 }), d(2, { cantidad: 1 }), d(3, { tildada: true })], codigosCatalogo: [] })
     expect(p.bloqueos).toEqual([])
-    expect(p.productos).toEqual([])
+    expect(p.productos).toHaveLength(1)
+    expect(p.productos[0]).toMatchObject({
+      plataforma: 'gomarket', sku: 'PH-HL300', nombre: 'Heladera Philco 300L', categoria: 'Línea blanca', categoriaId: '13',
+      grupo: null, claveModelo: null, ean: '779123', filas: [1], claves: ['C1'],
+    })
+    expect(p.filas[0]).toMatchObject({ accion: 'crear_producto', sku: 'PH-HL300' })
     expect(p.altas.map(a => [a.tipo, a.plataforma, a.sku])).toEqual([
-      ['gomarket', 'gomarket', 'PH-HL300'],
       ['kit', 'gocelular', 'KS-MOTO-G06'],
       ['kit', 'gocelular', 'X-77'],
     ])
-    expect(p.altas[0]).toMatchObject({ categoriaId: '13', categoria: 'Línea blanca' })
+    expect(p.resumen).toMatchObject({ productosNuevos: 1, productosGomarket: 1, altasPendientes: 2 })
+  })
+
+  it('GoMarket no comprado (sin cantidad ni tilde): no crea nada', () => {
+    const v = vista([fila(1, { codigo: 'PH-1', clasificacion: verde({ plataforma: 'gomarket', grupo: null, categoria: 'Línea blanca', categoriaId: '13' }) })])
+    const p = planConfirmacion({ vista: v, decisiones: [d(1, { cantidad: 0 })], codigosCatalogo: [] })
+    expect(p.productos).toEqual([])
+    expect(p.altas).toEqual([])
+    expect(p.resumen).toMatchObject({ productosNuevos: 0, productosGomarket: 0 })
   })
 
   it('fila elegida que ya existe (cruce seguro): no crea nada', () => {
@@ -315,24 +328,34 @@ describe('planConfirmacion: reintento de una importación a medias', () => {
     expect(p.bloqueos).toEqual(['Fila 1: el SKU C-1 ya tiene un alta pendiente de otra importación.'])
   })
 
-  it('alta pendiente de GoMarket ya existente: no bloquea (se cuenta como ya pendiente)', () => {
-    const v = vista([fila(1, { codigo: 'PH-1', clasificacion: verde({ plataforma: 'gomarket', grupo: null, categoriaId: '13', categoria: 'Línea blanca' }) })])
+  it('kit con alta pendiente de otra importación: no bloquea (se cuenta como ya pendiente)', () => {
+    const v = vista([fila(1, { codigo: 'KS-1', descripcion: 'Kit de Seguridad A07' })])
     const p = planConfirmacion({
       vista: v, decisiones: [d(1, { cantidad: 1 })], codigosCatalogo: [],
-      altasExistentes: [{ plataforma: 'gomarket', sku: 'PH-1', producto_id: null, importacion_id: 'imp-0' }],
+      altasExistentes: [{ plataforma: 'gocelular', sku: 'KS-1', producto_id: null, importacion_id: 'imp-0' }],
     })
     expect(p.bloqueos).toEqual([])
     expect(p.altas[0]).toMatchObject({ yaPendiente: true })
   })
 
-  it('alta de GoMarket que escribió un intento anterior de ESTA importación: es de esta importación, no "ya pendiente"', () => {
+  it('GoMarket con alta de otra importación: bloquea como un producto de GoCelular (desde el 12/12/2026 crea producto)', () => {
     const v = vista([fila(1, { codigo: 'PH-1', clasificacion: verde({ plataforma: 'gomarket', grupo: null, categoriaId: '13', categoria: 'Línea blanca' }) })])
     const p = planConfirmacion({
-      vista: v, decisiones: [d(1, { cantidad: 1 })], codigosCatalogo: [], importacionId: 'imp-1',
-      altasExistentes: [{ plataforma: 'gomarket', sku: 'PH-1', producto_id: null, importacion_id: 'imp-1' }],
+      vista: v, decisiones: [d(1, { cantidad: 1 })], codigosCatalogo: [],
+      altasExistentes: [{ plataforma: 'gomarket', sku: 'PH-1', producto_id: null, importacion_id: 'imp-0' }],
     })
-    expect(p.altas[0]).toMatchObject({ yaPendiente: false })
-    expect(p.resumen).toMatchObject({ altasPendientes: 1, altasYaPendientes: 0 })
+    expect(p.bloqueos).toEqual(['Fila 1: el SKU PH-1 ya tiene un alta pendiente de otra importación.'])
+  })
+
+  it('GoMarket que creó un intento anterior de ESTA importación: reusa el producto', () => {
+    const v = vista([fila(1, { codigo: 'PH-1', clasificacion: verde({ plataforma: 'gomarket', grupo: null, categoriaId: '13', categoria: 'Línea blanca' }) })])
+    const p = planConfirmacion({
+      vista: v, decisiones: [d(1, { cantidad: 1 })], codigosCatalogo: [claveSku('PH-1')], importacionId: 'imp-1',
+      altasExistentes: [{ plataforma: 'gomarket', sku: 'PH-1', producto_id: 'p-gm', importacion_id: 'imp-1' }],
+    })
+    expect(p.bloqueos).toEqual([])
+    expect(p.productos[0]).toMatchObject({ plataforma: 'gomarket', productoExistente: 'p-gm' })
+    expect(p.resumen).toMatchObject({ productosNuevos: 0, productosGomarket: 0 })
   })
 })
 
@@ -364,5 +387,20 @@ describe('filasPlanillaAltas', () => {
     expect(fila).toContain("'+54")
     expect(fila).toContain("'@cmd")
     expect(fila).toContain(650000)
+  })
+})
+
+describe('pendientes de crear en GoMarket (cambio del 12/12/2026)', () => {
+  const alta = (plataforma: string, estado: string) => ({ plataforma, estado })
+  it('cuenta las altas de GoMarket pendientes o enviadas; ninguna = sin aviso', () => {
+    expect(textoPendientesGomarket([])).toBeNull()
+    expect(textoPendientesGomarket([alta('gocelular', 'pendiente'), alta('gomarket', 'confirmada')])).toBeNull()
+    expect(textoPendientesGomarket([alta('gomarket', 'pendiente')])).toBe('1 producto pendiente de crear en GoMarket')
+    expect(textoPendientesGomarket([alta('gomarket', 'pendiente'), alta('gomarket', 'enviada'), alta('gocelular', 'pendiente')])).toBe('2 productos pendientes de crear en GoMarket')
+  })
+  it('la planilla dice que el de GoMarket ya está en 360 y falta crearlo en GoMarket', () => {
+    const [, f] = filasPlanillaAltas([{ plataforma: 'gomarket', sku: 'PH-1', color: null, ean: null, created_at: '2026-12-12T10:00:00Z', estado: 'pendiente', datos: { tipo: 'gomarket' } }])
+    expect(f[0]).toBe('GoMarket')
+    expect(f[1]).toBe('GoMarket: ya está en 360, pendiente de crear en GoMarket')
   })
 })

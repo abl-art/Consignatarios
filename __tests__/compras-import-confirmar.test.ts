@@ -1,7 +1,7 @@
 // Paso 3a de "Importar lista": la acción confirmarImportacion contra un
 // Supabase en memoria (con las claves únicas de la migración). No toca bases
-// reales. Cubre 5.11: recálculo en el servidor, solo lo comprado, GoMarket y
-// kits sin compras_productos, doble confirmación, falla a mitad, nunca
+// reales. Cubre 5.11: recálculo en el servidor, solo lo comprado, GoMarket
+// comprado crea producto (desde el 12/12/2026) y kits sin compras_productos, doble confirmación, falla a mitad, nunca
 // compras_precios, y la segunda lista comparada contra la primera.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { crearSupabaseFalso, UNICAS_IMPORTAR } from './helpers/supabase-falso'
@@ -176,19 +176,36 @@ describe('confirmarImportacion: qué escribe', () => {
     expect(r.productosCreados.map(p => p.sku).sort()).toEqual(['CAB-1', 'FUN-1'])
   })
 
-  it('GoMarket y kits nunca crean fila en compras_productos: quedan en compras_altas sin producto', async () => {
+  it('GoMarket comprado se crea en 360 con su alta ligada (cambio del 12/12/2026); el kit sigue sin producto', async () => {
     const r = await confirmar([d(4, { cantidad: 2 }), d(5, { cantidad: 3 })])
     expect(r).toMatchObject({ ok: true })
-    expect(filasDe('compras_productos')).toEqual([])
-    expect(escrituras('compras_productos')).toEqual([])
-    expect(filasDe('compras_producto_extra')).toEqual([])
+    if (!('ok' in r)) return
+    const prods = filasDe('compras_productos')
+    expect(prods).toHaveLength(1)
+    expect(prods[0]).toMatchObject({ codigo: 'PH-HL300', nombre: 'Heladera Philco 300L', plataforma: 'gomarket', categoria: 'Línea blanca', ean: null })
+    expect(Object.keys(prods[0]).sort()).toEqual(['categoria', 'codigo', 'created_at', 'ean', 'id', 'nombre', 'plataforma'])
+    expect(filasDe('compras_producto_extra')).toEqual([expect.objectContaining({ producto_id: prods[0].id, grupo: null, clave_modelo: null })])
+    expect(filasDe('compras_equivalencias').map(e => [e.clave_proveedor, e.producto_id])).toEqual([['PHHL300', prods[0].id]])
     const altas = filasDe('compras_altas')
     expect(altas.map(a => [a.plataforma, a.sku, a.producto_id, a.estado])).toEqual(
-      expect.arrayContaining([['gomarket', 'PH-HL300', null, 'pendiente'], ['gocelular', 'KS-MOTO-G06', null, 'pendiente']]),
+      expect.arrayContaining([['gomarket', 'PH-HL300', prods[0].id, 'pendiente'], ['gocelular', 'KS-MOTO-G06', null, 'pendiente']]),
     )
     expect(altas).toHaveLength(2)
     expect((altas.find(a => a.sku === 'PH-HL300')!.datos as Record<string, unknown>)).toMatchObject({ tipo: 'gomarket', categoria: 'Línea blanca', categoria_id: '13', proveedor_nombre: 'SYNA' })
     expect((altas.find(a => a.sku === 'KS-MOTO-G06')!.datos as Record<string, unknown>).tipo).toBe('kit')
+    expect(filasDe('compras_importacion_filas').find(f => f.fila_numero === 4)!.producto_id).toBe(prods[0].id)
+    // Aviso, no freno: quedan pendientes de crear en GoMarket
+    expect(r.productosCreados).toEqual([{ sku: 'PH-HL300', nombre: 'Heladera Philco 300L', plataforma: 'gomarket' }])
+    expect(r.pendientesGomarket).toEqual([{ sku: 'PH-HL300', nombre: 'Heladera Philco 300L' }])
+    expect(r.avisos).toContain('1 producto de GoMarket quedó creado en 360 y pendiente de crear en GoMarket: ya se puede pedir; el informe de la compra a GoMarket espera a que exista allá.')
+    expect(r.contadores).toMatchObject({ productos_nuevos: 1, pendientes_gomarket: 1, altas_pendientes: 2 })
+  })
+
+  it('GoMarket no comprado: no crea producto ni alta', async () => {
+    const r = await confirmar([d(2, { cantidad: 1 })])
+    expect(r).toMatchObject({ ok: true })
+    expect(filasDe('compras_productos').map(p => p.codigo)).toEqual(['CAB-1'])
+    expect(filasDe('compras_altas').map(a => a.sku)).toEqual(['CAB-1'])
   })
 
   it('con el flag de costos prendido tampoco escribe costos (3b no está implementado)', async () => {
@@ -268,7 +285,7 @@ describe('confirmarImportacion: idempotencia', () => {
     expect(r2.importacionId).toBe(r1.importacionId)
     expect(escrituras().length).toBe(antes)
     expect(filasDe('compras_importaciones')).toHaveLength(1)
-    expect(filasDe('compras_productos')).toHaveLength(1)
+    expect(filasDe('compras_productos')).toHaveLength(2)
     expect(filasDe('compras_altas')).toHaveLength(2)
   })
 
@@ -282,7 +299,7 @@ describe('confirmarImportacion: idempotencia', () => {
     expect(b).toMatchObject({ ok: true })
     expect(filasDe('compras_importaciones')).toHaveLength(1)
     expect(filasDe('compras_importaciones')[0].estado).toBe('aplicada')
-    expect(filasDe('compras_productos')).toHaveLength(1)
+    expect(filasDe('compras_productos')).toHaveLength(2)
     expect(filasDe('compras_altas')).toHaveLength(2)
     expect(filasDe('compras_importacion_filas')).toHaveLength(5)
   })
@@ -315,7 +332,7 @@ describe('confirmarImportacion: falla a mitad de camino', () => {
     expect(r2).toMatchObject({ ok: true, importacionId: imp.id })
     expect(filasDe('compras_importaciones')).toHaveLength(1)
     expect(filasDe('compras_importaciones')[0].estado).toBe('aplicada')
-    expect(filasDe('compras_productos')).toHaveLength(1)
+    expect(filasDe('compras_productos')).toHaveLength(2)
     expect(filasDe('compras_altas')).toHaveLength(2)
   })
 
