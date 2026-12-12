@@ -11,14 +11,14 @@ import {
   type ResultadoPrevisualizar,
 } from '@/lib/actions/compras-import'
 import { extraerFilas, firmaEncabezados, proponerMapeo, normalizarTitulo, type MapeoColumnas as Mapeo } from '@/lib/compras-import/lectura'
-import { detectarHojaYPerfil, numeroAr, proponerFormatoNumero } from '@/lib/compras-import/pantalla'
+import { detectarHojaYPerfil, numeroAr, detectarFormatoNumero, errorTamanoVistaPrevia } from '@/lib/compras-import/pantalla'
 import { EXTENSIONES, leerArchivo, type HojaLeida } from './leer-archivo'
 import MapeoColumnas, { type ConfigLista } from './MapeoColumnas'
 import VistaPreviaTabla from './VistaPreviaTabla'
 
 type Paso = 'archivo' | 'columnas' | 'vista'
 
-const CONFIG_INICIAL: ConfigLista = { moneda: 'ARS', incluyeIva: false, alicuotaIva: 21, formatoNumero: 'coma', plataformaDefault: null }
+const CONFIG_INICIAL: ConfigLista = { moneda: 'ARS', incluyeIva: false, alicuotaIva: 21, formatoNumero: null, plataformaDefault: null }
 
 const inputCls = 'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500'
 const labelCls = 'block text-xs font-medium text-gray-600 mb-1'
@@ -28,7 +28,7 @@ function configDePerfil(p: PerfilImport): ConfigLista {
     moneda: p.moneda,
     incluyeIva: p.incluye_iva,
     alicuotaIva: p.alicuota_iva,
-    formatoNumero: p.formato_numero ?? 'coma',
+    formatoNumero: p.formato_numero,
     plataformaDefault: p.plataforma_default,
   }
 }
@@ -43,7 +43,7 @@ function propuesta(matriz: unknown[][], filaEncabezado: number): { mapeo: Mapeo;
   const conIva = /c\/ ?iva|con iva|iva incl|final/.test(tituloPrecio)
   return {
     mapeo,
-    config: { ...CONFIG_INICIAL, moneda: enDolares ? 'USD' : 'ARS', incluyeIva: conIva, formatoNumero: proponerFormatoNumero(muestras) },
+    config: { ...CONFIG_INICIAL, moneda: enDolares ? 'USD' : 'ARS', incluyeIva: conIva, formatoNumero: detectarFormatoNumero(muestras) },
   }
 }
 
@@ -85,6 +85,7 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
   const [desactualizada, setDesactualizada] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [ignoradas, setIgnoradas] = useState(0)
+  const [secciones, setSecciones] = useState<string[]>([])
 
   const cotizacion = parsearCotizacion(cotizacionTexto)
   const cotAnterior = contexto?.cotizacionAnterior ?? null
@@ -127,19 +128,26 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
     const ext = extraerFilas(matriz, p.filaEncabezado, p.mapeo)
     if (ext.error) { setError(ext.error); return }
     if (ext.filas.length === 0) { setError('No hay filas con datos debajo de los títulos. Revisá la fila de los títulos.'); return }
+    const formatoNumero = p.config.formatoNumero
+    if (formatoNumero === null) { setError('Elegí cómo vienen escritos los números para seguir.'); setPaso('columnas'); return }
     setIgnoradas(ext.ignoradas.length)
+    setSecciones(ext.secciones.map(s => s.texto))
     setPaso('vista')
     if (p.config.moneda === 'USD' && p.cot === null) { setResultado(null); return }
+    // Las filas viajan en una sola llamada: si no entran, no se llama al servidor
+    const cuerpo = {
+      proveedorId,
+      // Solo las columnas mapeadas: la fila completa (original) no viaja en la vista previa
+      filas: ext.filas.map(f => ({ ...f, original: {} })),
+      perfil: { moneda: p.config.moneda, incluyeIva: p.config.incluyeIva, alicuotaIva: p.config.alicuotaIva, formatoNumero },
+      cotizacion: p.config.moneda === 'USD' ? p.cot : null,
+      recalcularPorCotizacion: p.recalc,
+    }
+    const errorTamano = errorTamanoVistaPrevia(cuerpo)
+    if (errorTamano) { setError(errorTamano); setResultado(null); return }
     setPrevisualizando(true)
     try {
-      const r = await previsualizarLista({
-        proveedorId,
-        // Solo las columnas mapeadas: la fila completa (original) no viaja en la vista previa
-        filas: ext.filas.map(f => ({ ...f, original: {} })),
-        perfil: { moneda: p.config.moneda, incluyeIva: p.config.incluyeIva, alicuotaIva: p.config.alicuotaIva, formatoNumero: p.config.formatoNumero },
-        cotizacion: p.config.moneda === 'USD' ? p.cot : null,
-        recalcularPorCotizacion: p.recalc,
-      })
+      const r = await previsualizarLista(cuerpo)
       if ('error' in r) { setError(r.error); setResultado(null) }
       else { setResultado(r); setDesactualizada(false) }
     } catch {
@@ -162,8 +170,15 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
       if (!det) { setError('El archivo no tiene hojas con datos'); return }
       setHoja(det.hoja)
       setFilaEncabezado(det.filaEncabezado)
-      if (det.perfil) {
-        const perfil = perfiles.find(p => p.id === det.perfil!.id)!
+      const perfilDet = det.perfil ? perfiles.find(p => p.id === det.perfil!.id)! : null
+      if (perfilDet && perfilDet.formato_numero === null) {
+        // Perfil sin formato de número guardado: no se adivina, se pregunta
+        setMapeo(perfilDet.columnas)
+        setConfig(configDePerfil(perfilDet))
+        setFormatoCambio(false)
+        setPaso('columnas')
+      } else if (det.perfil) {
+        const perfil = perfilDet!
         const cfg = configDePerfil(perfil)
         setPerfilAplicado(perfil)
         setMapeo(perfil.columnas)
@@ -199,7 +214,7 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
   }
 
   async function guardarYVer(guardar: boolean) {
-    if (!archivo) return
+    if (!archivo || (guardar && config.formatoNumero === null)) return
     setErrorPerfil(null)
     setPerfilGuardado(null)
     if (guardar) {
@@ -216,7 +231,7 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
           moneda: config.moneda,
           incluyeIva: config.incluyeIva,
           alicuotaIva: config.alicuotaIva,
-          formatoNumero: config.formatoNumero,
+          formatoNumero: config.formatoNumero as 'coma' | 'punto',
           plataformaDefault: config.plataformaDefault,
           plazoDefault: null,
         })
@@ -360,6 +375,17 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
                 Cambiar columnas
               </button>
             </div>
+
+            {secciones.length > 0 && (
+              <details className="text-xs text-gray-500 mb-3">
+                <summary className="cursor-pointer rounded hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">
+                  {secciones.length} {secciones.length === 1 ? 'fila tomada' : 'filas tomadas'} como título de sección
+                </summary>
+                <p className="mt-1 break-words">
+                  {secciones.length === 1 ? 'Fila tomada' : 'Filas tomadas'} como título de sección: {secciones.join(' · ')}. Si alguna era un producto, revisá las columnas.
+                </p>
+              </details>
+            )}
 
             {config.moneda === 'USD' && (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end border-t border-gray-100 pt-4">
