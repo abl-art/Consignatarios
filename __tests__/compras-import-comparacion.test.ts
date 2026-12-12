@@ -35,7 +35,7 @@ describe('tolerancia (decisión 6: menos de $1 o 0,05%, lo que sea mayor)', () =
     expect(sinCambios(1_000_000, 1_000_600, 'ARS')).toBe(false) // 0,06%
   })
   it('dólares: unidad mínima 0,01', () => {
-    expect(sinCambios(10, 10.005, 'USD')).toBe(true)
+    expect(sinCambios(10, 10.004, 'USD')).toBe(true) // mismo centavo (se compara en centavos enteros)
     expect(sinCambios(10, 10.02, 'USD')).toBe(false)
     expect(sinCambios(300, 300.1, 'USD')).toBe(true) // 0,05% de 300 = 0,15
     expect(sinCambios(300, 300.2, 'USD')).toBe(false)
@@ -91,7 +91,9 @@ describe('compararFila contra la lista anterior (en la moneda del proveedor)', (
 describe('primera vez (sin lista anterior): contra el costo en pesos', () => {
   it('compara contra compras_precios con la misma tolerancia', () => {
     expect(compararFila(entrada({ anterior: null, costoActual: 1000, costoPesos: 1000.4, precioNeto: 1000.4 }))).toMatchObject({ estado: 'sin_cambios', comparadoContra: 'costo_pesos' })
-    expect(compararFila(entrada({ anterior: null, costoActual: 1000, costoPesos: 1500, precioNeto: 1500 }))).toMatchObject({ estado: 'cambiado', comparadoContra: 'costo_pesos', precioAnterior: 1000, variacionPct: 50 })
+    expect(compararFila(entrada({ anterior: null, costoActual: 1000, costoPesos: 1200, precioNeto: 1200 }))).toMatchObject({ estado: 'cambiado', comparadoContra: 'costo_pesos', precioAnterior: 1000, variacionPct: 20 })
+    // más de 30% contra el costo en pesos: el freno también aplica en la primera importación
+    expect(compararFila(entrada({ anterior: null, costoActual: 1000, costoPesos: 1500, precioNeto: 1500 }))).toMatchObject({ estado: 'error', motivoError: MOTIVO_FRENO, variacionPct: 50 })
   })
   it('producto conocido sin costo de este proveedor → cambiado (primer costo)', () => {
     const r = compararFila(entrada({ anterior: null, costoActual: null }))
@@ -249,5 +251,52 @@ describe('aviso de cotización', () => {
   it('igual o sin anterior: nada', () => {
     expect(avisoCotizacion(1100, 1100, 3)).toBeNull()
     expect(avisoCotizacion(1100, null, 3)).toBeNull()
+  })
+})
+
+describe('correcciones de la revisión', () => {
+  it('1: sin lista anterior, el freno ±30% también aplica contra el costo en pesos', () => {
+    // lista en dólares cargada como pesos: 350 contra un costo de 412.000
+    const r = compararFila(entrada({ anterior: null, costoActual: 412000, costoPesos: 350, precioNeto: 350 }))
+    expect(r).toMatchObject({ estado: 'error', motivoError: MOTIVO_FRENO, comparadoContra: 'costo_pesos', variacionPct: -99.92, aplicarPorDefecto: false })
+    // IVA mal marcado: +21% no frena por sí solo (queda para el aviso global)
+    expect(compararFila(entrada({ anterior: null, costoActual: 1000, costoPesos: 1210, precioNeto: 1210 })).estado).toBe('cambiado')
+  })
+  it('9: USD 10,00 → 10,01 es un cambio (se compara en centavos enteros)', () => {
+    expect(sinCambios(10, 10.01, 'USD')).toBe(false)
+    expect(sinCambios(1000, 1001, 'ARS')).toBe(false)
+    expect(sinCambios(10, 10, 'USD')).toBe(true)
+  })
+  it('10: costo actual 0 → sin porcentaje (nunca Infinity)', () => {
+    const r = compararFila(entrada({ anterior: null, costoActual: 0, costoPesos: 1000 }))
+    expect(r.variacionPct).toBeNull()
+    expect(Number.isFinite(r.variacionPct ?? 0)).toBe(true)
+    const r2 = compararFila(entrada({ anterior: anterior({ precio_original: 0 }) }))
+    expect(r2.variacionPct).toBeNull()
+  })
+  it('2: modelo con bono no se recalcula por cotización sin tilde', () => {
+    const m = costosPorModelo({
+      filas: [{ fila: 2, productoId: 'p1', clave: 'K', estado: 'sin_cambios', costoPesos: 1100, aplicar: false }],
+      anterior: new Map([['K', anterior({ moneda: 'USD', precio_original: 1, cotizacion: 1000, costo_pesos: 1000 })]]),
+      costosActuales: new Map([['p1', 1000]]),
+      productosConBono: new Set(['p1']),
+      recalcularPorCotizacion: true,
+    })
+    expect(m[0]).toMatchObject({ cambia: false, porCotizacion: false, conBono: true, costoNuevo: 1000 })
+  })
+  it('12: los colores que no vienen se toman solo de la ÚLTIMA importación aplicada', () => {
+    const viejo = '2026-11-01T00:00:00Z'
+    const ultimo = '2026-12-01T00:00:00Z'
+    const antes = new Map([
+      ['NEGRO', anterior({ clave_comparacion: 'NEGRO', producto_id: 'a36', costo_pesos: 412000, aplicada_at: ultimo })],
+      // ROSA dejó de venir en la última importación: no arrastra su 420.000
+      ['ROSA', anterior({ clave_comparacion: 'ROSA', producto_id: 'a36', costo_pesos: 420000, aplicada_at: viejo })],
+      ['AZUL', anterior({ clave_comparacion: 'AZUL', producto_id: 'a36', costo_pesos: 416000, aplicada_at: ultimo })],
+    ])
+    const m = costosPorModelo({
+      filas: [{ fila: 2, productoId: 'a36', clave: 'NEGRO', estado: 'cambiado', costoPesos: 415000, aplicar: true }],
+      anterior: antes, costosActuales: new Map([['a36', 420000]]), productosConBono: new Set(), recalcularPorCotizacion: false,
+    })
+    expect(m[0]).toMatchObject({ costoNuevo: 416000, cambia: true })
   })
 })

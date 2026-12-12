@@ -338,9 +338,8 @@ export function armarVistaPrevia(e: EntradaVistaPrevia): VistaPrevia {
 
   // Avisos globales
   const avisos: AvisoGlobal[] = []
-  const mapeo = avisoMapeo(
-    filas.filter(f => f.comparadoContra === 'lista_anterior' && f.variacionPct !== null).map(f => f.variacionPct as number),
-  )
+  // Filas con precio anterior: de la lista anterior o, en la primera importación, el costo en pesos
+  const mapeo = avisoMapeo(filas.filter(f => f.comparadoContra !== null && f.variacionPct !== null).map(f => f.variacionPct as number))
   if (mapeo) avisos.push(mapeo)
   if (moneda === 'USD') {
     if (cotizacion === null) {
@@ -351,7 +350,10 @@ export function armarVistaPrevia(e: EntradaVistaPrevia): VistaPrevia {
         if (a.moneda !== 'USD' || a.cotizacion === null || a.cotizacion === undefined) continue
         if (!cotAnterior || a.aplicada_at > cotAnterior.fecha) cotAnterior = { valor: Number(a.cotizacion), fecha: a.aplicada_at }
       }
-      const aRecalcular = new Set(filas.filter(f => f.estado === 'sin_cambios' && f.cruce.productoId).map(f => f.cruce.productoId)).size
+      // Los modelos con bono no se recalculan por cotización (sin tilde expreso)
+      const aRecalcular = new Set(
+        filas.filter(f => f.estado === 'sin_cambios' && f.cruce.productoId && !f.conBono).map(f => f.cruce.productoId),
+      ).size
       const cot = avisoCotizacion(cotizacion, cotAnterior?.valor ?? null, aRecalcular)
       if (cot) avisos.push(cot)
     }

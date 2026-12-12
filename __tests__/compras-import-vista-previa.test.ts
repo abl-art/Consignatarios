@@ -255,3 +255,33 @@ describe('armarVistaPrevia: otros casos', () => {
     expect(armarVistaPrevia(entradaBase([], { cotizacion: -1 })).errorGeneral).toMatch(/cotización/)
   })
 })
+
+describe('correcciones de la revisión: primera importación', () => {
+  const fila = (n: number, codigo: unknown, descripcion: string, precio: unknown, extra: Record<string, unknown> = {}) => ({
+    fila: n, codigo, descripcion, precio, marca: null, ean: null, color: null, alicuota_iva: null,
+    categoria_proveedor: null, original: {}, ...extra,
+  })
+  const primera = (precio: number) => {
+    const prods = Array.from({ length: 5 }, (_, i) => ({ id: `q${i}`, codigo: `Q-${i}`, nombre: `Producto ${i}`, plataforma: 'gocelular', proveedores: [SYNA] }))
+    const e = entradaBase(prods.map((p, i) => fila(i + 2, p.codigo, p.nombre, precio)))
+    e.catalogos = { ...e.catalogos, equivalencias: [], productos: prods, filasAnteriores: [] }
+    e.costosActuales = prods.map(p => ({ producto_id: p.id, proveedor_id: SYNA, precio: 412000 }))
+    return armarVistaPrevia(e)
+  }
+
+  it('1: lista en dólares cargada como pesos (350 contra 412.000) → freno en cada fila y aviso global que bloquea', () => {
+    const vp = primera(350)
+    expect(vp.filas.every(f => f.estado === 'error' && !f.aplicarPorDefecto)).toBe(true)
+    expect(vp.filas[0]).toMatchObject({ comparadoContra: 'costo_pesos', variacionPct: -99.92 })
+    expect(vp.avisos.map(a => a.tipo)).toContain('mapeo_sospechoso')
+    expect(vp.bloqueaConfirmar).toBe(true)
+    expect(vp.modelos.some(m => m.cambia)).toBe(false)
+  })
+
+  it('1: IVA mal marcado en la primera importación (+21% contra el costo en pesos) → aviso global', () => {
+    const vp = primera(498520)
+    expect(vp.filas[0].variacionPct).toBe(21)
+    expect(vp.avisos.map(a => a.tipo)).toContain('mapeo_sospechoso')
+    expect(vp.bloqueaConfirmar).toBe(true)
+  })
+})

@@ -27,14 +27,23 @@ export const AVISO_COSTO_MANUAL = 'costo cargado a mano'
 
 export type EstadoFila = 'nuevo' | 'cambiado' | 'sin_cambios' | 'error'
 
+/** Se compara en centavos enteros: en binario 10,01 − 10,00 da 0,00999… y pasaría por "sin cambios". */
 export function sinCambios(anterior: number, nuevo: number, moneda: Moneda, tol: Tolerancia = TOLERANCIA_DEFAULT): boolean {
   const absoluta = moneda === 'USD' ? tol.absolutaUsd : tol.absolutaArs
-  const umbral = Math.max(absoluta, Math.abs(anterior) * tol.relativa)
-  return Math.abs(nuevo - anterior) < umbral
+  const umbralCentavos = Math.max(absoluta, Math.abs(anterior) * tol.relativa) * 100
+  const difCentavos = Math.abs(Math.round(nuevo * 100) - Math.round(anterior * 100))
+  return difCentavos < umbralCentavos - 1e-6
 }
 
-export function variacionPct(anterior: number, nuevo: number): number {
+/** Variación en %; null si el anterior no es mayor a cero (nunca Infinity). */
+export function variacionPct(anterior: number, nuevo: number): number | null {
+  if (!(anterior > 0)) return null
   return redondear2((nuevo / anterior - 1) * 100)
+}
+
+/** Freno de ±30% (decisión 7): vale contra la lista anterior y contra el costo en pesos. */
+function frena(pct: number | null): boolean {
+  return pct !== null && Math.abs(pct) > FRENO_PCT
 }
 
 /** Precio neto de IVA de una fila de la lista anterior, en su moneda. */
@@ -98,7 +107,7 @@ export function compararFila(e: EntradaComparacion): ResultadoComparacion {
     if ((ant.incluye_iva === true) !== e.incluyeIva) {
       avisos.push(`La lista anterior se leyó ${ant.incluye_iva ? 'con' : 'sin'} IVA y esta ${e.incluyeIva ? 'con' : 'sin'} IVA: el cambio puede ser por el criterio de IVA`)
     }
-    if (Math.abs(pct) > FRENO_PCT) {
+    if (frena(pct)) {
       estado = 'error'
       motivoError = MOTIVO_FRENO
     } else if (!e.productoId) {
@@ -118,7 +127,13 @@ export function compararFila(e: EntradaComparacion): ResultadoComparacion {
     comparadoContra = 'costo_pesos'
     precioAnterior = e.costoActual
     pct = variacionPct(e.costoActual, e.costoPesos)
-    estado = sinCambios(e.costoActual, e.costoPesos, 'ARS', e.tolerancia) ? 'sin_cambios' : 'cambiado'
+    if (frena(pct)) {
+      // Primera importación: sin lista anterior, el freno se aplica contra el costo en pesos
+      estado = 'error'
+      motivoError = MOTIVO_FRENO
+    } else {
+      estado = sinCambios(e.costoActual, e.costoPesos, 'ARS', e.tolerancia) ? 'sin_cambios' : 'cambiado'
+    }
   }
 
   const costoCargadoAMano =
@@ -130,7 +145,7 @@ export function compararFila(e: EntradaComparacion): ResultadoComparacion {
   if (conBono) avisos.push(AVISO_BONO)
 
   const variacionPesosPct =
-    e.productoId !== null && e.costoActual !== null && e.costoActual > 0 && e.costoPesos !== null
+    e.productoId !== null && e.costoActual !== null && e.costoPesos !== null
       ? variacionPct(e.costoActual, e.costoPesos)
       : null
 
@@ -182,9 +197,11 @@ export interface CostoModelo {
 /**
  * Costo por modelo. Por cada color: si la fila se aplica, su costo nuevo; si
  * no, el costo en pesos que dejó la lista anterior (con el interruptor de
- * cotización prendido, las filas sin cambios también toman el nuevo). Solo
- * cambia si alguna fila del modelo se aplica: así nunca pisa un costo cargado
- * a mano ni uno de un modelo con bono sin tilde.
+ * cotización prendido, las filas sin cambios también toman el nuevo, salvo en
+ * modelos con bono). Solo cambia si alguna fila del modelo se aplica (o por
+ * cotización, sin bono): así nunca pisa un costo cargado a mano ni uno de un
+ * modelo con bono sin tilde. Los colores que la lista no menciona salen de la
+ * última importación aplicada del proveedor.
  */
 export function costosPorModelo(p: {
   filas: FilaParaCostoModelo[]
@@ -209,26 +226,34 @@ export function costosPorModelo(p: {
     anterioresPorProducto.set(a.producto_id, g)
   }
 
+  // Colores que esta lista no menciona: solo los de la ÚLTIMA importación
+  // aplicada del proveedor (un color que dejó de mandar no arrastra su costo).
+  let ultimaAplicada = ''
+  for (const a of p.anterior.values()) if (a.aplicada_at > ultimaAplicada) ultimaAplicada = a.aplicada_at
+
   const res: CostoModelo[] = []
   for (const [productoId, filas] of porProducto) {
+    const conBono = p.productosConBono.has(productoId)
+    // Un modelo con bono nunca cambia de costo sin tilde expreso: tampoco por cotización
+    const recalcularModelo = p.recalcularPorCotizacion && !conBono
     const valor = (f: FilaParaCostoModelo): number | null => {
       const ant = p.anterior.get(f.clave)
       const costoAnt = ant?.costo_pesos ?? null
       if (f.aplicar) return f.costoPesos
-      if (f.estado === 'sin_cambios') return p.recalcularPorCotizacion ? f.costoPesos : costoAnt ?? f.costoPesos
+      if (f.estado === 'sin_cambios') return recalcularModelo ? f.costoPesos : costoAnt ?? f.costoPesos
       return costoAnt
     }
     const enLista = new Set(filas.map(f => f.clave))
     const valoresLista = filas.map(valor)
     const valoresAnt = (anterioresPorProducto.get(productoId) ?? [])
-      .filter(a => !enLista.has(a.clave_comparacion as string))
+      .filter(a => !enLista.has(a.clave_comparacion as string) && a.aplicada_at === ultimaAplicada)
       .map(a => a.costo_pesos)
     const valores = [...valoresLista, ...valoresAnt].filter((v): v is number => v !== null && v !== undefined)
     const costoNuevo = valores.length ? Math.max(...valores) : null
     const costoActual = p.costosActuales.get(productoId) ?? null
 
     const algunaAplicada = filas.some(f => f.aplicar)
-    const recalcula = p.recalcularPorCotizacion && filas.some(f => f.estado === 'sin_cambios' && f.costoPesos !== null)
+    const recalcula = recalcularModelo && filas.some(f => f.estado === 'sin_cambios' && f.costoPesos !== null)
     const cambia =
       (algunaAplicada || recalcula) && costoNuevo !== null &&
       (costoActual === null || !sinCambios(costoActual, costoNuevo, 'ARS', tol))
@@ -238,10 +263,10 @@ export function costosPorModelo(p: {
       costoActual,
       costoNuevo,
       cambia,
-      variacionPct: costoActual && costoNuevo !== null ? variacionPct(costoActual, costoNuevo) : null,
+      variacionPct: costoActual !== null && costoNuevo !== null ? variacionPct(costoActual, costoNuevo) : null,
       filas: filas.map(f => f.fila),
       coloresConPrecioDistinto: valoresLista.filter(v => v !== null && v !== costoNuevo).length,
-      conBono: p.productosConBono.has(productoId),
+      conBono,
       porCotizacion: cambia && !algunaAplicada,
     })
   }
