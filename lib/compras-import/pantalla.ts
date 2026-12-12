@@ -84,14 +84,6 @@ export function detectarFormatoNumero(muestras: unknown[]): 'coma' | 'punto' | n
   return null
 }
 
-/**
- * @deprecated Sin señal propone coma, y "1,250" (EE.UU.) se lee 1,25. Queda
- * solo mientras la pantalla no admita "sin elegir": usar detectarFormatoNumero.
- */
-export function proponerFormatoNumero(muestras: unknown[]): 'coma' | 'punto' {
-  return detectarFormatoNumero(muestras) ?? 'coma'
-}
-
 /** Igual a experimental.serverActions.bodySizeLimit de next.config.mjs (5 MB). */
 export const LIMITE_CUERPO_VISTA_PREVIA = 5 * 1024 * 1024
 /** Margen para la codificación de la server action sobre el JSON */

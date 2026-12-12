@@ -9,7 +9,8 @@ export interface ConfigLista {
   moneda: 'ARS' | 'USD'
   incluyeIva: boolean
   alicuotaIva: number
-  formatoNumero: 'coma' | 'punto'
+  /** null = todavía sin elegir (no hay señal clara en los precios) */
+  formatoNumero: 'coma' | 'punto' | null
   plataformaDefault: 'gocelular' | 'gomarket' | null
 }
 
@@ -67,6 +68,7 @@ export default function MapeoColumnas(props: {
   const columnas = Array.from({ length: ancho }, (_, j) => j)
   const campoDe = (j: number): CampoColumna | '' =>
     ((Object.entries(mapeo) as [CampoColumna, number][]).find(([, v]) => v === j)?.[0] ?? '')
+  const sinFormato = config.formatoNumero === null
   const faltan = [mapeo.descripcion === undefined && 'la descripción', mapeo.precio === undefined && 'el precio'].filter(Boolean)
 
   return (
@@ -200,10 +202,12 @@ export default function MapeoColumnas(props: {
           <label htmlFor={`${id}-formato`} className={labelCls}>Formato de los números</label>
           <select
             id={`${id}-formato`}
-            value={config.formatoNumero}
-            onChange={e => props.onConfig({ ...config, formatoNumero: e.target.value as 'coma' | 'punto' })}
+            value={config.formatoNumero ?? ''}
+            onChange={e => props.onConfig({ ...config, formatoNumero: (e.target.value || null) as ConfigLista['formatoNumero'] })}
+            aria-describedby={sinFormato ? `${id}-formato-ayuda` : undefined}
             className={inputCls}
           >
+            {config.formatoNumero === null && <option value="">Elegí…</option>}
             <option value="coma">1.234,56 (coma decimal)</option>
             <option value="punto">1,234.56 (punto decimal)</option>
           </select>
@@ -229,6 +233,11 @@ export default function MapeoColumnas(props: {
       {faltan.length > 0 && (
         <p className="text-sm text-amber-700">Falta indicar qué columna es {faltan.join(' y ')}.</p>
       )}
+      {sinFormato && (
+        <p id={`${id}-formato-ayuda`} className="text-sm text-amber-700">
+          Elegí cómo vienen escritos los números para seguir.
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center justify-end gap-3">
         <button type="button" onClick={props.onCancelar} className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">
@@ -237,7 +246,8 @@ export default function MapeoColumnas(props: {
         <button
           type="button"
           onClick={props.onSinGuardar}
-          disabled={faltan.length > 0 || props.guardando}
+          disabled={faltan.length > 0 || sinFormato || props.guardando}
+          aria-describedby={sinFormato ? `${id}-formato-ayuda` : undefined}
           className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
         >
           Ver la vista previa sin guardar
@@ -245,7 +255,8 @@ export default function MapeoColumnas(props: {
         <button
           type="button"
           onClick={props.onGuardar}
-          disabled={faltan.length > 0 || props.guardando}
+          disabled={faltan.length > 0 || sinFormato || props.guardando}
+          aria-describedby={sinFormato ? `${id}-formato-ayuda` : undefined}
           className="px-5 py-2 bg-emerald-600 text-white text-sm font-semibold rounded-lg hover:bg-emerald-700 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
         >
           {props.guardando ? 'Guardando…' : 'Guardar y ver la vista previa'}

@@ -7,7 +7,6 @@ import {
   paginar,
   porcentajeAr,
   precioAr,
-  proponerFormatoNumero,
   detectarFormatoNumero,
   errorTamanoVistaPrevia,
   LIMITE_CUERPO_VISTA_PREVIA,
@@ -74,16 +73,6 @@ describe('formato', () => {
     expect(precioAr(null, 'ARS')).toBe('—')
     expect(porcentajeAr(0.73)).toBe('+0,73%')
     expect(porcentajeAr(-5)).toBe('-5%')
-  })
-})
-
-describe('proponerFormatoNumero', () => {
-  it('detecta coma o punto decimal en precios de texto', () => {
-    expect(proponerFormatoNumero(['1.234,56', '$ 300,00'])).toBe('coma')
-    expect(proponerFormatoNumero(['1,234.56', 'USD 12.50'])).toBe('punto')
-  })
-  it('sin señal (números de Excel o enteros): coma', () => {
-    expect(proponerFormatoNumero([412000, '1000', null])).toBe('coma')
   })
 })
 
