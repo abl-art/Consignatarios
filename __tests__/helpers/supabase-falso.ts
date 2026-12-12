@@ -14,7 +14,13 @@
 // filas en el orden en que se insertaron). Un upsert parcial tampoco valida
 // NOT NULL de las columnas que no manda. Las únicas parciales (clave_modelo
 // "where not null") se tratan como únicas que ignoran los null; Postgres además
-// no las acepta como destino de onConflict sin el predicado.
+// no las acepta como destino de onConflict sin el predicado. Las únicas
+// parciales con otro predicado (una nota abierta por proveedor + plataforma)
+// van en `parciales` (segundo parámetro): cuentan solo entre filas que cumplen
+// el predicado y nunca son destino válido de onConflict (como en Postgres).
+//
+// Identidad: compras_notas.numero (generated always as identity) se completa
+// con un contador propio de la tabla si la fila no lo trae.
 //
 // Fechas (revisión M4 del paso 3b): created_at / aplicada_at salen del reloj
 // (new Date()), sin desempate. Dos importaciones confirmadas en el mismo
@@ -42,8 +48,18 @@ function uuidFalso(): string {
   return `00000000-0000-4000-8000-${String(contador).padStart(12, '0')}`
 }
 
-export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}) {
+/** Única parcial: `columnas` únicas entre las filas que cumplen `donde` */
+export interface UnicaParcial {
+  columnas: string[]
+  donde: (fila: Record<string, unknown>) => boolean
+}
+
+/** Columnas "generated always as identity" (fuera de id) */
+const IDENTIDADES: Record<string, string> = { compras_notas: 'numero' }
+
+export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}, parciales: Record<string, UnicaParcial[]> = {}) {
   const db: Record<string, Fila[]> = {}
+  const secuencias: Record<string, number> = {}
   const llamadas: Llamada[] = []
   const fallas: { tabla: string; op: Llamada['op']; error: { code?: string; message: string }; si?: (payload: unknown) => boolean }[] = []
   /** Respuestas fijas por tabla para lecturas (gana sobre db) */
@@ -61,13 +77,18 @@ export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}) {
   const coincide = (a: Fila, b: Fila, cols: string[]) => cols.every(c => a[c] !== undefined && a[c] !== null && a[c] === b[c])
 
   function violacion(t: string, fila: Fila, excepto?: Fila): boolean {
-    return clavesDe(t).some(cols => tabla(t).some(r => r !== excepto && coincide(r, fila, cols)))
+    if (clavesDe(t).some(cols => tabla(t).some(r => r !== excepto && coincide(r, fila, cols)))) return true
+    return (parciales[t] ?? []).some(
+      p => p.donde(fila) && tabla(t).some(r => r !== excepto && p.donde(r) && coincide(r, fila, p.columnas)),
+    )
   }
 
   function completar(t: string, f: Fila): Fila {
     const out = { ...f }
     if (t !== 'compras_producto_extra' && out.id === undefined) out.id = uuidFalso()
     if (out.created_at === undefined) out.created_at = new Date().toISOString()
+    const ident = IDENTIDADES[t]
+    if (ident && out[ident] === undefined) out[ident] = secuencias[t] = (secuencias[t] ?? 0) + 1
     return out
   }
 
@@ -197,6 +218,7 @@ export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}) {
     reiniciar() {
       for (const k of Object.keys(db)) delete db[k]
       for (const k of Object.keys(fijas)) delete fijas[k]
+      for (const k of Object.keys(secuencias)) delete secuencias[k]
       llamadas.length = 0
       fallas.length = 0
     },
@@ -211,4 +233,10 @@ export const UNICAS_IMPORTAR = {
   compras_altas: [['plataforma', 'sku']],
   compras_import_perfiles: [['proveedor_id', 'firma_encabezados']],
   compras_clasif_reglas: [['tipo', 'alcance', 'valor']],
+  compras_nota_items: [['nota_id', 'clave_item']],
+}
+
+/** Únicas parciales de la misma migración: una nota abierta por proveedor + plataforma (compras_notas_abierta_uidx) */
+export const PARCIALES_IMPORTAR: Record<string, UnicaParcial[]> = {
+  compras_notas: [{ columnas: ['proveedor_id', 'plataforma'], donde: f => f.estado === 'abierta' }],
 }

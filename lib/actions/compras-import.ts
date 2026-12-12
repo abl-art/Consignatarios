@@ -63,15 +63,14 @@ import {
 import type { MapeoColumnas } from '@/lib/compras-import/lectura'
 import type { FilaAnterior, ImportPerfilRow } from '@/lib/compras-import/tipos'
 import type { CategoriaGomarket, Grupo, ReglaClasif } from '@/lib/compras-import/clasificacion'
+import { leerTodo, type ErrorDb } from '@/lib/compras-import/leer-todo'
 import { filasDeCorreccion, filaReglaCategoria, validarCorreccion, validarReglaCategoria, type FilaRegla } from '@/lib/compras-import/correccion'
 
 type Admin = ReturnType<typeof createAdminClient>
-type ErrorDb = { code?: string | null; message?: string | null } | null
 
 const SIN_PERMISO = 'No tenés permiso para importar listas de proveedores'
 const AVISO_SIN_BONOS =
   'No se pudieron leer las campañas de bono: no se puede avisar qué modelos tienen bono (su costo se aplica igual; el precio de la tienda puede actualizarse solo cuando un bono arranque o venza).'
-const PAGINA = 1000
 /** Tamaño de las listas de un .in() (la URL de PostgREST tiene un largo máximo) */
 const TANDA_IN = 200
 
@@ -104,20 +103,6 @@ async function leerCategoriasGomarket(): Promise<CategoriaGomarket[] | null | un
   } catch (err) {
     console.error('[compras-import] categorías GoMarket:', err instanceof Error ? err.message : 'error')
     return undefined
-  }
-}
-
-/** Lee todas las filas de a 1000 (PostgREST corta en 1000 por defecto). */
-async function leerTodo<T>(
-  pagina: (desde: number, hasta: number) => PromiseLike<{ data: unknown[] | null; error: ErrorDb }>,
-): Promise<{ data: T[]; error: ErrorDb }> {
-  const out: T[] = []
-  for (let desde = 0; ; desde += PAGINA) {
-    const { data, error } = await pagina(desde, desde + PAGINA - 1)
-    if (error) return { data: out, error }
-    const filas = (data ?? []) as T[]
-    out.push(...filas)
-    if (filas.length < PAGINA) return { data: out, error: null }
   }
 }
 
