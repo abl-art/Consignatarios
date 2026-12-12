@@ -99,7 +99,7 @@ describe('confirmarImportacion: el servidor recalcula y no confía en el navegad
     const r = await confirmarImportacion({
       ...c,
       huellaVista: huellaVista(pv.vista.filas),
-      decisiones: [{ ...d(2, { cantidad: 1, cruce: 'confirmar' }), productoId: 'p-trucho', costoPesos: 1 }],
+      decisiones: [{ ...d(2, { cantidad: 1 }), productoId: 'p-trucho', costoPesos: 1 }],
       // Una vista "manipulada": la fila 2 cruzada con otro producto y otro precio
       vista: { filas: [{ fila: 2, estado: 'sin_cambios', cruce: { nivel: 'seguro', productoId: 'p-trucho' }, precio: { costoPesos: 1 } }] },
     })
@@ -109,6 +109,23 @@ describe('confirmarImportacion: el servidor recalcula y no confía en el navegad
     expect(f2).toMatchObject({ precio_original: 3500, costo_pesos: 3500, resultado: 'nuevo' })
     expect(f2.producto_id).toBe(filasDe('compras_productos')[0].id)
     expect(filasDe('compras_productos')).toHaveLength(1)
+  })
+
+  it('I3: un sí/no sobre OTRO sugerido que el que calcula el servidor: no escribe nada y pide actualizar la vista', async () => {
+    sb().db.compras_productos = [{ id: 'p-cab', codigo: 'CAB-1', nombre: 'Cable USB-C', plataforma: 'gocelular', categoria: 'Cables' }]
+    const c = cuerpo()
+    const pv = await previsualizarLista(c)
+    if ('error' in pv) throw new Error(pv.error)
+    const conSugerido = pv.vista.filas.find(f => f.cruce.sugeridoId)
+    if (!conSugerido) throw new Error('la lista de prueba no tiene un sugerido')
+    const base = { ...c, archivoNombre: 'lista.xlsx', perfilId: null, huellaVista: huellaVista(pv.vista.filas) }
+    const otro = await confirmarImportacion({ ...base, decisiones: [d(conSugerido.fila, { cantidad: 1, cruce: 'confirmar', sugeridoId: 'p-otro' })] })
+    expect(otro).toMatchObject({ vistaCambio: true })
+    const sinSugerido = pv.vista.filas.find(f => !f.cruce.sugeridoId)!
+    expect(await confirmarImportacion({ ...base, decisiones: [d(sinSugerido.fila, { cruce: 'rechazar', sugeridoId: 'p-cab' })] })).toMatchObject({ vistaCambio: true })
+    expect(escrituras()).toEqual([])
+    const bien = await confirmarImportacion({ ...base, decisiones: [d(conSugerido.fila, { cantidad: 1, cruce: 'confirmar', sugeridoId: conSugerido.cruce.sugeridoId })] })
+    expect(bien).toMatchObject({ ok: true })
   })
 
   it('si la vista recalculada no es la que vio el usuario: no escribe nada y pide actualizarla', async () => {
@@ -266,7 +283,7 @@ describe('confirmarImportacion: falla a mitad de camino', () => {
     const pv = await previsualizarLista(c)
     if ('error' in pv) throw new Error(pv.error)
     const f2 = pv.vista.filas.find(f => f.fila === 2)!
-    const dec2 = f2.cruce.sugeridoId ? [d(2, { cantidad: 1, cruce: 'confirmar' })] : dec
+    const dec2 = f2.cruce.sugeridoId ? [d(2, { cantidad: 1, cruce: 'confirmar', sugeridoId: f2.cruce.sugeridoId })] : dec
     const r = await confirmarImportacion({ ...c, archivoNombre: 'lista.xlsx', perfilId: null, decisiones: dec2, huellaVista: huellaVista(pv.vista.filas) })
     expect(r).toMatchObject({ ok: true })
     expect(filasDe('compras_productos')).toHaveLength(1)
@@ -304,7 +321,7 @@ describe('a medias con decisiones distintas (revisión C1, I1, I2)', () => {
     const antes = escrituras().length
     const r2 = await confirmar([d(2, { cantidad: 1, sku: 'OTRO-CABLE' })])
     expect(r2).toMatchObject({ error: expect.stringMatching(/quedó sin terminar y ya dio de alta MI-CABLE/) })
-    expect('aMedias' in r2 && r2.aMedias?.decisiones).toEqual([d(2, { cantidad: 1, sku: 'MI-CABLE' })])
+    expect('aMedias' in r2 && r2.aMedias?.decisiones).toEqual([d(2, { cantidad: 1, sku: 'MI-CABLE', sugeridoId: null })])
     expect(escrituras().length).toBe(antes)
     const r3 = await confirmar([d(2, { cantidad: 1, sku: 'MI-CABLE' })])
     expect(r3).toMatchObject({ ok: true, repetida: false })

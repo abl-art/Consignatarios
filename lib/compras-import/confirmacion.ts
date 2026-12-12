@@ -40,6 +40,12 @@ export interface DecisionFila {
   tildada: boolean
   /** Sobre el cruce sugerido / «¿es este?» de la fila */
   cruce: 'confirmar' | 'rechazar' | null
+  /**
+   * El producto sugerido sobre el que se dijo sí/no (obligatorio si hay
+   * cruce): el servidor exige que sea el mismo que calcula él, así una
+   * decisión no se aplica a otra sugerencia si la vista cambió.
+   */
+  sugeridoId?: string | null
   /** SKU del producto nuevo (null = el sugerido) */
   sku: string | null
   /** Nombre del producto nuevo (null = el sugerido) */
@@ -76,6 +82,8 @@ export function validarDecisiones(input: unknown, maxFilas = 5000): Resultado<De
     if (x.tildada !== undefined && typeof x.tildada !== 'boolean') return { ok: false, error: `Fila ${n}: tilde inválido` }
     const cruce = x.cruce
     if (cruce !== null && cruce !== undefined && cruce !== 'confirmar' && cruce !== 'rechazar') return { ok: false, error: `Fila ${n}: cruce inválido` }
+    const sug = x.sugeridoId
+    if (cruce && (typeof sug !== 'string' || !sug || sug.length > 100)) return { ok: false, error: `Fila ${n}: falta el producto sugerido del cruce` }
     const sku = textoOpcional(x.sku, 200)
     const nombre = textoOpcional(x.nombre, 500)
     const cat = textoOpcional(x.categoria, 100)
@@ -88,6 +96,7 @@ export function validarDecisiones(input: unknown, maxFilas = 5000): Resultado<De
       cantidad: c === undefined ? null : (c as number | null),
       tildada: x.tildada === true,
       cruce: (cruce ?? null) as DecisionFila['cruce'],
+      sugeridoId: cruce ? (sug as string) : null,
       sku: sku.valor,
       nombre: nombre.valor,
       categoria: cat.valor,

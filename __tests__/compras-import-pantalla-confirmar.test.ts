@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest'
 import { bloqueosDeFila, decisionesDeUI, leerCantidad, lineasResumen, type DecisionUI } from '@/lib/compras-import/pantalla'
 import type { PlanConfirmacion } from '@/lib/compras-import/confirmacion'
 
-const ui = (p: Partial<DecisionUI> = {}): DecisionUI => ({ cantidad: '', tildada: false, cruce: null, sku: null, nombre: null, categoria: null, ...p })
+const ui = (p: Partial<DecisionUI> = {}): DecisionUI => ({ cantidad: '', tildada: false, cruce: null, sugeridoId: null, sku: null, nombre: null, categoria: null, ...p })
 
 describe('leerCantidad', () => {
   it('vacío = sin cargar; entero >= 0; acepta separador de miles; lo demás es inválido', () => {
@@ -22,11 +22,11 @@ describe('leerCantidad', () => {
 
 describe('decisionesDeUI', () => {
   it('manda solo las filas con algo decidido; cantidad inválida es un error de la fila', () => {
-    const r = decisionesDeUI({ 2: ui({ cantidad: '3' }), 3: ui(), 4: ui({ tildada: true, sku: 'X-1' }), 5: ui({ cantidad: 'x' }), 6: ui({ cruce: 'confirmar' }) })
+    const r = decisionesDeUI({ 2: ui({ cantidad: '3' }), 3: ui(), 4: ui({ tildada: true, sku: 'X-1' }), 5: ui({ cantidad: 'x' }), 6: ui({ cruce: 'confirmar', sugeridoId: 'p-9' }), 7: ui({ sugeridoId: 'p-viejo' }) })
     expect(r.decisiones).toEqual([
-      { fila: 2, cantidad: 3, tildada: false, cruce: null, sku: null, nombre: null, categoria: null },
-      { fila: 4, cantidad: null, tildada: true, cruce: null, sku: 'X-1', nombre: null, categoria: null },
-      { fila: 6, cantidad: null, tildada: false, cruce: 'confirmar', sku: null, nombre: null, categoria: null },
+      { fila: 2, cantidad: 3, tildada: false, cruce: null, sugeridoId: null, sku: null, nombre: null, categoria: null },
+      { fila: 4, cantidad: null, tildada: true, cruce: null, sugeridoId: null, sku: 'X-1', nombre: null, categoria: null },
+      { fila: 6, cantidad: null, tildada: false, cruce: 'confirmar', sugeridoId: 'p-9', sku: null, nombre: null, categoria: null },
     ])
     expect(r.errores).toEqual(['Fila 5: la cantidad tiene que ser un número entero, sin decimales.'])
   })

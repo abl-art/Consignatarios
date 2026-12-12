@@ -721,6 +721,9 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     }
 
     if (huellaVista(c.vista.filas) !== v.huella) return { error: VISTA_CAMBIO, vistaCambio: true }
+    // Cada sí/no tiene que ser sobre el sugerido que calcula el servidor (I3)
+    const sugeridos = new Map(c.vista.filas.map(f => [f.fila, f.cruce.sugeridoId]))
+    if (decisiones.some(d => d.cruce && sugeridos.get(d.fila) !== d.sugeridoId)) return { error: VISTA_CAMBIO, vistaCambio: true }
 
     const [altasLeidas, prov, perfil] = await Promise.all([
       leerTodo<AltaExistente>((a, b) => supabase.from('compras_altas').select('plataforma, sku, producto_id, importacion_id').order('id').range(a, b)),

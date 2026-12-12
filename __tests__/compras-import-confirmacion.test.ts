@@ -132,7 +132,14 @@ describe('esKitSeguridad', () => {
 describe('validarDecisiones', () => {
   it('copia solo los campos conocidos y valida tipos', () => {
     const r = validarDecisiones([{ fila: 2, cantidad: 3, tildada: false, cruce: null, sku: ' sam-a36-256 ', nombre: 'A36', categoria: 'Celulares', extra: 'x' }])
-    expect(r).toEqual({ ok: true, valor: [{ fila: 2, cantidad: 3, tildada: false, cruce: null, sku: ' sam-a36-256 ', nombre: 'A36', categoria: 'Celulares' }] })
+    expect(r).toEqual({ ok: true, valor: [{ fila: 2, cantidad: 3, tildada: false, cruce: null, sugeridoId: null, sku: ' sam-a36-256 ', nombre: 'A36', categoria: 'Celulares' }] })
+  })
+
+  it('un sí/no sobre el sugerido tiene que decir sobre cuál producto (revisión I3)', () => {
+    expect(validarDecisiones([{ fila: 2, cruce: 'confirmar' }])).toEqual({ ok: false, error: 'Fila 2: falta el producto sugerido del cruce' })
+    expect(validarDecisiones([{ fila: 2, cruce: 'rechazar', sugeridoId: '' }])).toMatchObject({ ok: false })
+    expect(validarDecisiones([{ fila: 2, cruce: 'rechazar', sugeridoId: 'p-9' }])).toMatchObject({ ok: true, valor: [{ cruce: 'rechazar', sugeridoId: 'p-9' }] })
+    expect(validarDecisiones([{ fila: 2, cantidad: 1, sugeridoId: 'p-9' }])).toMatchObject({ ok: true, valor: [{ sugeridoId: null }] })
   })
   it('rechaza cantidades negativas o con decimales, filas repetidas, categorías inventadas', () => {
     expect(validarDecisiones([{ fila: 2, cantidad: -1, tildada: false }])).toMatchObject({ ok: false })

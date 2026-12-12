@@ -248,6 +248,8 @@ export interface DecisionUI {
   cantidad: string
   tildada: boolean
   cruce: 'confirmar' | 'rechazar' | null
+  /** El sugerido que se vio al decir sí/no (lo verifica el servidor) */
+  sugeridoId: string | null
   sku: string | null
   nombre: string | null
   categoria: string | null
@@ -274,7 +276,9 @@ export function decisionesDeUI(ui: Record<number, DecisionUI>): { decisiones: De
       continue
     }
     if (!c && !d.tildada && !d.cruce && d.sku === null && d.nombre === null && d.categoria === null) continue
-    decisiones.push({ fila, cantidad: c, tildada: d.tildada, cruce: d.cruce, sku: d.sku, nombre: d.nombre, categoria: d.categoria })
+    decisiones.push({
+      fila, cantidad: c, tildada: d.tildada, cruce: d.cruce, sugeridoId: d.cruce ? d.sugeridoId : null, sku: d.sku, nombre: d.nombre, categoria: d.categoria,
+    })
   }
   return { decisiones, errores }
 }
