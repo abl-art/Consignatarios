@@ -64,11 +64,13 @@ export function porcentajeAr(pct: number): string {
 }
 
 /**
- * Formato de número propuesto mirando los precios de muestra que vinieron como
- * texto: "1.234,56" → coma; "1,234.56" → punto. Si no hay señal, coma
- * (formato argentino). Las celdas numéricas de Excel no dependen del formato.
+ * Formato de número mirando los precios de muestra que vinieron como texto:
+ * "1.234,56" → coma; "1,234.56" → punto. Sin señal clara (solo números de
+ * Excel, enteros, "1,250" que puede ser 1,25 o 1.250, o empate) → null: el
+ * usuario tiene que elegir antes de ver la vista previa. Las celdas numéricas
+ * de Excel no dependen del formato.
  */
-export function proponerFormatoNumero(muestras: unknown[]): 'coma' | 'punto' {
+export function detectarFormatoNumero(muestras: unknown[]): 'coma' | 'punto' | null {
   let coma = 0
   let punto = 0
   for (const m of muestras) {
@@ -77,7 +79,33 @@ export function proponerFormatoNumero(muestras: unknown[]): 'coma' | 'punto' {
     if (/,\d{1,2}$/.test(s) || /\.\d{3},/.test(s)) coma++
     else if (/\.\d{1,2}$/.test(s) || /,\d{3}\./.test(s)) punto++
   }
-  return punto > coma ? 'punto' : 'coma'
+  if (punto > coma) return 'punto'
+  if (coma > punto) return 'coma'
+  return null
+}
+
+/**
+ * @deprecated Sin señal propone coma, y "1,250" (EE.UU.) se lee 1,25. Queda
+ * solo mientras la pantalla no admita "sin elegir": usar detectarFormatoNumero.
+ */
+export function proponerFormatoNumero(muestras: unknown[]): 'coma' | 'punto' {
+  return detectarFormatoNumero(muestras) ?? 'coma'
+}
+
+/** Igual a experimental.serverActions.bodySizeLimit de next.config.mjs (5 MB). */
+export const LIMITE_CUERPO_VISTA_PREVIA = 5 * 1024 * 1024
+/** Margen para la codificación de la server action sobre el JSON */
+const MARGEN_CUERPO = 0.9
+
+/**
+ * Las filas viajan en una sola llamada: si el cuerpo pasa el límite de la
+ * server action, Next corta con un error genérico. Llamar antes de enviar.
+ */
+export function errorTamanoVistaPrevia(cuerpo: unknown): string | null {
+  const bytes = new TextEncoder().encode(JSON.stringify(cuerpo)).length
+  if (bytes <= LIMITE_CUERPO_VISTA_PREVIA * MARGEN_CUERPO) return null
+  const mb = (n: number) => numeroAr(n / (1024 * 1024), 1)
+  return `La lista es demasiado grande para la vista previa: pesa ${mb(bytes)} MB y el máximo es ${mb(LIMITE_CUERPO_VISTA_PREVIA * MARGEN_CUERPO)} MB. Dividila en partes.`
 }
 
 export interface PerfilGuardado {

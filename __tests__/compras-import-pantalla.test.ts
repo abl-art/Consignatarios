@@ -8,6 +8,9 @@ import {
   porcentajeAr,
   precioAr,
   proponerFormatoNumero,
+  detectarFormatoNumero,
+  errorTamanoVistaPrevia,
+  LIMITE_CUERPO_VISTA_PREVIA,
 } from '@/lib/compras-import/pantalla'
 import type { FilaVistaPrevia } from '@/lib/compras-import/vista-previa'
 
@@ -117,5 +120,20 @@ describe('asignarCampo', () => {
     expect(asignarCampo({ codigo: 0, precio: 2 }, 1, 'codigo')).toEqual({ codigo: 1, precio: 2 })
     expect(asignarCampo({ codigo: 0, precio: 2 }, 0, 'precio')).toEqual({ precio: 0 })
     expect(asignarCampo({ codigo: 0, precio: 2 }, 2, '')).toEqual({ codigo: 0 })
+  })
+})
+
+describe('correcciones de la revisión', () => {
+  it('1: sin señal clara no se propone formato ("1,250" de EE.UU. no se lee 1,25)', () => {
+    expect(detectarFormatoNumero(['1,250', '2,500'])).toBeNull()
+    expect(detectarFormatoNumero([412000, '1000', null])).toBeNull()
+    expect(detectarFormatoNumero(['1,234.56', '1.234,56'])).toBeNull() // empate: no adivina
+    expect(detectarFormatoNumero(['1.234,56', '$ 300,00'])).toBe('coma')
+    expect(detectarFormatoNumero(['1,234.56', 'USD 12.50'])).toBe('punto')
+  })
+  it('14: cuerpo de la vista previa más grande que el límite → mensaje claro', () => {
+    expect(errorTamanoVistaPrevia({ filas: [{ a: 'x' }] })).toBeNull()
+    const grande = { filas: [{ descripcion: 'x'.repeat(LIMITE_CUERPO_VISTA_PREVIA) }] }
+    expect(errorTamanoVistaPrevia(grande)).toMatch(/^La lista es demasiado grande para la vista previa: /)
   })
 })
