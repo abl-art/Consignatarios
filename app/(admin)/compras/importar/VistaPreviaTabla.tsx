@@ -77,7 +77,7 @@ function Variacion({ pct }: { pct: number | null }) {
   return <span className={`font-medium ${cls}`}>{porcentajeAr(pct)}</span>
 }
 
-const DECISION_VACIA: DecisionUI = { cantidad: '', tildada: false, cruce: null, sku: null, nombre: null, categoria: null }
+const DECISION_VACIA: DecisionUI = { cantidad: '', tildada: false, cruce: null, sugeridoId: null, sku: null, nombre: null, categoria: null }
 
 const botonCruce = (activo: boolean, si: boolean) =>
   `px-2 py-0.5 text-xs font-medium rounded border focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 ${
@@ -193,7 +193,7 @@ function DetalleAlta({
   const tipo = cl?.plataforma === 'gomarket' ? 'gomarket' : esKitSeguridad(f.codigo, f.descripcion) || esKitSeguridad(sku, '') ? 'kit' : 'producto'
   const texto =
     tipo === 'gomarket'
-      ? 'GoMarket: queda como alta pendiente; el producto se crea cuando exista en GoMarket.'
+      ? 'GoMarket: se crea en 360 al confirmar, para poder pedirlo; queda pendiente de crear en GoMarket.'
       : tipo === 'kit'
         ? 'Kit de Seguridad: queda como alta pendiente; el producto se crea cuando exista en GoCelular.'
         : 'Se crea en el catálogo (GoCelular) al confirmar.'
@@ -547,7 +547,7 @@ export default function VistaPreviaTabla({
                       </span>
                     </td>
                     <td className="px-4 py-2.5">
-                      <CeldaProducto f={f} nombre={nombre} cruce={u.cruce} onCruce={v => cambiar(f.fila, { cruce: v })} soloLectura={soloLectura} />
+                      <CeldaProducto f={f} nombre={nombre} cruce={u.cruce} onCruce={v => cambiar(f.fila, { cruce: v, sugeridoId: v ? f.cruce.sugeridoId : null })} soloLectura={soloLectura} />
                     </td>
                     <td className="px-4 py-2.5"><CeldaPrecio f={f} /></td>
                     {hayClasificacion && (

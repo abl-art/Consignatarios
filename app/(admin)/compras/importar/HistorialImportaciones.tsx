@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useState } from 'react'
 import { getAltasPendientes, getHistorialImportaciones, type ImportacionHistorial } from '@/lib/actions/compras-import'
-import { filasPlanillaAltas } from '@/lib/compras-import/confirmacion'
+import { filasPlanillaAltas, textoPendientesGomarket } from '@/lib/compras-import/confirmacion'
 
 function fechaHora(iso: string | null): string {
   if (!iso) return '—'
@@ -26,6 +26,7 @@ export default function HistorialImportaciones({ proveedorId, proveedorNombre, r
   const [error, setError] = useState<string | null>(null)
   const [descargando, setDescargando] = useState(false)
   const [avisoDescarga, setAvisoDescarga] = useState<string | null>(null)
+  const [pendientesGomarket, setPendientesGomarket] = useState<string | null>(null)
 
   useEffect(() => {
     let vigente = true
@@ -37,6 +38,10 @@ export default function HistorialImportaciones({ proveedorId, proveedorNombre, r
         else setImportaciones(r.importaciones)
       })
       .catch(() => vigente && setError('No se pudo leer el historial de importaciones'))
+    // Aviso, no freno: si no se puede leer, simplemente no se muestra
+    getAltasPendientes()
+      .then(r => { if (vigente) setPendientesGomarket('error' in r ? null : textoPendientesGomarket(r.altas)) })
+      .catch(() => {})
     return () => { vigente = false }
   }, [proveedorId, recarga])
 
@@ -76,6 +81,7 @@ export default function HistorialImportaciones({ proveedorId, proveedorNombre, r
             {descargando ? 'Armando la planilla…' : 'Descargar altas pendientes'}
           </button>
           <p className="text-xs text-gray-400 mt-1 max-w-xs">Excel con los SKU a cargar en GoCelular y GoMarket (de todos los proveedores).</p>
+          {pendientesGomarket && <p className="text-xs font-medium text-amber-800 mt-1">{pendientesGomarket}: ya están en 360 y se pueden pedir.</p>}
           {avisoDescarga && <p className="text-xs text-amber-800 mt-1" aria-live="polite">{avisoDescarga}</p>}
         </div>
       </div>

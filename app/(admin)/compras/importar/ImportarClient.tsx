@@ -157,7 +157,15 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
     try {
       const r = await previsualizarLista(cuerpo)
       if ('error' in r) { setError(r.error); setResultado(null) }
-      else { setResultado(r); setCuerpoVista(cuerpo); setDesactualizada(false) }
+      else {
+        setResultado(r)
+        setCuerpoVista(cuerpo)
+        setDesactualizada(false)
+        // Un sí/no dicho sobre una sugerencia que ya no es la de la fila se descarta: hay que volver a contestarlo
+        const sugeridos = new Map(r.vista.filas.map(f => [f.fila, f.cruce.sugeridoId]))
+        setDecisionesUI(prev => Object.fromEntries(Object.entries(prev).map(([fila, d]) =>
+          [fila, d.cruce && d.sugeridoId !== sugeridos.get(Number(fila)) ? { ...d, cruce: null, sugeridoId: null } : d])))
+      }
     } catch {
       setError('No se pudo armar la vista previa. Probá de nuevo.')
     } finally {
@@ -210,6 +218,7 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
     const matriz = archivo.hojas.find(h => h.nombre === nueva)?.matriz ?? []
     const enc = Math.min(filaEncabezado, Math.max(0, matriz.length - 1))
     setHoja(nueva)
+    setDecisionesUI({}) // las decisiones van por número de fila: otra hoja son otros productos
     setFilaEncabezado(enc)
     setMapeo(propuesta(matriz, enc).mapeo)
   }
@@ -219,12 +228,14 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
     const matriz = archivo.hojas.find(h => h.nombre === hoja)?.matriz ?? []
     setFilaEncabezado(n)
     setMapeo(propuesta(matriz, n).mapeo)
+    setDecisionesUI({})
   }
 
   async function guardarYVer(guardar: boolean) {
     if (!archivo || (guardar && config.formatoNumero === null)) return
     setErrorPerfil(null)
     setPerfilGuardado(null)
+    setDecisionesUI({}) // pueden haber cambiado las columnas
     if (guardar) {
       setGuardando(true)
       try {
