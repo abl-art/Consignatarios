@@ -1,0 +1,316 @@
+// Compras > Importar lista: comparación de precios y estado de la fila (5.3).
+//
+// Cada fila se compara contra lo que ESE proveedor mandó la vez anterior para
+// esa misma clave (ese color), en la moneda del proveedor y neto de IVA. Si no
+// hay lista anterior, contra el costo en pesos de compras_precios. El costo del
+// modelo es el máximo de sus colores (decisión 5) y se calcula aparte.
+
+import { netoDeIva, redondear2 } from './normalizacion'
+import type { FilaAnterior, Moneda } from './tipos'
+
+export interface Tolerancia {
+  /** Diferencia mínima en pesos ($1) */
+  absolutaArs: number
+  /** Diferencia mínima en dólares (USD 0,01) */
+  absolutaUsd: number
+  /** Diferencia relativa (0,05% = 0.0005) */
+  relativa: number
+}
+
+/** Decisión 6: menos de $1 o 0,05%, lo que sea mayor (en dólares, 0,01). */
+export const TOLERANCIA_DEFAULT: Tolerancia = { absolutaArs: 1, absolutaUsd: 0.01, relativa: 0.0005 }
+/** Decisión 7: freno de ±30% */
+export const FRENO_PCT = 30
+export const MOTIVO_FRENO = 'El precio cambió más de 30%: confirmá que la moneda es correcta'
+export const AVISO_BONO = 'Este modelo tiene un bono: su costo no se actualiza solo.'
+export const AVISO_COSTO_MANUAL = 'costo cargado a mano'
+
+export type EstadoFila = 'nuevo' | 'cambiado' | 'sin_cambios' | 'error'
+
+export function sinCambios(anterior: number, nuevo: number, moneda: Moneda, tol: Tolerancia = TOLERANCIA_DEFAULT): boolean {
+  const absoluta = moneda === 'USD' ? tol.absolutaUsd : tol.absolutaArs
+  const umbral = Math.max(absoluta, Math.abs(anterior) * tol.relativa)
+  return Math.abs(nuevo - anterior) < umbral
+}
+
+export function variacionPct(anterior: number, nuevo: number): number {
+  return redondear2((nuevo / anterior - 1) * 100)
+}
+
+/** Precio neto de IVA de una fila de la lista anterior, en su moneda. */
+export function precioNetoAnterior(f: FilaAnterior): number {
+  return netoDeIva(Number(f.precio_original), f.incluye_iva === true, Number(f.alicuota_iva ?? 21))
+}
+
+export interface EntradaComparacion {
+  /** Precio de esta lista, neto de IVA, en la moneda del proveedor */
+  precioNeto: number
+  moneda: Moneda
+  incluyeIva: boolean
+  /** Costo en pesos que resulta (null si es USD sin cotización) */
+  costoPesos: number | null
+  /** Producto cruzado con nivel seguro (null en nuevo / sugerido / ambiguo) */
+  productoId: string | null
+  /** Fila más reciente de la lista anterior con esta clave */
+  anterior: FilaAnterior | null
+  /** compras_precios.precio para (producto, proveedor) */
+  costoActual: number | null
+  /** El costo de modelo que dejó la última importación (máx. costo_pesos de sus colores en la lista anterior) */
+  costoDejadoPorImportacion: number | null
+  conBono: boolean
+  tolerancia: Tolerancia
+}
+
+export interface ResultadoComparacion {
+  estado: EstadoFila
+  motivoError: string | null
+  avisos: string[]
+  /** Contra qué se comparó: lista anterior (moneda del proveedor) o costo en pesos */
+  comparadoContra: 'lista_anterior' | 'costo_pesos' | null
+  /** Precio anterior en la unidad comparada (neto en moneda del proveedor, o pesos) */
+  precioAnterior: number | null
+  variacionPct: number | null
+  /** Costo actual en pesos → costo nuevo en pesos, % (si hay producto y ambos costos) */
+  variacionPesosPct: number | null
+  costoCargadoAMano: boolean
+  /** Tilde inicial: solo "Precio cambiado" sin bono */
+  aplicarPorDefecto: boolean
+}
+
+export function compararFila(e: EntradaComparacion): ResultadoComparacion {
+  const avisos: string[] = []
+  let estado: EstadoFila
+  let motivoError: string | null = null
+  let comparadoContra: ResultadoComparacion['comparadoContra'] = null
+  let precioAnterior: number | null = null
+  let pct: number | null = null
+
+  const ant = e.anterior
+  const mismaMoneda = ant !== null && (ant.moneda ?? 'ARS') === e.moneda
+  if (ant && !mismaMoneda) {
+    avisos.push(`La lista anterior estaba en ${ant.moneda} y esta en ${e.moneda}: se compara el costo en pesos`)
+  }
+
+  if (ant && mismaMoneda) {
+    comparadoContra = 'lista_anterior'
+    precioAnterior = precioNetoAnterior(ant)
+    pct = variacionPct(precioAnterior, e.precioNeto)
+    if ((ant.incluye_iva === true) !== e.incluyeIva) {
+      avisos.push(`La lista anterior se leyó ${ant.incluye_iva ? 'con' : 'sin'} IVA y esta ${e.incluyeIva ? 'con' : 'sin'} IVA: el cambio puede ser por el criterio de IVA`)
+    }
+    if (Math.abs(pct) > FRENO_PCT) {
+      estado = 'error'
+      motivoError = MOTIVO_FRENO
+    } else if (!e.productoId) {
+      estado = 'nuevo'
+    } else {
+      estado = sinCambios(precioAnterior, e.precioNeto, e.moneda, e.tolerancia) ? 'sin_cambios' : 'cambiado'
+    }
+  } else if (!e.productoId) {
+    estado = 'nuevo'
+  } else if (e.costoActual === null) {
+    estado = 'cambiado'
+    avisos.push('Primer costo de este producto para este proveedor')
+  } else if (e.costoPesos === null) {
+    estado = 'error'
+    motivoError = 'Falta la cotización del dólar para comparar con el costo en pesos'
+  } else {
+    comparadoContra = 'costo_pesos'
+    precioAnterior = e.costoActual
+    pct = variacionPct(e.costoActual, e.costoPesos)
+    estado = sinCambios(e.costoActual, e.costoPesos, 'ARS', e.tolerancia) ? 'sin_cambios' : 'cambiado'
+  }
+
+  const costoCargadoAMano =
+    e.productoId !== null && ant !== null && e.costoActual !== null && e.costoDejadoPorImportacion !== null &&
+    !sinCambios(e.costoDejadoPorImportacion, e.costoActual, 'ARS', e.tolerancia)
+  if (costoCargadoAMano) avisos.push(AVISO_COSTO_MANUAL)
+
+  const conBono = e.conBono && e.productoId !== null
+  if (conBono) avisos.push(AVISO_BONO)
+
+  const variacionPesosPct =
+    e.productoId !== null && e.costoActual !== null && e.costoActual > 0 && e.costoPesos !== null
+      ? variacionPct(e.costoActual, e.costoPesos)
+      : null
+
+  return {
+    estado,
+    motivoError,
+    avisos,
+    comparadoContra,
+    precioAnterior,
+    variacionPct: pct,
+    variacionPesosPct,
+    costoCargadoAMano,
+    aplicarPorDefecto: estado === 'cambiado' && !conBono,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Costo del modelo = máximo de sus colores (decisión 5)
+// ---------------------------------------------------------------------------
+
+export interface FilaParaCostoModelo {
+  fila: number
+  /** Producto cruzado (seguro) */
+  productoId: string
+  clave: string
+  estado: EstadoFila
+  costoPesos: number | null
+  /** Tilde de la fila (por defecto aplicarPorDefecto; el usuario la cambia en la pantalla) */
+  aplicar: boolean
+}
+
+export interface CostoModelo {
+  productoId: string
+  costoActual: number | null
+  /** Máximo de los colores (esta lista + colores de la anterior que esta no menciona) */
+  costoNuevo: number | null
+  /** Si al confirmar se escribiría compras_precios (una fila de historial por modelo) */
+  cambia: boolean
+  variacionPct: number | null
+  /** Filas de esta lista que son colores del modelo */
+  filas: number[]
+  /** Colores de esta lista cuyo costo difiere del costo del modelo */
+  coloresConPrecioDistinto: number
+  conBono: boolean
+  /** Cambia solo por recalcular con la cotización nueva (interruptor prendido) */
+  porCotizacion: boolean
+}
+
+/**
+ * Costo por modelo. Por cada color: si la fila se aplica, su costo nuevo; si
+ * no, el costo en pesos que dejó la lista anterior (con el interruptor de
+ * cotización prendido, las filas sin cambios también toman el nuevo). Solo
+ * cambia si alguna fila del modelo se aplica: así nunca pisa un costo cargado
+ * a mano ni uno de un modelo con bono sin tilde.
+ */
+export function costosPorModelo(p: {
+  filas: FilaParaCostoModelo[]
+  anterior: Map<string, FilaAnterior>
+  costosActuales: Map<string, number>
+  productosConBono: Set<string>
+  recalcularPorCotizacion: boolean
+  tolerancia?: Tolerancia
+}): CostoModelo[] {
+  const tol = p.tolerancia ?? TOLERANCIA_DEFAULT
+  const porProducto = new Map<string, FilaParaCostoModelo[]>()
+  for (const f of p.filas) {
+    const g = porProducto.get(f.productoId) ?? []
+    g.push(f)
+    porProducto.set(f.productoId, g)
+  }
+  const anterioresPorProducto = new Map<string, FilaAnterior[]>()
+  for (const a of p.anterior.values()) {
+    if (!a.producto_id) continue
+    const g = anterioresPorProducto.get(a.producto_id) ?? []
+    g.push(a)
+    anterioresPorProducto.set(a.producto_id, g)
+  }
+
+  const res: CostoModelo[] = []
+  for (const [productoId, filas] of porProducto) {
+    const valor = (f: FilaParaCostoModelo): number | null => {
+      const ant = p.anterior.get(f.clave)
+      const costoAnt = ant?.costo_pesos ?? null
+      if (f.aplicar) return f.costoPesos
+      if (f.estado === 'sin_cambios') return p.recalcularPorCotizacion ? f.costoPesos : costoAnt ?? f.costoPesos
+      return costoAnt
+    }
+    const enLista = new Set(filas.map(f => f.clave))
+    const valoresLista = filas.map(valor)
+    const valoresAnt = (anterioresPorProducto.get(productoId) ?? [])
+      .filter(a => !enLista.has(a.clave_comparacion as string))
+      .map(a => a.costo_pesos)
+    const valores = [...valoresLista, ...valoresAnt].filter((v): v is number => v !== null && v !== undefined)
+    const costoNuevo = valores.length ? Math.max(...valores) : null
+    const costoActual = p.costosActuales.get(productoId) ?? null
+
+    const algunaAplicada = filas.some(f => f.aplicar)
+    const recalcula = p.recalcularPorCotizacion && filas.some(f => f.estado === 'sin_cambios' && f.costoPesos !== null)
+    const cambia =
+      (algunaAplicada || recalcula) && costoNuevo !== null &&
+      (costoActual === null || !sinCambios(costoActual, costoNuevo, 'ARS', tol))
+
+    res.push({
+      productoId,
+      costoActual,
+      costoNuevo,
+      cambia,
+      variacionPct: costoActual && costoNuevo !== null ? variacionPct(costoActual, costoNuevo) : null,
+      filas: filas.map(f => f.fila),
+      coloresConPrecioDistinto: valoresLista.filter(v => v !== null && v !== costoNuevo).length,
+      conBono: p.productosConBono.has(productoId),
+      porCotizacion: cambia && !algunaAplicada,
+    })
+  }
+  return res
+}
+
+// ---------------------------------------------------------------------------
+// Avisos globales
+// ---------------------------------------------------------------------------
+
+export type TipoAvisoGlobal =
+  | 'mapeo_sospechoso'
+  | 'cotizacion_distinta'
+  | 'cotizacion_muy_distinta'
+  | 'sin_cotizacion'
+
+export interface AvisoGlobal {
+  tipo: TipoAvisoGlobal
+  mensaje: string
+  /** Confirmar queda bloqueado hasta corregir el perfil o confirmar expresamente */
+  bloqueaConfirmar: boolean
+}
+
+export const MENSAJE_MAPEO = 'Casi toda la lista varía cerca de 21% (o más de 30%): ¿cambió el IVA, la moneda o la columna de precio?'
+const FACTOR_IVA = 1.21
+const MARGEN_FACTOR = 0.015
+
+/**
+ * Aviso global de mapeo (5.3): de las filas con precio anterior (variaciones
+ * en %), si más de la mitad y al menos 5 varían en la MISMA dirección por un
+ * factor parecido a 1,21 (o 1/1,21) o más de 30%, el problema es el perfil.
+ */
+export function avisoMapeo(variaciones: number[]): AvisoGlobal | null {
+  let suben = 0
+  let bajan = 0
+  for (const pct of variaciones) {
+    const r = 1 + pct / 100
+    if (Math.abs(r / FACTOR_IVA - 1) <= MARGEN_FACTOR || pct > FRENO_PCT) suben++
+    else if (Math.abs(r * FACTOR_IVA - 1) <= MARGEN_FACTOR || pct < -FRENO_PCT) bajan++
+  }
+  const max = Math.max(suben, bajan)
+  if (max >= 5 && max > variaciones.length / 2) {
+    return { tipo: 'mapeo_sospechoso', mensaje: MENSAJE_MAPEO, bloqueaConfirmar: true }
+  }
+  return null
+}
+
+/** 1150 → "1.150", 4.5 → "4,5" */
+export function formatoAr(n: number, decimales = 2): string {
+  const [ent, dec] = String(Number(n.toFixed(decimales))).split('.')
+  const conMiles = ent.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+  return dec ? `${conMiles},${dec}` : conMiles
+}
+
+/** Diferencia de cotización contra la de la importación anterior (5.3, "Dólares"). */
+export function avisoCotizacion(cotizacion: number, anterior: number | null, productosARecalcular: number): AvisoGlobal | null {
+  if (anterior === null || !(anterior > 0) || cotizacion === anterior) return null
+  const pct = (Math.abs(cotizacion - anterior) / anterior) * 100
+  const recalculo = `Los costos en pesos de ${productosARecalcular} productos se recalcularían.`
+  if (pct > 10) {
+    return {
+      tipo: 'cotizacion_muy_distinta',
+      mensaje: `¿${formatoAr(cotizacion)} y no ${formatoAr(anterior)}? La cotización que cargaste es ${formatoAr(pct, 1)}% distinta de la de la lista anterior: confirmala. ${recalculo}`,
+      bloqueaConfirmar: true,
+    }
+  }
+  return {
+    tipo: 'cotizacion_distinta',
+    mensaje: `La cotización que cargaste (${formatoAr(cotizacion)}) es ${formatoAr(pct, 1)}% distinta de la de la lista anterior (${formatoAr(anterior)}). ${recalculo}`,
+    bloqueaConfirmar: false,
+  }
+}
