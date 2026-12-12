@@ -99,20 +99,22 @@ export function cotizacionAnterior(filas: FilaAnterior[]): { valor: number; fech
 }
 
 /**
- * Productos con bono "vigente, por empezar o por vencer" (5.3) = cualquier
- * campaña que no terminó por fecha: sin `hasta`, o `hasta` >= hoy (fecha
- * argentina, el bono vale hasta las 23:59 del día `hasta`). El cupo agotado no
- * se puede saber con lo que devuelve getBonosRegistros (hacen falta las ventas),
- * así que una campaña con cupo cuenta igual: criterio conservador, marca de más.
+ * Productos con candado por bono (5.3): toda campaña que no terminó por fecha
+ * (sin `hasta`, o `hasta` >= hoy, fecha argentina: el bono vale hasta las
+ * 23:59 del día `hasta`) y además toda campaña cuyo precio pleno todavía no se
+ * repuso en la tienda (`precioRepuestoAt` vacío), sea cual sea su fecha: el
+ * cron de reajuste (bonosParaReajustar) republica esas vencidas con el costo
+ * vigente. El cupo agotado no se puede saber sin las ventas, así que una
+ * campaña con cupo cuenta igual: criterio conservador, marca de más.
  */
 export function productosConBonoNoTerminado(
-  registros: { productoId: string; hasta?: string | null }[],
+  registros: { productoId: string; hasta?: string | null; precioRepuestoAt?: string | null }[],
   hoy: string,
 ): string[] {
   const ids = new Set<string>()
   for (const r of registros) {
     if (!r.productoId) continue
-    if (!r.hasta || r.hasta.slice(0, 10) >= hoy) ids.add(r.productoId)
+    if (!r.hasta || r.hasta.slice(0, 10) >= hoy || !r.precioRepuestoAt) ids.add(r.productoId)
   }
   return [...ids]
 }

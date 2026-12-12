@@ -29,7 +29,6 @@ vi.mock('@/lib/supabase/admin', () => ({
   }),
 }))
 vi.mock('@/lib/permisos-server', () => ({ requierePermiso }))
-vi.mock('@/lib/actions/lista-precios-canales', () => ({ getBonosRegistros: vi.fn(async () => []) }))
 vi.mock('@/lib/gocelular', () => ({ fetchCatalogoReplicaCompras: vi.fn(async () => ({ modelos: [], skusColor: [], skusComercio: [] })) }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (f: unknown) => f }))
 
@@ -104,6 +103,26 @@ describe('previsualizarLista', () => {
     expect(r.productos).toEqual({ p1: { nombre: 'Cable USB', codigo: 'A-1' } })
     expect(r.avisosCarga).toEqual([])
     expect(escrituras()).toHaveLength(0)
+  })
+
+  it('4: si falla la lectura de bonos, todos los productos del proveedor vienen con candado y avisa', async () => {
+    estado.respuestas.compras_productos = { data: [{ id: 'p1', codigo: 'A-1', nombre: 'Cable', plataforma: 'gocelular' }], error: null }
+    estado.respuestas.compras_precios = { data: [{ producto_id: 'p1', proveedor_id: PROV, precio: 90 }], error: null }
+    estado.respuestas.lista_precios_bonos = { data: null, error: { message: 'timeout' } }
+    const r = await previsualizarLista(entrada())
+    if ('error' in r) throw new Error(r.error)
+    expect(r.vista.filas[0]).toMatchObject({ conBono: true, aplicarPorDefecto: false })
+    expect(r.avisosCarga.join(' ')).toMatch(/campañas de bono/)
+  })
+
+  it('4: lee los bonos con su vencimiento y si ya se repuso el precio', async () => {
+    estado.respuestas.compras_productos = { data: [{ id: 'p1', codigo: 'A-1', nombre: 'Cable', plataforma: 'gocelular' }], error: null }
+    estado.respuestas.compras_precios = { data: [{ producto_id: 'p1', proveedor_id: PROV, precio: 90 }], error: null }
+    estado.respuestas.lista_precios_bonos = { data: [{ producto_id: 'p1', hasta: '2020-01-01', precio_repuesto_at: null }], error: null }
+    const r = await previsualizarLista(entrada())
+    if ('error' in r) throw new Error(r.error)
+    expect(r.vista.filas[0].conBono).toBe(true)
+    expect(r.avisosCarga).toEqual([])
   })
 
   it('un error de una tabla existente no se disimula: mensaje genérico', async () => {

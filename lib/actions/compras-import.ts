@@ -15,7 +15,6 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { requierePermiso } from '@/lib/permisos-server'
-import { getBonosRegistros } from '@/lib/actions/lista-precios-canales'
 import { fetchCatalogoReplicaCompras } from '@/lib/gocelular'
 import { ahoraArgentina } from '@/lib/lista-precios'
 import { armarVistaPrevia, type VistaPrevia } from '@/lib/compras-import/vista-previa'
@@ -231,6 +230,19 @@ export async function guardarPerfilImport(input: unknown): Promise<{ ok: true; i
 // Vista previa (solo lectura)
 // ---------------------------------------------------------------------------
 
+/**
+ * Campañas de bono (lista_precios_bonos). Lectura propia y no
+ * getBonosRegistros: esa ignora el error de Supabase y devuelve [], y acá un
+ * error tiene que notarse (sin datos de bonos, todo va con candado).
+ */
+async function leerBonos(supabase: Admin): Promise<{ productoId: string; hasta: string | null; precioRepuestoAt: string | null }[]> {
+  const r = await leerTodo<{ producto_id: string; hasta: string | null; precio_repuesto_at: string | null }>((a, b) =>
+    supabase.from('lista_precios_bonos').select('producto_id, hasta, precio_repuesto_at').order('id').range(a, b),
+  )
+  if (r.error) throw new Error(`lista_precios_bonos: ${r.error.message ?? 'error desconocido'}`)
+  return r.data.map(b => ({ productoId: b.producto_id, hasta: b.hasta, precioRepuestoAt: b.precio_repuesto_at }))
+}
+
 export interface ResultadoPrevisualizar {
   vista: VistaPrevia
   /** Nombre y código de los productos que aparecen en la vista (cruzados, sugeridos, candidatos) */
@@ -283,7 +295,10 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
         console.error('[compras-import] réplica:', err instanceof Error ? err.message : 'error')
         return undefined
       }),
-      getBonosRegistros().catch(() => undefined),
+      leerBonos(supabase).catch(err => {
+        console.error('[compras-import] bonos:', err instanceof Error ? err.message : 'error')
+        return undefined
+      }),
     ])
 
     if (productos.error) throw new Error(`compras_productos: ${productos.error.message}`)

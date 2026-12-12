@@ -83,15 +83,21 @@ describe('cotizacionAnterior', () => {
 
 describe('productosConBonoNoTerminado', () => {
   const hoy = '2026-12-12'
-  it('vigente, por empezar, sin fecha de fin y que vence hoy cuentan; vencida no', () => {
+  it('vigente, por empezar, sin fecha de fin y que vence hoy cuentan; vencida con precio repuesto no', () => {
     const r = productosConBonoNoTerminado([
       { productoId: 'vigente', hasta: '2026-12-20' },
       { productoId: 'por-empezar', hasta: '2027-01-31' },
       { productoId: 'sin-fin', hasta: undefined },
       { productoId: 'vence-hoy', hasta: '2026-12-12' },
-      { productoId: 'vencida', hasta: '2026-12-11' },
+      { productoId: 'vencida', hasta: '2026-12-11', precioRepuestoAt: '2026-12-12T03:00:00Z' },
     ], hoy)
     expect(r.sort()).toEqual(['por-empezar', 'sin-fin', 'vence-hoy', 'vigente'])
+  })
+  it('3: vencida SIN precio repuesto (el cron todavía la va a republicar) lleva candado, sea cual sea la fecha', () => {
+    expect(productosConBonoNoTerminado([
+      { productoId: 'vencida-ayer', hasta: '2026-12-11', precioRepuestoAt: null },
+      { productoId: 'vencida-hace-meses', hasta: '2026-01-01' },
+    ], hoy).sort()).toEqual(['vencida-hace-meses', 'vencida-ayer'].sort())
   })
   it('un producto con una campaña vencida y otra futura queda marcado (una vez)', () => {
     expect(productosConBonoNoTerminado([{ productoId: 'p', hasta: '2026-01-01' }, { productoId: 'p', hasta: '2027-01-01' }, { productoId: 'p', hasta: null }], hoy))
