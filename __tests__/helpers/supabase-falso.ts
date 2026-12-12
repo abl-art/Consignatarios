@@ -15,6 +15,14 @@
 // NOT NULL de las columnas que no manda. Las únicas parciales (clave_modelo
 // "where not null") se tratan como únicas que ignoran los null; Postgres además
 // no las acepta como destino de onConflict sin el predicado.
+//
+// Fechas (revisión M4 del paso 3b): created_at / aplicada_at salen del reloj
+// (new Date()), sin desempate. Dos importaciones confirmadas en el mismo
+// milisegundo empatan en aplicada_at y la «lista anterior» queda librada al
+// orden de inserción, lo que esconde bugs de orden. Los tests de varias
+// importaciones seguidas tienen que avanzar el reloj entre una y otra
+// (vi.useFakeTimers({ toFake: ['Date'] }) + vi.setSystemTime), como
+// compras-import-costos-revision.test.ts.
 
 type Fila = Record<string, unknown>
 type Resp = { data: unknown; error: { code?: string; message: string } | null }
