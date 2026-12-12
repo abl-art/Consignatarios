@@ -4,12 +4,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 type Resp = { data: unknown; error: { code?: string; message: string } | null }
 
-const { estado, requierePermiso } = vi.hoisted(() => ({
+const { estado, requierePermiso, getCategoriasGomarketConId, getUsuarioActual } = vi.hoisted(() => ({
   estado: {
     respuestas: {} as Record<string, Resp>,
     llamadas: [] as { tabla: string; metodo: string; args: unknown[] }[],
   },
   requierePermiso: vi.fn(),
+  getCategoriasGomarketConId: vi.fn(),
+  getUsuarioActual: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase/admin', () => ({
@@ -28,13 +30,23 @@ vi.mock('@/lib/supabase/admin', () => ({
     },
   }),
 }))
-vi.mock('@/lib/permisos-server', () => ({ requierePermiso }))
-vi.mock('@/lib/gocelular', () => ({ fetchCatalogoReplicaCompras: vi.fn(async () => ({ modelos: [], skusColor: [], skusComercio: [] })) }))
+vi.mock('@/lib/permisos-server', () => ({ requierePermiso, getUsuarioActual }))
+vi.mock('@/lib/gocelular', () => ({
+  fetchCatalogoReplicaCompras: vi.fn(async () => ({ modelos: [], skusColor: [], skusComercio: [] })),
+  getCategoriasGomarketConId,
+}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (f: unknown) => f }))
 
-import { previsualizarLista, guardarPerfilImport, getContextoProveedor } from '@/lib/actions/compras-import'
+import {
+  previsualizarLista,
+  guardarPerfilImport,
+  getContextoProveedor,
+  guardarCorreccionClasificacion,
+  crearReglaCategoriaProveedor,
+} from '@/lib/actions/compras-import'
 
 const PROV = '5f2c9a1e-0000-4000-8000-00000000000b'
+const CATS = [{ id: '11', name: 'TV, sonido y electrónicos' }, { id: '13', name: 'Línea blanca' }]
 const FALTA = { code: 'PGRST205', message: "Could not find the table 'public.x' in the schema cache" }
 
 const entrada = (p: Record<string, unknown> = {}) => ({
@@ -52,6 +64,8 @@ beforeEach(() => {
   estado.respuestas = { compras_proveedores: { data: { id: PROV }, error: null } }
   estado.llamadas.length = 0
   requierePermiso.mockReset().mockResolvedValue(undefined)
+  getCategoriasGomarketConId.mockReset().mockResolvedValue(CATS)
+  getUsuarioActual.mockReset().mockResolvedValue({ email: 'compras@x.com' })
 })
 
 describe('previsualizarLista', () => {
@@ -186,5 +200,110 @@ describe('getContextoProveedor', () => {
   it('proveedor inválido: error sin consultar', async () => {
     expect(await getContextoProveedor('nope')).toEqual({ error: 'Proveedor inválido' })
     expect(estado.llamadas).toHaveLength(0)
+  })
+})
+
+describe('previsualizarLista: clasificación (paso 2a)', () => {
+  it('lee las reglas del proveedor y los patrones, clasifica y devuelve las categorías de GoMarket; no escribe', async () => {
+    estado.respuestas.compras_clasif_reglas = {
+      data: [{ tipo: 'exacta', alcance: PROV, valor: 'A1', plataforma: 'gomarket', grupo: null, categoria: '13', updated_at: '2026-12-01T00:00:00Z' }],
+      error: null,
+    }
+    const r = await previsualizarLista(entrada())
+    if (!('vista' in r)) throw new Error('sin vista')
+    expect(r.vista.filas[0].clasificacion).toMatchObject({ plataforma: 'gomarket', categoriaId: '13', origen: 'correccion', semaforo: 'verde' })
+    expect(r.categoriasGomarket).toEqual(CATS)
+    const reglas = estado.llamadas.filter(l => l.tabla === 'compras_clasif_reglas')
+    expect(reglas.some(l => l.metodo === 'in' && l.args[0] === 'alcance' && JSON.stringify(l.args[1]) === JSON.stringify([PROV, '']))).toBe(true)
+    expect(escrituras()).toHaveLength(0)
+  })
+
+  it('usa la plataforma por defecto del perfil', async () => {
+    const r = await previsualizarLista(entrada({
+      filas: [{ fila: 2, codigo: 'Z9', descripcion: 'Modelo raro', precio: 100, marca: null, ean: null, color: null, alicuota_iva: null, categoria_proveedor: null, original: {} }],
+      perfil: { moneda: 'ARS', incluyeIva: false, alicuotaIva: 21, formatoNumero: 'coma', plataformaDefault: 'gomarket' },
+    }))
+    if (!('vista' in r)) throw new Error('sin vista')
+    expect(r.vista.filas[0].clasificacion).toMatchObject({ plataforma: 'gomarket', semaforo: 'rojo' })
+  })
+
+  it('si no se pueden leer las categorías de GoMarket, avisa y ninguna fila sale con categoría de GoMarket', async () => {
+    getCategoriasGomarketConId.mockRejectedValue(new Error('down'))
+    const r = await previsualizarLista(entrada({
+      filas: [{ fila: 2, codigo: 'H1', descripcion: 'Heladera Philco', precio: 100, marca: null, ean: null, color: null, alicuota_iva: null, categoria_proveedor: 'Línea blanca', original: {} }],
+    }))
+    if (!('vista' in r)) throw new Error('sin vista')
+    expect(r.vista.filas[0].clasificacion?.categoriaId).toBeNull()
+    expect(r.categoriasGomarket).toEqual([])
+    expect(r.avisosCarga.join(' ')).toMatch(/categorías de GoMarket/)
+  })
+
+  it('tabla de reglas inexistente: vista previa igual, con el aviso de tablas', async () => {
+    estado.respuestas.compras_clasif_reglas = { data: null, error: FALTA }
+    const r = await previsualizarLista(entrada())
+    if (!('vista' in r)) throw new Error('sin vista')
+    expect(r.avisosCarga.some(a => a.startsWith('Faltan crear las tablas'))).toBe(true)
+  })
+})
+
+describe('guardarCorreccionClasificacion', () => {
+  const corr = (p: Record<string, unknown> = {}) => ({
+    proveedorId: PROV,
+    clave: 'JBLGO4BLK',
+    categoriaProveedor: null,
+    productoId: null,
+    destino: { plataforma: 'gomarket', grupo: null, categoriaId: '11' },
+    anterior: { plataforma: 'gocelular', grupo: 'Addons', categoriaId: null, confianza: 60 },
+    patron: null,
+    ...p,
+  })
+
+  it('pide permiso operar; sin permiso no consulta ni escribe', async () => {
+    requierePermiso.mockRejectedValue(new Error('x'))
+    expect(await guardarCorreccionClasificacion(corr())).toEqual({ error: 'No tenés permiso para importar listas de proveedores' })
+    expect(requierePermiso).toHaveBeenCalledWith('compras', 'importar', 'operar')
+    expect(estado.llamadas).toHaveLength(0)
+  })
+
+  it('escribe la regla exacta (upsert por tipo + alcance + valor) y el historial; nada más', async () => {
+    const r = await guardarCorreccionClasificacion(corr({ patron: 'parlante' }))
+    expect(r).toMatchObject({ ok: true })
+    const w = escrituras()
+    expect(w.map(x => `${x.tabla}.${x.metodo}`)).toEqual(['compras_clasif_reglas.upsert', 'compras_categoria_historial.insert'])
+    expect(w[0].args[1]).toEqual({ onConflict: 'tipo,alcance,valor' })
+    expect(w[0].args[0]).toEqual([
+      expect.objectContaining({ tipo: 'exacta', alcance: PROV, valor: 'JBLGO4BLK', plataforma: 'gomarket', categoria: '11', grupo: null, creada_por: 'compras@x.com' }),
+      expect.objectContaining({ tipo: 'patron', alcance: '', valor: 'parlante' }),
+    ])
+    expect(w[1].args[0]).toMatchObject({ valor_anterior: 'GoCelular / Addons', valor_nuevo: 'GoMarket / TV, sonido y electrónicos', origen: 'manual', usuario: 'compras@x.com' })
+    expect(estado.llamadas.some(l => ['compras_productos', 'compras_precios'].includes(l.tabla))).toBe(false)
+  })
+
+  it('categoría de GoMarket que no está en la lista real: error y no escribe', async () => {
+    expect(await guardarCorreccionClasificacion(corr({ destino: { plataforma: 'gomarket', grupo: null, categoriaId: '99' } }))).toHaveProperty('error')
+    expect(escrituras()).toHaveLength(0)
+  })
+
+  it('proveedor inexistente: error y no escribe', async () => {
+    estado.respuestas.compras_proveedores = { data: null, error: null }
+    expect(await guardarCorreccionClasificacion(corr())).toEqual({ error: 'El proveedor no existe' })
+    expect(escrituras()).toHaveLength(0)
+  })
+
+  it('tabla inexistente: mensaje claro', async () => {
+    estado.respuestas.compras_clasif_reglas = { data: null, error: FALTA }
+    const r = await guardarCorreccionClasificacion(corr())
+    expect('error' in r && r.error).toMatch(/faltan crear las tablas/)
+  })
+})
+
+describe('crearReglaCategoriaProveedor', () => {
+  it('upsert de una regla por categoría del proveedor, normalizada', async () => {
+    const r = await crearReglaCategoriaProveedor({ proveedorId: PROV, categoriaProveedor: ' AUDIO ', destino: { plataforma: 'gomarket', grupo: null, categoriaId: '11' } })
+    expect(r).toEqual({ ok: true })
+    const w = escrituras()
+    expect(w).toHaveLength(1)
+    expect(w[0]).toMatchObject({ tabla: 'compras_clasif_reglas', metodo: 'upsert' })
+    expect(w[0].args[0]).toMatchObject({ tipo: 'categoria_proveedor', alcance: PROV, valor: 'audio', categoria: '11' })
   })
 })

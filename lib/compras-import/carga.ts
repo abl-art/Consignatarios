@@ -33,6 +33,8 @@ export interface ProductoRow {
   codigo: string | null
   nombre: string | null
   plataforma: string | null
+  /** Para la clasificación (capa 2); opcional para no cambiar a quien no la lee */
+  categoria?: string | null
 }
 
 /** compras_productos + ids de proveedor que tienen precio (compras_precios) para cada uno. */
@@ -176,6 +178,8 @@ export interface PrevisualizarInput {
   perfil: PerfilPrecioInput
   cotizacion: number | null
   recalcularPorCotizacion: boolean
+  /** plataforma_default del perfil (clasificación, 5.5); viaja dentro de `perfil`, opcional */
+  plataformaDefault: Plataforma | null
 }
 
 /** Valida y copia el input de previsualizarLista. `original` no viaja en el paso 1 (queda {}). */
@@ -194,6 +198,8 @@ export function validarPrevisualizar(input: unknown): Resultado<PrevisualizarInp
     return { ok: false, error: 'La cotización tiene que ser un número mayor a cero' }
   }
   if (typeof input.recalcularPorCotizacion !== 'boolean') return { ok: false, error: 'Datos inválidos' }
+  const pd = (input.perfil as Record<string, unknown>).plataformaDefault
+  if (pd !== null && pd !== undefined && pd !== 'gocelular' && pd !== 'gomarket') return { ok: false, error: 'Plataforma inválida' }
 
   const vistas = new Set<number>()
   const filas: FilaCruda[] = []
@@ -225,6 +231,7 @@ export function validarPrevisualizar(input: unknown): Resultado<PrevisualizarInp
       perfil: perfil.valor,
       cotizacion: cot === null || cot === undefined ? null : cot,
       recalcularPorCotizacion: input.recalcularPorCotizacion,
+      plataformaDefault: (pd ?? null) as Plataforma | null,
     },
   }
 }

@@ -4186,3 +4186,28 @@ async function fetchCatalogoReplicaComprasLive(): Promise<CatalogoReplicaCompras
 }
 
 export const fetchCatalogoReplicaCompras = cachear(fetchCatalogoReplicaComprasLive, 'catalogo-replica-compras', DIEZ_MIN)
+
+// ---------------------------------------------------------------------------
+// Compras > Importar lista: categorías activas de GoMarket con su id (5.5).
+// Misma consulta que getCategoriasGomarket (lib/actions/sync-gomarket.ts, que
+// devuelve solo los nombres y no se toca) más el id, que es lo que guarda la
+// clasificación. null = sin réplica configurada; un error de la consulta se
+// propaga (quien llama decide el aviso). Cacheado 10 minutos.
+// ---------------------------------------------------------------------------
+export interface CategoriaGomarketConId {
+  id: string
+  name: string
+}
+
+async function getCategoriasGomarketConIdLive(): Promise<CategoriaGomarketConId[] | null> {
+  const pool = getPool()
+  if (!pool) return null
+  const res = await pool.query<{ id: string | number | null; name: string | null }>(
+    `SELECT id, name FROM commerce_categories WHERE is_active = true ORDER BY sort_order, name`,
+  )
+  return res.rows
+    .filter(r => r.id !== null && r.id !== undefined && typeof r.name === 'string' && r.name !== '')
+    .map(r => ({ id: String(r.id), name: r.name as string }))
+}
+
+export const getCategoriasGomarketConId = cachear(getCategoriasGomarketConIdLive, 'categorias-gomarket-con-id', DIEZ_MIN)

@@ -1,8 +1,10 @@
 'use server'
 
-// Compras > Importar lista de proveedor (paso 1b): datos de la pantalla
+// Compras > Importar lista de proveedor (pasos 1b y 2a): datos de la pantalla
 // /compras/importar. SOLO LECTURA de catálogo y precios: lo único que escribe
-// es el perfil de columnas del proveedor (compras_import_perfiles).
+// es el perfil de columnas del proveedor (compras_import_perfiles) y las
+// correcciones de clasificación (compras_clasif_reglas y
+// compras_categoria_historial). Nunca compras_productos ni compras_precios.
 //
 // Todas las acciones verifican sesión y permiso (compras > importar). El input
 // llega del navegador y sale de un Excel de terceros: se valida con
@@ -14,8 +16,8 @@
 // aviso; guardar el perfil falla con un mensaje claro.
 
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requierePermiso } from '@/lib/permisos-server'
-import { fetchCatalogoReplicaCompras } from '@/lib/gocelular'
+import { getUsuarioActual, requierePermiso } from '@/lib/permisos-server'
+import { fetchCatalogoReplicaCompras, getCategoriasGomarketConId } from '@/lib/gocelular'
 import { ahoraArgentina } from '@/lib/lista-precios'
 import { armarVistaPrevia, type VistaPrevia } from '@/lib/compras-import/vista-previa'
 import {
@@ -32,6 +34,8 @@ import {
 } from '@/lib/compras-import/carga'
 import type { MapeoColumnas } from '@/lib/compras-import/lectura'
 import type { FilaAnterior, ImportPerfilRow } from '@/lib/compras-import/tipos'
+import type { CategoriaGomarket, Grupo, ReglaClasif } from '@/lib/compras-import/clasificacion'
+import { filasDeCorreccion, filaReglaCategoria, validarCorreccion, validarReglaCategoria } from '@/lib/compras-import/correccion'
 
 type Admin = ReturnType<typeof createAdminClient>
 type ErrorDb = { code?: string | null; message?: string | null } | null
@@ -45,6 +49,29 @@ async function permiso(nivel: 'ver' | 'operar'): Promise<string | null> {
     return null
   } catch {
     return SIN_PERMISO
+  }
+}
+
+/** Email del usuario logueado, para la auditoría (null si no se puede leer). */
+async function usuarioActual(): Promise<string | null> {
+  try {
+    const u = await getUsuarioActual()
+    return u?.email || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Categorías activas de GoMarket con id. undefined = no se pudieron leer;
+ * null = réplica sin configurar. La lista es la única fuente de categorías.
+ */
+async function leerCategoriasGomarket(): Promise<CategoriaGomarket[] | null | undefined> {
+  try {
+    return await getCategoriasGomarketConId()
+  } catch (err) {
+    console.error('[compras-import] categorías GoMarket:', err instanceof Error ? err.message : 'error')
+    return undefined
   }
 }
 
@@ -249,6 +276,8 @@ export interface ResultadoPrevisualizar {
   productos: Record<string, { nombre: string; codigo: string | null }>
   /** Avisos de carga: tablas faltantes, réplica o bonos no disponibles */
   avisosCarga: string[]
+  /** Categorías activas de GoMarket (las únicas que se pueden elegir al corregir); [] si no se pudieron leer */
+  categoriasGomarket: CategoriaGomarket[]
 }
 
 export async function previsualizarLista(input: unknown): Promise<ResultadoPrevisualizar | { error: string }> {
@@ -269,8 +298,8 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
     const { data: prov, error: errProv } = await supabase.from('compras_proveedores').select('id').eq('id', e.proveedorId).maybeSingle()
     if (errProv || !prov) return { error: 'El proveedor no existe' }
 
-    const [productos, precios, equivalencias, extra, anteriores, replica, bonos, historial] = await Promise.all([
-      leerTodo<ProductoRow>((a, b) => supabase.from('compras_productos').select('id, codigo, nombre, plataforma').order('id').range(a, b)),
+    const [productos, precios, equivalencias, extra, anteriores, replica, bonos, historial, reglas, categorias] = await Promise.all([
+      leerTodo<ProductoRow>((a, b) => supabase.from('compras_productos').select('id, codigo, nombre, plataforma, categoria').order('id').range(a, b)),
       leerTodo<{ producto_id: string; proveedor_id: string; precio: number }>((a, b) =>
         supabase.from('compras_precios').select('producto_id, proveedor_id, precio').order('id').range(a, b),
       ),
@@ -282,11 +311,11 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
           .order('id')
           .range(a, b),
       ),
-      leerTodo<{ producto_id: string; clave_modelo: string }>((a, b) =>
+      // Todas las filas: clave_modelo para el cruce (4c) y grupo para la clasificación (capa 2)
+      leerTodo<{ producto_id: string; clave_modelo: string | null; grupo: string | null }>((a, b) =>
         supabase
           .from('compras_producto_extra')
-          .select('producto_id, clave_modelo')
-          .not('clave_modelo', 'is', null)
+          .select('producto_id, clave_modelo, grupo')
           .order('producto_id')
           .range(a, b),
       ),
@@ -309,12 +338,24 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
           .order('id')
           .range(a, b),
       ),
+      // Reglas de clasificación: exactas y por categoría de ESTE proveedor + patrones (alcance '')
+      leerTodo<ReglaClasif>((a, b) =>
+        supabase
+          .from('compras_clasif_reglas')
+          .select('tipo, alcance, valor, plataforma, grupo, categoria, updated_at')
+          .in('alcance', [e.proveedorId, ''])
+          .order('id')
+          .range(a, b),
+      ),
+      leerCategoriasGomarket(),
     ])
 
     if (productos.error) throw new Error(`compras_productos: ${productos.error.message}`)
     if (precios.error) throw new Error(`compras_precios: ${precios.error.message}`)
     const eqs = tablaNueva(equivalencias, 'compras_equivalencias', faltantes)
-    const claves = tablaNueva(extra, 'compras_producto_extra', faltantes)
+    const extras = tablaNueva(extra, 'compras_producto_extra', faltantes)
+    const claves = extras.filter((x): x is { producto_id: string; clave_modelo: string; grupo: string | null } => !!x.clave_modelo)
+    const reglasClasif = tablaNueva(reglas, 'compras_clasif_reglas', faltantes)
     const dejados = tablaNueva(historial, 'compras_precios_historial', faltantes)
 
     if (faltantes.size) avisosCarga.push(AVISO_TABLAS_FALTANTES)
@@ -323,6 +364,12 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
     } else if (replica === null) {
       avisosCarga.push('La réplica de GoCelular no está configurada: el cruce por EAN y por SKU de color no está disponible.')
     }
+    if (categorias === undefined) {
+      avisosCarga.push('No se pudieron leer las categorías de GoMarket: las filas de GoMarket quedan sin categoría y no se pueden corregir hacia GoMarket por ahora.')
+    } else if (categorias === null) {
+      avisosCarga.push('La réplica de GoMarket no está configurada: las filas de GoMarket quedan sin categoría.')
+    }
+    const categoriasGomarket = categorias ?? []
     let conBono: string[]
     if (bonos === undefined) {
       // Sin datos de bonos no se puede asegurar nada: se marcan todos los productos con precio de este proveedor.
@@ -333,6 +380,7 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
     }
 
     const catalogoProductos = armarProductosCatalogo(productos.data, precios.data)
+    const grupoPorProducto = new Map(extras.map(x => [x.producto_id, x.grupo]))
     const vista = armarVistaPrevia({
       proveedorId: e.proveedorId,
       filas: e.filas,
@@ -346,11 +394,20 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
         skusColorReplica: replica?.skusColor ?? [],
         skusComercioReplica: replica?.skusComercio ?? [],
         filasAnteriores: anteriores,
-        clavesModelo: claves,
+        clavesModelo: claves.map(c => ({ producto_id: c.producto_id, clave_modelo: c.clave_modelo })),
       },
       costosActuales: precios.data.map(p => ({ ...p, precio: Number(p.precio) })),
       productosConBono: conBono,
       costosDejadosPorImportacion: dejados.map(h => ({ ...h, costo_nuevo: Number(h.costo_nuevo) })),
+      clasificacion: {
+        plataformaDefault: e.plataformaDefault,
+        categoriasGomarket,
+        reglas: reglasClasif,
+        productos: productos.data.map(p => {
+          const g = grupoPorProducto.get(p.id)
+          return { id: p.id, plataforma: p.plataforma, categoria: p.categoria ?? null, grupo: g === 'Celulares' || g === 'Addons' ? (g as Grupo) : null }
+        }),
+      },
     })
 
     const porId = new Map(catalogoProductos.map(p => [p.id, p]))
@@ -362,9 +419,68 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
       }
     }
 
-    return { vista, productos: nombres, avisosCarga }
+    return { vista, productos: nombres, avisosCarga, categoriasGomarket }
   } catch (err) {
     console.error('[compras-import] vista previa:', err instanceof Error ? err.message : 'error')
     return { error: 'No se pudo armar la vista previa. Probá de nuevo en un rato.' }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Correcciones de clasificación (paso 2a, 5.5)
+// ---------------------------------------------------------------------------
+
+const ERROR_TABLAS_CLASIF = 'No se pudo guardar: faltan crear las tablas de importación en la base.'
+
+/**
+ * Corrección hecha en la vista previa: guarda la regla exacta (proveedor +
+ * clave de la fila; la próxima lista la clasifica con 100), la regla por
+ * patrón si se pidió y una fila de historial. Valida contra las categorías
+ * reales de GoMarket. No toca compras_productos ni compras_precios.
+ */
+export async function guardarCorreccionClasificacion(input: unknown): Promise<{ ok: true } | { error: string }> {
+  const sinPermiso = await permiso('operar')
+  if (sinPermiso) return { error: sinPermiso }
+  const categorias = (await leerCategoriasGomarket()) ?? []
+  const v = validarCorreccion(input, categorias)
+  if (!v.ok) return { error: v.error }
+  const supabase = createAdminClient()
+
+  const { data: prov, error: errProv } = await supabase.from('compras_proveedores').select('id').eq('id', v.valor.proveedorId).maybeSingle()
+  if (errProv || !prov) return { error: 'El proveedor no existe' }
+
+  const usuario = await usuarioActual()
+  const { reglas, historial } = filasDeCorreccion(v.valor, usuario, new Date().toISOString(), categorias)
+  const { error } = await supabase.from('compras_clasif_reglas').upsert(reglas, { onConflict: 'tipo,alcance,valor' })
+  if (error) {
+    if (esTablaFaltante(error)) return { error: ERROR_TABLAS_CLASIF }
+    console.error('[compras-import] guardar corrección:', error.message)
+    return { error: 'No se pudo guardar la corrección' }
+  }
+  // La regla ya quedó guardada: si falla el historial se avisa en el log, no se pierde la corrección
+  const { error: errHist } = await supabase.from('compras_categoria_historial').insert(historial)
+  if (errHist) console.error('[compras-import] historial de categoría:', errHist.message)
+  return { ok: true }
+}
+
+/** "¿Todo lo que <proveedor> llama '<categoría>' es '<destino>'?" → regla por categoría del proveedor. */
+export async function crearReglaCategoriaProveedor(input: unknown): Promise<{ ok: true } | { error: string }> {
+  const sinPermiso = await permiso('operar')
+  if (sinPermiso) return { error: sinPermiso }
+  const categorias = (await leerCategoriasGomarket()) ?? []
+  const v = validarReglaCategoria(input, categorias)
+  if (!v.ok) return { error: v.error }
+  const supabase = createAdminClient()
+
+  const { data: prov, error: errProv } = await supabase.from('compras_proveedores').select('id').eq('id', v.valor.proveedorId).maybeSingle()
+  if (errProv || !prov) return { error: 'El proveedor no existe' }
+
+  const fila = filaReglaCategoria(v.valor, await usuarioActual(), new Date().toISOString())
+  const { error } = await supabase.from('compras_clasif_reglas').upsert(fila, { onConflict: 'tipo,alcance,valor' })
+  if (error) {
+    if (esTablaFaltante(error)) return { error: ERROR_TABLAS_CLASIF }
+    console.error('[compras-import] guardar regla:', error.message)
+    return { error: 'No se pudo guardar la regla' }
+  }
+  return { ok: true }
 }
