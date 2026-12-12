@@ -1,0 +1,559 @@
+// Compras > Importar lista: clasificación automática por capas (diseño 5.5).
+// Pura e isomorfa (sin imports de node): la usa armarVistaPrevia en el
+// servidor y la pantalla en el navegador (palabraDistintiva, propuestas).
+//
+// Por fila decide la plataforma (GoCelular / GoMarket) y, dentro de ella, el
+// grupo (Celulares / Addons) o la categoría de GoMarket. Se usa la primera
+// capa que responde:
+//   1  corrección guardada (proveedor + clave de la fila)     → 100
+//   2  el producto ya existe (se cruzó en forma segura)        → 100
+//   3  regla aprendida: categoría del proveedor > patrón       → 90
+//   4  palabras clave y marca                                  → 50 a 85
+// Nunca devuelve una categoría de GoMarket que no esté en la lista recibida
+// (commerce_categories en vivo): una regla o un producto que apuntan a otra
+// se ignoran o quedan en rojo.
+
+import { MARCAS_CELULARES } from '@/lib/compras-modelos-filtros'
+import type { ClasifReglaRow, Plataforma } from './tipos'
+
+export type Grupo = 'Celulares' | 'Addons'
+export type Semaforo = 'verde' | 'amarillo' | 'rojo'
+export type OrigenClasificacion =
+  | 'correccion'
+  | 'catalogo'
+  | 'regla_categoria_proveedor'
+  | 'regla_patron'
+  | 'palabras_clave'
+  | 'sin_senales'
+
+export interface CategoriaGomarket {
+  id: string
+  name: string
+}
+
+/** Un destino posible para la fila (las opciones de "un clic para cambiar") */
+export interface OpcionClasificacion {
+  plataforma: Plataforma
+  grupo: Grupo | null
+  categoriaId: string | null
+  categoria: string | null
+}
+
+export interface ClasificacionFila {
+  plataforma: Plataforma | null
+  /** Solo GoCelular */
+  grupo: Grupo | null
+  /** Nombre de la categoría de GoMarket (solo GoMarket) */
+  categoria: string | null
+  /** id de commerce_categories (lo que se guarda); solo GoMarket */
+  categoriaId: string | null
+  confianza: number
+  semaforo: Semaforo
+  origen: OrigenClasificacion
+  /** Capa que respondió (1 a 4); null = sin señales */
+  capa: 1 | 2 | 3 | 4 | null
+  /** Alternativas a elegir (tipos superpuestos, señales que chocan). Vacío si no hay */
+  opciones: OpcionClasificacion[]
+  /** Explicación en palabras para la pantalla */
+  motivo: string
+}
+
+export type ReglaClasif = Pick<ClasifReglaRow, 'tipo' | 'alcance' | 'valor' | 'plataforma' | 'grupo' | 'categoria' | 'updated_at'>
+
+export interface ProductoClasif {
+  id: string
+  plataforma: string | null
+  /** compras_productos.categoria (texto libre en GoCelular; nombre de GoMarket en GoMarket) */
+  categoria: string | null
+  /** compras_producto_extra.grupo, si está cargado */
+  grupo: Grupo | null
+}
+
+export interface ContextoClasificacion {
+  proveedorId: string
+  /** compras_import_perfiles.plataforma_default */
+  plataformaDefault: Plataforma | null
+  /** getCategoriasGomarketConId(); [] si no se pudo leer */
+  categoriasGomarket: CategoriaGomarket[]
+  /** compras_clasif_reglas (exactas y por categoría del proveedor de ESTE proveedor + patrones) */
+  reglas: ReglaClasif[]
+  productos: ProductoClasif[]
+}
+
+export interface FilaParaClasificar {
+  /** claveFila (la misma de equivalencias): valor de la regla exacta */
+  clave: string
+  codigo: string | null
+  descripcion: string
+  marca: string | null
+  categoriaProveedor: string | null
+  /** Producto cruzado en forma segura (null si sugerido, nuevo o ambiguo) */
+  productoId: string | null
+}
+
+// ---------------------------------------------------------------------------
+// Umbrales y textos
+// ---------------------------------------------------------------------------
+
+export const UMBRAL_VERDE = 85
+export const UMBRAL_AMARILLO = 60
+
+export function semaforoDe(confianza: number): Semaforo {
+  if (confianza >= UMBRAL_VERDE) return 'verde'
+  if (confianza >= UMBRAL_AMARILLO) return 'amarillo'
+  return 'rojo'
+}
+
+export const NOMBRE_PLATAFORMA: Record<Plataforma, string> = { gocelular: 'GoCelular', gomarket: 'GoMarket' }
+
+/** "GoCelular / Addons", "GoMarket / Línea blanca", "GoMarket / sin categoría" */
+export function etiquetaDestino(d: { plataforma: Plataforma | null; grupo: Grupo | null; categoria: string | null }): string {
+  if (!d.plataforma) return 'Sin categoría'
+  const segundo = d.plataforma === 'gocelular' ? d.grupo : d.categoria
+  return `${NOMBRE_PLATAFORMA[d.plataforma]} / ${segundo ?? 'sin categoría'}`
+}
+
+// ---------------------------------------------------------------------------
+// Texto
+// ---------------------------------------------------------------------------
+
+function plano(s: string): string {
+  return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+}
+
+function tokens(s: string): string[] {
+  return plano(s).split(/[^a-z0-9]+/).filter(Boolean)
+}
+
+/** Clave de una categoría (de GoMarket o del proveedor) para comparar: sin acentos ni signos. */
+function claveCategoria(s: string): string {
+  return tokens(s).join(' ')
+}
+
+/** Valor de la regla por categoría del proveedor: minúsculas, sin acentos, espacios unificados. */
+export function normalizarCategoriaProveedor(s: string | null | undefined): string | null {
+  if (typeof s !== 'string') return null
+  const n = plano(s).replace(/\s+/g, ' ').trim()
+  return n === '' ? null : n.slice(0, 200)
+}
+
+/** Valor de una regla por patrón: una palabra o frase corta, normalizada como los tokens. */
+export function normalizarPatron(s: string | null | undefined): string | null {
+  if (typeof s !== 'string') return null
+  const n = tokens(s).join(' ')
+  return n.length >= 3 && n.length <= 40 ? n : null
+}
+
+/** Texto preparado para buscar palabras (con plurales simples) y frases enteras. */
+interface Texto {
+  palabras: Set<string>
+  /** tokens unidos con espacio y con espacios a los costados */
+  frase: string
+  lista: string[]
+}
+
+function preparar(s: string): Texto {
+  const lista = tokens(s)
+  const palabras = new Set<string>()
+  for (const t of lista) {
+    palabras.add(t)
+    if (t.length > 4 && t.endsWith('es')) palabras.add(t.slice(0, -2))
+    if (t.length > 3 && t.endsWith('s')) palabras.add(t.slice(0, -1))
+  }
+  return { palabras, frase: ` ${lista.join(' ')} `, lista }
+}
+
+function contiene(t: Texto, entrada: string): boolean {
+  return entrada.includes(' ') ? t.frase.includes(` ${entrada} `) : t.palabras.has(entrada)
+}
+
+function coincidencias(t: Texto, entradas: readonly string[]): string[] {
+  return entradas.filter(e => contiene(t, e))
+}
+
+// ---------------------------------------------------------------------------
+// Diccionarios de la capa 4 (vocabulario general de cada rubro, no copiado de
+// SKU concretos: ver la medición de 5.11)
+// ---------------------------------------------------------------------------
+
+/** Palabras de accesorio: si aparecen, las palabras de producto se ignoran */
+const ACCESORIO = [
+  'funda', 'cargador', 'vidrio', 'templado', 'cable', 'soporte', 'control remoto', 'repuesto', 'adaptador',
+  'protector', 'film', 'estuche', 'correa', 'mochila', 'kit de seguridad', 'accesorio', 'hidrogel', 'case',
+] as const
+
+const MARCAS = new Set([...MARCAS_CELULARES.map(m => m.toLowerCase()), 'moto', 'redmi'])
+const PALABRAS_CELULAR = ['celular', 'smartphone', '5g', 'dual sim', 'iphone', 'telefonia'] as const
+const MEMORIA = /\b\d{1,4} ?(gb|tb)\b|\b\d{1,2} ?[/+] ?\d{2,4}\b/
+
+/** Tipos que existen en los dos catálogos (decisión 11) → categoría de GoMarket que les corresponde */
+const SUPERPUESTOS: { tipo: string; palabras: readonly string[]; gomarket: string }[] = [
+  { tipo: 'smartwatch', palabras: ['smartwatch', 'watch', 'reloj', 'pulsera', 'band', 'smartband'], gomarket: 'tv sonido y electronicos' },
+  { tipo: 'auricular', palabras: ['auricular', 'buds', 'earbuds', 'earphone', 'headphone', 'headset', 'airpods'], gomarket: 'tv sonido y electronicos' },
+  { tipo: 'parlante', palabras: ['parlante', 'speaker', 'bocina', 'altavoz', 'jbl'], gomarket: 'tv sonido y electronicos' },
+  { tipo: 'tablet', palabras: ['tablet', 'tab', 'ipad'], gomarket: 'tablets y computadoras' },
+]
+
+/** Categorías de GoMarket por su nombre normalizado. Solo se usan las que vienen en la lista. */
+const GOMARKET: Record<string, readonly string[]> = {
+  'linea blanca': ['heladera', 'refrigerador', 'freezer', 'lavarropas', 'lavasecarropas', 'secarropas', 'lavavajillas', 'cocina', 'anafe', 'no frost'],
+  climatizacion: ['aire', 'acondicionado', 'split', 'estufa', 'ventilador', 'calefactor', 'caloventor', 'climatizador', 'frigorias'],
+  movilidad: ['monopatin', 'bicicleta', 'bici', 'scooter', 'patineta', 'rodado'],
+  'tv sonido y electronicos': ['tv', 'televisor', 'smart tv', 'barra de sonido', 'soundbar', 'home theater', 'proyector', 'minicomponente'],
+  'tablets y computadoras': ['notebook', 'laptop', 'computadora', 'pc', 'monitor', 'impresora', 'chromebook', 'all in one'],
+  'pequenos electrodomesticos': [
+    'microondas', 'licuadora', 'cafetera', 'pava', 'tostadora', 'batidora', 'aspiradora', 'plancha', 'freidora',
+    'secador', 'procesadora', 'minipimer', 'sandwichera', 'exprimidor', 'horno electrico',
+  ],
+}
+
+/** Palabras de producto para la construcción "… para <producto>" */
+const PRODUCTOS_PARA = [
+  ...PALABRAS_CELULAR, 'tablet', 'notebook', 'tv', 'televisor', 'heladera', 'auto', 'moto', 'bicicleta', 'monopatin',
+  ...SUPERPUESTOS.flatMap(s => s.palabras), ...Object.values(GOMARKET).flat(),
+]
+
+// ---------------------------------------------------------------------------
+// Preparación (una vez por vista previa)
+// ---------------------------------------------------------------------------
+
+export interface Clasificador {
+  proveedorId: string
+  plataformaDefault: Plataforma | null
+  categoriaPorId: Map<string, CategoriaGomarket>
+  /** clave normalizada del nombre → categoría */
+  categoriaPorClave: Map<string, CategoriaGomarket>
+  exactas: Map<string, ReglaClasif>
+  porCategoriaProveedor: Map<string, ReglaClasif>
+  patrones: ReglaClasif[]
+  productos: Map<string, ProductoClasif>
+}
+
+function masNueva(a: ReglaClasif | undefined, b: ReglaClasif): ReglaClasif {
+  return !a || (b.updated_at ?? '') > (a.updated_at ?? '') ? b : a
+}
+
+export function prepararClasificador(c: ContextoClasificacion): Clasificador {
+  const categoriaPorId = new Map<string, CategoriaGomarket>()
+  const categoriaPorClave = new Map<string, CategoriaGomarket>()
+  for (const cat of c.categoriasGomarket) {
+    if (!cat || typeof cat.id !== 'string' || typeof cat.name !== 'string' || !cat.id || !cat.name) continue
+    categoriaPorId.set(cat.id, cat)
+    categoriaPorClave.set(claveCategoria(cat.name), cat)
+  }
+  const exactas = new Map<string, ReglaClasif>()
+  const porCategoriaProveedor = new Map<string, ReglaClasif>()
+  const patrones: ReglaClasif[] = []
+  for (const r of c.reglas) {
+    if (r.tipo === 'exacta' && r.alcance === c.proveedorId) exactas.set(r.valor, masNueva(exactas.get(r.valor), r))
+    else if (r.tipo === 'categoria_proveedor' && r.alcance === c.proveedorId) {
+      const v = normalizarCategoriaProveedor(r.valor)
+      if (v) porCategoriaProveedor.set(v, masNueva(porCategoriaProveedor.get(v), r))
+    } else if (r.tipo === 'patron') {
+      const v = normalizarPatron(r.valor)
+      if (v) patrones.push({ ...r, valor: v })
+    }
+  }
+  // A igualdad de especificidad, la más nueva primero
+  patrones.sort((a, b) => (b.updated_at ?? '').localeCompare(a.updated_at ?? ''))
+  return {
+    proveedorId: c.proveedorId,
+    plataformaDefault: c.plataformaDefault,
+    categoriaPorId,
+    categoriaPorClave,
+    exactas,
+    porCategoriaProveedor,
+    patrones,
+    productos: new Map(c.productos.map(p => [p.id, p])),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Clasificación
+// ---------------------------------------------------------------------------
+
+function resultado(
+  destino: OpcionClasificacion | { plataforma: Plataforma | null; grupo: Grupo | null; categoriaId: string | null; categoria: string | null },
+  confianza: number,
+  origen: OrigenClasificacion,
+  capa: ClasificacionFila['capa'],
+  motivo: string,
+  opciones: OpcionClasificacion[] = [],
+): ClasificacionFila {
+  return {
+    plataforma: destino.plataforma,
+    grupo: destino.grupo,
+    categoria: destino.categoria,
+    categoriaId: destino.categoriaId,
+    confianza,
+    semaforo: semaforoDe(confianza),
+    origen,
+    capa,
+    opciones,
+    motivo,
+  }
+}
+
+/** Destino de una regla, validado contra las opciones reales. null = la regla no sirve (se ignora). */
+function destinoDeRegla(r: ReglaClasif, k: Clasificador): OpcionClasificacion | null {
+  if (r.plataforma === 'gocelular') {
+    if (r.grupo !== 'Celulares' && r.grupo !== 'Addons') return null
+    return { plataforma: 'gocelular', grupo: r.grupo, categoriaId: null, categoria: null }
+  }
+  if (r.plataforma === 'gomarket') {
+    const cat = r.categoria ? k.categoriaPorId.get(r.categoria) : undefined
+    if (!cat) return null
+    return { plataforma: 'gomarket', grupo: null, categoriaId: cat.id, categoria: cat.name }
+  }
+  return null
+}
+
+const GOCELULAR = (grupo: Grupo): OpcionClasificacion => ({ plataforma: 'gocelular', grupo, categoriaId: null, categoria: null })
+const gomarket = (cat: CategoriaGomarket): OpcionClasificacion => ({ plataforma: 'gomarket', grupo: null, categoriaId: cat.id, categoria: cat.name })
+
+function mismoDestino(a: OpcionClasificacion, b: OpcionClasificacion): boolean {
+  return a.plataforma === b.plataforma && a.grupo === b.grupo && a.categoriaId === b.categoriaId
+}
+
+/** Puntaje de 5.5: una señal 60, dos 75, tres o más 85; señal + categoría del proveedor que coincide = 85 */
+function puntaje(senales: number, coincideCategoriaProveedor: boolean): number {
+  if (senales >= 3 || (senales >= 1 && coincideCategoriaProveedor)) return 85
+  if (senales === 2) return 75
+  return 60
+}
+
+/** A qué destino apunta la categoría del proveedor por sí sola (o un tipo superpuesto) */
+function destinoCategoriaProveedor(cp: string | null, k: Clasificador): { destino: OpcionClasificacion | null; superpuesto: (typeof SUPERPUESTOS)[number] | null } {
+  if (!cp) return { destino: null, superpuesto: null }
+  const exacta = k.categoriaPorClave.get(claveCategoria(cp))
+  if (exacta) return { destino: gomarket(exacta), superpuesto: null }
+  const t = preparar(cp)
+  const sup = SUPERPUESTOS.find(s => coincidencias(t, s.palabras).length > 0) ?? null
+  if (sup) return { destino: null, superpuesto: sup }
+  if (coincidencias(t, ACCESORIO).length) return { destino: GOCELULAR('Addons'), superpuesto: null }
+  if (coincidencias(t, PALABRAS_CELULAR).length) return { destino: GOCELULAR('Celulares'), superpuesto: null }
+  for (const [clave, palabras] of Object.entries(GOMARKET)) {
+    const cat = k.categoriaPorClave.get(clave)
+    if (cat && coincidencias(t, palabras).length) return { destino: gomarket(cat), superpuesto: null }
+  }
+  return { destino: null, superpuesto: null }
+}
+
+function capa4(f: FilaParaClasificar, k: Clasificador): ClasificacionFila {
+  const t = preparar([f.descripcion, f.marca ?? ''].join(' '))
+  const cp = destinoCategoriaProveedor(f.categoriaProveedor, k)
+  const motivoCp = f.categoriaProveedor ? ` + categoría del proveedor «${f.categoriaProveedor}»` : ''
+
+  // Señales de producto
+  const accesorio = coincidencias(t, ACCESORIO)
+  const iPara = t.lista.indexOf('para')
+  const construccionPara = iPara >= 0 && PRODUCTOS_PARA.some(p => contiene(preparar(t.lista.slice(iPara + 1).join(' ')), p))
+  const esKit = (f.codigo ?? '').toUpperCase().startsWith('KS-')
+  const superpuesto = SUPERPUESTOS.find(s => coincidencias(t, s.palabras).length > 0) ?? null
+  const gm = new Map<string, { cat: CategoriaGomarket | null; palabras: string[] }>()
+  for (const [clave, palabras] of Object.entries(GOMARKET)) {
+    const m = coincidencias(t, palabras)
+    if (m.length) gm.set(clave, { cat: k.categoriaPorClave.get(clave) ?? null, palabras: m })
+  }
+  const marca = t.lista.some(x => MARCAS.has(x))
+  const memoria = MEMORIA.test(plano(f.descripcion))
+  const palabrasCelular = coincidencias(t, PALABRAS_CELULAR)
+
+  // 1. Accesorios (incluidos los que nombran otro producto): siempre GoCelular / Addons
+  if (accesorio.length || construccionPara || esKit) {
+    const senales = accesorio.length + (esKit ? 1 : 0) + (construccionPara && accesorio.length === 0 ? 1 : 0)
+    const nombraOtro = superpuesto !== null || gm.size > 0 || palabrasCelular.length > 0 || construccionPara
+    const dest = GOCELULAR('Addons')
+    const coincide = cp.destino !== null && mismoDestino(cp.destino, dest)
+    // Un accesorio que nombra otro producto nunca sale en verde
+    const conf = nombraOtro ? Math.min(60, puntaje(senales, coincide)) : puntaje(senales, coincide)
+    const que = esKit ? 'kit de seguridad' : accesorio.length ? `accesorio («${accesorio.join('», «')}»)` : 'accesorio («… para …»)'
+    return resultado(dest, conf, 'palabras_clave', 4, `Es ${que}${nombraOtro ? ': nombra otro producto, revisalo' : ''}${coincide ? motivoCp : ''}`)
+  }
+
+  // 2. Tipos que existen en los dos catálogos: nunca en verde sin elección (decisión 11)
+  if (superpuesto) {
+    const catGm = k.categoriaPorClave.get(superpuesto.gomarket) ?? null
+    const otrosGm = [...gm.entries()].filter(([clave]) => clave !== superpuesto.gomarket)
+    const opciones: OpcionClasificacion[] = [GOCELULAR('Addons')]
+    if (catGm) opciones.push(gomarket(catGm))
+    const elegido = k.plataformaDefault === 'gomarket' && catGm ? opciones[1] : opciones[0]
+    const conf = otrosGm.length ? 50 : 60
+    return resultado(
+      elegido,
+      conf,
+      'palabras_clave',
+      4,
+      `«${superpuesto.tipo}» existe en GoCelular y en GoMarket: elegí dónde va (la elección se puede guardar para todos)`,
+      opciones,
+    )
+  }
+
+  // 3. Celulares vs GoMarket
+  const celSenales = (marca ? 1 : 0) + (memoria ? 1 : 0) + (palabrasCelular.length ? 1 : 0)
+  const candidatosGm = [...gm.values()]
+  if (celSenales > 0 && candidatosGm.length > 0 && !(marca && celSenales === 1)) {
+    // "Samsung" + "heladera": la marca sola no cuenta; memoria o "celular" + palabras de GoMarket = choque
+    const opciones = [GOCELULAR('Celulares'), ...candidatosGm.filter(c => c.cat).map(c => gomarket(c.cat as CategoriaGomarket))]
+    return resultado(opciones[0], 50, 'palabras_clave', 4, 'Hay señales de celular y de GoMarket a la vez: elegí', opciones)
+  }
+  if (candidatosGm.length > 0) {
+    const conCat = candidatosGm.filter(c => c.cat)
+    if (conCat.length === 0) {
+      return resultado(
+        { plataforma: 'gomarket', grupo: null, categoriaId: null, categoria: null },
+        0,
+        'palabras_clave',
+        4,
+        'Parece de GoMarket, pero no hay una categoría de GoMarket que le corresponda en la lista actual',
+      )
+    }
+    if (candidatosGm.length > 1) {
+      const opciones = conCat.map(c => gomarket(c.cat as CategoriaGomarket))
+      return resultado(opciones[0], 50, 'palabras_clave', 4, 'Las palabras apuntan a categorías distintas: elegí', opciones)
+    }
+    const { cat, palabras } = conCat[0]
+    const dest = gomarket(cat as CategoriaGomarket)
+    const coincide = cp.destino !== null && mismoDestino(cp.destino, dest)
+    return resultado(dest, puntaje(palabras.length, coincide), 'palabras_clave', 4, `Palabras de «${dest.categoria}»: ${palabras.join(', ')}${coincide ? motivoCp : ''}`)
+  }
+  if (celSenales > 0) {
+    const dest = GOCELULAR('Celulares')
+    const coincide = cp.destino !== null && mismoDestino(cp.destino, dest)
+    // Celular = marca + memoria sin palabras de accesorio (orden 4 de la plataforma): 85
+    const conf = marca && memoria ? 85 : puntaje(celSenales, coincide)
+    const senal = [marca && 'marca de celulares', memoria && 'memoria', palabrasCelular.length && 'palabra de celular'].filter(Boolean).join(' + ')
+    return resultado(dest, conf, 'palabras_clave', 4, `Parece celular (${senal})${coincide ? motivoCp : ''}`)
+  }
+
+  // 4. Solo la categoría del proveedor
+  if (cp.superpuesto) {
+    const catGm = k.categoriaPorClave.get(cp.superpuesto.gomarket) ?? null
+    const opciones: OpcionClasificacion[] = [GOCELULAR('Addons')]
+    if (catGm) opciones.push(gomarket(catGm))
+    const elegido = k.plataformaDefault === 'gomarket' && catGm ? opciones[1] : opciones[0]
+    return resultado(elegido, 60, 'palabras_clave', 4, `La categoría del proveedor dice «${f.categoriaProveedor}», que existe en los dos catálogos: elegí`, opciones)
+  }
+  if (cp.destino) {
+    return resultado(cp.destino, 60, 'palabras_clave', 4, `Solo por la categoría del proveedor «${f.categoriaProveedor}»`)
+  }
+
+  return resultado(
+    { plataforma: k.plataformaDefault, grupo: null, categoriaId: null, categoria: null },
+    0,
+    'sin_senales',
+    null,
+    'Sin señales: elegí la categoría solo si lo vas a dar de alta',
+  )
+}
+
+export function clasificarFila(f: FilaParaClasificar, k: Clasificador): ClasificacionFila {
+  // Capa 1: corrección guardada para este proveedor + esta fila
+  const exacta = f.clave ? k.exactas.get(f.clave) : undefined
+  const dExacta = exacta ? destinoDeRegla(exacta, k) : null
+  if (dExacta) return resultado(dExacta, 100, 'correccion', 1, 'Corrección guardada para este proveedor y SKU')
+
+  // Capa 2: el producto ya existe en el catálogo
+  const prod = f.productoId ? k.productos.get(f.productoId) : undefined
+  if (prod) {
+    if (prod.plataforma === 'gomarket') {
+      const cat = prod.categoria ? k.categoriaPorClave.get(claveCategoria(prod.categoria)) : undefined
+      if (cat) return resultado(gomarket(cat), 100, 'catalogo', 2, 'Categoría del producto en el catálogo')
+      return resultado(
+        { plataforma: 'gomarket', grupo: null, categoriaId: null, categoria: null },
+        0,
+        'catalogo',
+        2,
+        prod.categoria
+          ? `La categoría del producto en el catálogo («${prod.categoria}») no está entre las de GoMarket`
+          : 'El producto del catálogo no tiene categoría de GoMarket',
+      )
+    }
+    // Tabla fija (5.5): Celulares → Celulares; todo lo demás → Addons (decisión 3)
+    const grupo: Grupo = prod.grupo ?? (prod.categoria === 'Celulares' ? 'Celulares' : 'Addons')
+    return resultado(GOCELULAR(grupo), 100, 'catalogo', 2, 'Grupo del producto en el catálogo')
+  }
+
+  // Capa 3: reglas aprendidas (categoría del proveedor > patrón; a igualdad, la más nueva)
+  const cp = normalizarCategoriaProveedor(f.categoriaProveedor)
+  const rCp = cp ? k.porCategoriaProveedor.get(cp) : undefined
+  const dCp = rCp ? destinoDeRegla(rCp, k) : null
+  if (dCp) return resultado(dCp, 90, 'regla_categoria_proveedor', 3, `Regla: lo que este proveedor llama «${f.categoriaProveedor?.trim()}»`)
+  if (k.patrones.length) {
+    const t = preparar(f.descripcion)
+    for (const r of k.patrones) {
+      if (!contiene(t, r.valor)) continue
+      const d = destinoDeRegla(r, k)
+      if (d) return resultado(d, 90, 'regla_patron', 3, `Regla: todo lo que contiene «${r.valor}»`)
+    }
+  }
+
+  // Capa 4: palabras clave y marca
+  return capa4(f, k)
+}
+
+// ---------------------------------------------------------------------------
+// Apoyo al aprendizaje (pantalla)
+// ---------------------------------------------------------------------------
+
+const RELLENO = new Set(['para', 'con', 'sin', 'por', 'del', 'los', 'las', 'the', 'and', 'for', 'with', 'nuevo', 'nueva', 'pack', 'unidad', 'unidades'])
+const COLORES = new Set([
+  'negro', 'black', 'blanco', 'white', 'azul', 'blue', 'celeste', 'verde', 'green', 'rojo', 'red', 'gris', 'gray', 'grey',
+  'grafito', 'lavanda', 'violeta', 'purple', 'rosa', 'pink', 'dorado', 'gold', 'plateado', 'plata', 'silver', 'amarillo', 'naranja',
+])
+const DICCIONARIO = [
+  ...ACCESORIO.filter(a => !a.includes(' ')),
+  ...SUPERPUESTOS.flatMap(s => s.palabras),
+  ...Object.values(GOMARKET).flat().filter(a => !a.includes(' ')),
+]
+
+/**
+ * Palabra que la pantalla propone para "aplicar a todo lo que contenga…": la
+ * primera palabra de tipo de producto que aparezca; si no hay, la más larga de
+ * 4+ letras que no sea color, número ni relleno.
+ */
+export function palabraDistintiva(descripcion: string): string | null {
+  const lista = tokens(descripcion)
+  const conocida = lista.find(x => DICCIONARIO.includes(x))
+  if (conocida) return conocida
+  let mejor: string | null = null
+  for (const x of lista) {
+    if (x.length < 4 || !/[a-z]/.test(x) || /\d/.test(x) || RELLENO.has(x) || COLORES.has(x) || MARCAS.has(x)) continue
+    if (!mejor || x.length > mejor.length) mejor = x
+  }
+  return mejor
+}
+
+export interface DestinoCorreccion {
+  plataforma: Plataforma
+  grupo: Grupo | null
+  categoriaId: string | null
+}
+
+export interface PropuestaReglaCategoria {
+  /** Normalizada (valor de la regla) */
+  categoriaProveedor: string
+  /** Como vino en la lista (para el texto de la pantalla) */
+  texto: string
+  destino: DestinoCorreccion
+  cantidad: number
+}
+
+/**
+ * 5.5, punto 2: si corregiste dos o más filas de la misma categoría del
+ * proveedor hacia el mismo destino, se ofrece la regla por categoría.
+ */
+export function propuestasReglaCategoria(
+  correcciones: { categoriaProveedor: string | null; destino: DestinoCorreccion }[],
+): PropuestaReglaCategoria[] {
+  const grupos = new Map<string, PropuestaReglaCategoria>()
+  for (const c of correcciones) {
+    const cp = normalizarCategoriaProveedor(c.categoriaProveedor)
+    if (!cp) continue
+    const k = `${cp}|${c.destino.plataforma}|${c.destino.grupo ?? ''}|${c.destino.categoriaId ?? ''}`
+    const g = grupos.get(k)
+    if (g) g.cantidad++
+    else grupos.set(k, { categoriaProveedor: cp, texto: (c.categoriaProveedor as string).trim(), destino: c.destino, cantidad: 1 })
+  }
+  return [...grupos.values()].filter(g => g.cantidad >= 2)
+}
