@@ -49,6 +49,8 @@ export interface FilaIgnorada {
 export interface ResultadoExtraccion {
   filas: FilaCruda[]
   ignoradas: FilaIgnorada[]
+  /** Texto de cada fila tomada como título de sección (para que se vea si se perdió un producto) */
+  secciones: { fila: number; texto: string }[]
   /** Error que impide seguir (ej. más de 5.000 filas). Con error, filas viene vacío. */
   error?: string
 }
@@ -185,6 +187,7 @@ export function extraerFilas(
   const titulos = encabezado.map((t, j) => texto(t) ?? `col${j + 1}`)
   const filas: FilaCruda[] = []
   const ignoradas: FilaIgnorada[] = []
+  const secciones: { fila: number; texto: string }[] = []
   let seccion: string | null = null
 
   const celda = (row: unknown[], campo: CampoColumna): unknown => {
@@ -211,6 +214,7 @@ export function extraerFilas(
     if (noVacias.length === 1 && typeof primera === 'string' && !pareceNumero(primera) && celda(row, 'precio') === null && !enDescripcion) {
       seccion = texto(primera)
       ignoradas.push({ fila: i + 1, motivo: 'seccion' })
+      if (seccion) secciones.push({ fila: i + 1, texto: seccion })
       continue
     }
 
@@ -241,8 +245,9 @@ export function extraerFilas(
     return {
       filas: [],
       ignoradas,
+      secciones,
       error: `La planilla tiene ${miles(filas.length)} filas de datos y el máximo es ${miles(LIMITE_FILAS)} filas. Dividila en partes.`,
     }
   }
-  return { filas, ignoradas }
+  return { filas, ignoradas, secciones }
 }

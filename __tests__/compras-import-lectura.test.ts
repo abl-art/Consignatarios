@@ -98,6 +98,12 @@ describe('extraerFilas', () => {
       { fila: 9, motivo: 'total' },
     ])
   })
+  it('devuelve el texto de las filas tomadas como sección, con su número de fila', () => {
+    expect(r.secciones).toEqual([
+      { fila: 4, texto: 'LÍNEA BLANCA' },
+      { fila: 7, texto: 'AIRES' },
+    ])
+  })
   it('las filas de sección dan la categoría del proveedor de las siguientes', () => {
     expect(r.filas.map(f => f.categoria_proveedor)).toEqual([null, 'LÍNEA BLANCA', 'AIRES'])
   })
