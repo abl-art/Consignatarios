@@ -101,7 +101,7 @@ export function cotizacionAnterior(filas: FilaAnterior[]): { valor: number; fech
 }
 
 /**
- * Productos con candado por bono (5.3): toda campaña que no terminó por fecha
+ * Productos con bono (5.3; desde el 12/12/2026 solo para el aviso, no bloquean): toda campaña que no terminó por fecha
  * (sin `hasta`, o `hasta` >= hoy, fecha argentina: el bono vale hasta las
  * 23:59 del día `hasta`) y además toda campaña cuyo precio pleno todavía no se
  * repuso en la tienda (`precioRepuestoAt` vacío), sea cual sea su fecha: el

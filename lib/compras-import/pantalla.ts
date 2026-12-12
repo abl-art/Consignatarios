@@ -364,15 +364,16 @@ export function lineasCostos(r: ResumenCostos, cuando: 'antes' | 'despues'): str
   } else {
     out.push(antes ? 'No cambia ningún costo.' : 'No cambió ningún costo.')
   }
-  if (s.sin_bonos) {
+  // [Cambio del 12/12/2026 a pedido de Emiliano] El bono no frena el costo: solo se avisa
+  if (r.conBono) {
     out.push(
-      `No se pudieron leer las campañas de bono: por las dudas no se ${antes ? 'actualiza' : 'actualizó'} ningún costo (${s.sin_bonos.toLocaleString('es-AR')} ${antes ? (s.sin_bonos === 1 ? 'queda' : 'quedan') : (s.sin_bonos === 1 ? 'quedó' : 'quedaron')} sin aplicar). Probá de nuevo en un rato.`,
+      r.conBono === 1
+        ? '1 modelo tiene bono: al cambiar su costo, el precio de la tienda puede actualizarse solo cuando el bono arranque o venza.'
+        : `${r.conBono.toLocaleString('es-AR')} modelos tienen bono: al cambiar su costo, el precio de la tienda puede actualizarse solo cuando el bono arranque o venza.`,
     )
   }
-  if (s.bono) {
-    out.push(
-      `No se ${antes ? 'actualiza' : 'actualizó'} el costo de ${plural(s.bono, 'modelo con bono', 'modelos con bono')}: el cron de bonos podría publicar el nuevo PVP en la tienda. Si hace falta, cargalo a mano en Modelos y Precios.`,
-    )
+  if (r.bonosSinVerificar && r.actualizados) {
+    out.push('No se pudieron leer las campañas de bono: no se pudo verificar qué modelos tienen bono. Si alguno tiene, el precio de la tienda puede actualizarse solo cuando el bono arranque o venza.')
   }
   const verbo = (n: number) => (antes ? (n === 1 ? 'actualiza' : 'actualizan') : (n === 1 ? 'actualizó' : 'actualizaron'))
   const escribe = (n: number) => (antes ? (n === 1 ? 'escribe' : 'escriben') : (n === 1 ? 'escribió' : 'escribieron'))

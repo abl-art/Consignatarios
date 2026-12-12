@@ -22,7 +22,12 @@ export const TOLERANCIA_DEFAULT: Tolerancia = { absolutaArs: 1, absolutaUsd: 0.0
 /** Decisión 7: freno de ±30% */
 export const FRENO_PCT = 30
 export const MOTIVO_FRENO = 'El precio cambió más de 30%: confirmá que la moneda es correcta'
-export const AVISO_BONO = 'Este modelo tiene un bono: su costo no se actualiza solo.'
+/**
+ * [Cambio del 12/12/2026 a pedido de Emiliano] Un modelo con bono NO se
+ * bloquea: su costo se aplica como el de cualquier otro (el bono toca el
+ * precio de venta, no el costo). Queda solo este aviso.
+ */
+export const AVISO_BONO = 'Este modelo tiene bono: al cambiar su costo, el precio de la tienda puede actualizarse solo cuando el bono arranque o venza.'
 export const AVISO_COSTO_MANUAL = 'costo cargado a mano'
 
 export type EstadoFila = 'nuevo' | 'cambiado' | 'sin_cambios' | 'error'
@@ -82,7 +87,7 @@ export interface ResultadoComparacion {
   /** Costo actual en pesos → costo nuevo en pesos, % (si hay producto y ambos costos) */
   variacionPesosPct: number | null
   costoCargadoAMano: boolean
-  /** Tilde inicial: solo "Precio cambiado" sin bono */
+  /** Tilde inicial: "Precio cambiado" (con o sin bono, cambio del 12/12/2026) */
   aplicarPorDefecto: boolean
 }
 
@@ -158,7 +163,7 @@ export function compararFila(e: EntradaComparacion): ResultadoComparacion {
     variacionPct: pct,
     variacionPesosPct,
     costoCargadoAMano,
-    aplicarPorDefecto: estado === 'cambiado' && !conBono,
+    aplicarPorDefecto: estado === 'cambiado',
   }
 }
 
@@ -197,10 +202,11 @@ export interface CostoModelo {
 /**
  * Costo por modelo. Por cada color: si la fila se aplica, su costo nuevo; si
  * no, el costo en pesos que dejó la lista anterior (con el interruptor de
- * cotización prendido, las filas sin cambios también toman el nuevo, salvo en
- * modelos con bono). Solo cambia si alguna fila del modelo se aplica (o por
- * cotización, sin bono): así nunca pisa un costo cargado a mano ni uno de un
- * modelo con bono sin tilde. Los colores que la lista no menciona salen de la
+ * cotización prendido, las filas sin cambios también toman el nuevo). Solo
+ * cambia si alguna fila del modelo se aplica (o por cotización): así nunca pisa
+ * un costo cargado a mano. Los modelos con bono siguen la misma regla (cambio
+ * del 12/12/2026 a pedido de Emiliano): `conBono` queda solo para el aviso.
+ * Los colores que la lista no menciona salen de la
  * última importación aplicada del proveedor.
  */
 export function costosPorModelo(p: {
@@ -234,8 +240,7 @@ export function costosPorModelo(p: {
   const res: CostoModelo[] = []
   for (const [productoId, filas] of porProducto) {
     const conBono = p.productosConBono.has(productoId)
-    // Un modelo con bono nunca cambia de costo sin tilde expreso: tampoco por cotización
-    const recalcularModelo = p.recalcularPorCotizacion && !conBono
+    const recalcularModelo = p.recalcularPorCotizacion
     const valor = (f: FilaParaCostoModelo): number | null => {
       const ant = p.anterior.get(f.clave)
       const costoAnt = ant?.costo_pesos ?? null

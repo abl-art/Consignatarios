@@ -7,6 +7,7 @@ import {
   avisoCotizacion,
   TOLERANCIA_DEFAULT,
   MOTIVO_FRENO,
+  AVISO_BONO,
   type EntradaComparacion,
 } from '@/lib/compras-import/comparacion'
 import type { FilaAnterior } from '@/lib/compras-import/tipos'
@@ -118,31 +119,23 @@ describe('costo cargado a mano entre importaciones', () => {
   })
 })
 
-describe('modelo con bono', () => {
-  it('no viene tildado aunque el precio cambie, y avisa', () => {
+describe('modelo con bono ([Cambio del 12/12/2026 a pedido de Emiliano]: se aplica y se avisa)', () => {
+  it('viene tildado como cualquier precio cambiado, y avisa', () => {
     const r = compararFila(entrada({ precioNeto: 1100, costoPesos: 1100, conBono: true }))
     expect(r.estado).toBe('cambiado')
-    expect(r.aplicarPorDefecto).toBe(false)
-    expect(r.avisos).toContain('Este modelo tiene un bono: su costo no se actualiza solo.')
+    expect(r.aplicarPorDefecto).toBe(true)
+    expect(r.avisos).toContain(AVISO_BONO)
+    expect(AVISO_BONO).toBe('Este modelo tiene bono: al cambiar su costo, el precio de la tienda puede actualizarse solo cuando el bono arranque o venza.')
   })
-  it('costosPorModelo: modelo con bono no se aplica sin tilde; con tilde sí', () => {
-    const base = { productoId: 'p1', clave: 'K', estado: 'cambiado' as const, costoPesos: 1100 }
-    const sinTilde = costosPorModelo({
-      filas: [{ ...base, fila: 2, aplicar: false }],
+  it('costosPorModelo: modelo con bono se aplica igual que el resto (y queda marcado para el aviso)', () => {
+    const m = costosPorModelo({
+      filas: [{ productoId: 'p1', clave: 'K', estado: 'cambiado', costoPesos: 1100, fila: 2, aplicar: true }],
       anterior: new Map([['K', anterior()]]),
       costosActuales: new Map([['p1', 1000]]),
       productosConBono: new Set(['p1']),
       recalcularPorCotizacion: false,
     })
-    expect(sinTilde[0]).toMatchObject({ productoId: 'p1', cambia: false, conBono: true })
-    const conTilde = costosPorModelo({
-      filas: [{ ...base, fila: 2, aplicar: true }],
-      anterior: new Map([['K', anterior()]]),
-      costosActuales: new Map([['p1', 1000]]),
-      productosConBono: new Set(['p1']),
-      recalcularPorCotizacion: false,
-    })
-    expect(conTilde[0]).toMatchObject({ cambia: true, costoNuevo: 1100, conBono: true })
+    expect(m[0]).toMatchObject({ cambia: true, costoNuevo: 1100, conBono: true })
   })
 })
 
@@ -274,7 +267,7 @@ describe('correcciones de la revisión', () => {
     const r2 = compararFila(entrada({ anterior: anterior({ precio_original: 0 }) }))
     expect(r2.variacionPct).toBeNull()
   })
-  it('2: modelo con bono no se recalcula por cotización sin tilde', () => {
+  it('2: modelo con bono también se recalcula por cotización ([Cambio del 12/12/2026 a pedido de Emiliano])', () => {
     const m = costosPorModelo({
       filas: [{ fila: 2, productoId: 'p1', clave: 'K', estado: 'sin_cambios', costoPesos: 1100, aplicar: false }],
       anterior: new Map([['K', anterior({ moneda: 'USD', precio_original: 1, cotizacion: 1000, costo_pesos: 1000 })]]),
@@ -282,7 +275,7 @@ describe('correcciones de la revisión', () => {
       productosConBono: new Set(['p1']),
       recalcularPorCotizacion: true,
     })
-    expect(m[0]).toMatchObject({ cambia: false, porCotizacion: false, conBono: true, costoNuevo: 1000 })
+    expect(m[0]).toMatchObject({ cambia: true, porCotizacion: true, conBono: true, costoNuevo: 1100 })
   })
   it('12: los colores que no vienen se toman solo de la ÚLTIMA importación aplicada', () => {
     const viejo = '2026-11-01T00:00:00Z'

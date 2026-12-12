@@ -186,11 +186,11 @@ describe('armarVistaPrevia: otros casos', () => {
     expect(armarVistaPrevia(e).filas[0].motivos[0]).toMatch(/^Precio ambiguo/)
   })
 
-  it('modelo con bono: precio cambiado pero destildado, y su costo no cambia sin tilde', () => {
+  it('modelo con bono ([Cambio del 12/12/2026 a pedido de Emiliano]): se aplica como el resto y avisa', () => {
     const vp = armarVistaPrevia(entradaBase([fila(2, 'SM-A366BLVAARO', 'A36 Lavanda', 415000)], { productosConBono: ['p-a36'] }))
-    expect(vp.filas[0]).toMatchObject({ estado: 'cambiado', conBono: true, aplicarPorDefecto: false })
-    expect(vp.filas[0].avisos).toContain('Este modelo tiene un bono: su costo no se actualiza solo.')
-    expect(vp.modelos[0]).toMatchObject({ productoId: 'p-a36', cambia: false, conBono: true })
+    expect(vp.filas[0]).toMatchObject({ estado: 'cambiado', conBono: true, aplicarPorDefecto: true })
+    expect(vp.filas[0].avisos.join(' ')).toMatch(/tiene bono: al cambiar su costo/)
+    expect(vp.modelos[0]).toMatchObject({ productoId: 'p-a36', cambia: true, conBono: true })
   })
 
   it('dólares: la cotización cambia y el precio del proveedor no → sin cambios + aviso global', () => {

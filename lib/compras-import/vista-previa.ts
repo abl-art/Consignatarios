@@ -62,7 +62,7 @@ export interface EntradaVistaPrevia {
   catalogos: Omit<CatalogosCruce, 'proveedorId'>
   /** compras_precios (se usan las del proveedor) */
   costosActuales: { producto_id: string; proveedor_id: string; precio: number }[]
-  /** producto_id de modelos con candado por bono (productosConBonoNoTerminado) */
+  /** producto_id de modelos con bono (productosConBonoNoTerminado): solo para el aviso, no bloquean (12/12/2026) */
   productosConBono: string[]
   /**
    * compras_precios_historial de ESTE proveedor escrito por importaciones
@@ -374,9 +374,8 @@ export function armarVistaPrevia(e: EntradaVistaPrevia): VistaPrevia {
         if (a.moneda !== 'USD' || a.cotizacion === null || a.cotizacion === undefined) continue
         if (!cotAnterior || a.aplicada_at > cotAnterior.fecha) cotAnterior = { valor: Number(a.cotizacion), fecha: a.aplicada_at }
       }
-      // Los modelos con bono no se recalculan por cotización (sin tilde expreso)
       const aRecalcular = new Set(
-        filas.filter(f => f.estado === 'sin_cambios' && f.cruce.productoId && !f.conBono).map(f => f.cruce.productoId),
+        filas.filter(f => f.estado === 'sin_cambios' && f.cruce.productoId).map(f => f.cruce.productoId),
       ).size
       const cot = avisoCotizacion(cotizacion, cotAnterior?.valor ?? null, aRecalcular)
       if (cot) avisos.push(cot)
