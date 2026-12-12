@@ -10,6 +10,9 @@ import {
   detectarFormatoNumero,
   errorTamanoVistaPrevia,
   LIMITE_CUERPO_VISTA_PREVIA,
+  filtrarParaRevisar,
+  esParaRevisar,
+  aplicarCorrecciones,
 } from '@/lib/compras-import/pantalla'
 import type { FilaVistaPrevia } from '@/lib/compras-import/vista-previa'
 
@@ -124,5 +127,27 @@ describe('correcciones de la revisión', () => {
     expect(errorTamanoVistaPrevia({ filas: [{ a: 'x' }] })).toBeNull()
     const grande = { filas: [{ descripcion: 'x'.repeat(LIMITE_CUERPO_VISTA_PREVIA) }] }
     expect(errorTamanoVistaPrevia(grande)).toMatch(/^La lista es demasiado grande para la vista previa: /)
+  })
+})
+
+describe('clasificación en la pantalla (paso 2a)', () => {
+  const cl = (semaforo: 'verde' | 'amarillo' | 'rojo') => ({
+    plataforma: 'gocelular' as const, grupo: 'Addons' as const, categoria: null, categoriaId: null,
+    confianza: semaforo === 'verde' ? 90 : semaforo === 'amarillo' ? 60 : 0, semaforo, origen: 'palabras_clave' as const, capa: 4 as const, opciones: [], motivo: '',
+  })
+  const filas = [f(2, { clasificacion: cl('verde') }), f(3, { clasificacion: cl('amarillo') }), f(4, { clasificacion: cl('rojo') }), f(5)]
+
+  it('"Para revisar" deja solo amarillas y rojas', () => {
+    expect(filtrarParaRevisar(filas, true).map(x => x.fila)).toEqual([3, 4])
+    expect(filtrarParaRevisar(filas, false)).toHaveLength(4)
+    expect(filas.filter(esParaRevisar)).toHaveLength(2)
+  })
+
+  it('una corrección se ve enseguida en verde, origen corrección, con el nombre de la categoría', () => {
+    const cats = [{ id: '11', name: 'TV, sonido y electrónicos' }]
+    const [a, b] = aplicarCorrecciones(filas.slice(0, 2), { 3: { plataforma: 'gomarket', grupo: null, categoriaId: '11' } }, cats)
+    expect(a).toBe(filas[0])
+    expect(b.clasificacion).toMatchObject({ plataforma: 'gomarket', categoria: 'TV, sonido y electrónicos', categoriaId: '11', confianza: 100, semaforo: 'verde', origen: 'correccion' })
+    expect(filas[1].clasificacion?.semaforo).toBe('amarillo')
   })
 })

@@ -139,7 +139,7 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
       proveedorId,
       // Solo las columnas mapeadas: la fila completa (original) no viaja en la vista previa
       filas: ext.filas.map(f => ({ ...f, original: {} })),
-      perfil: { moneda: p.config.moneda, incluyeIva: p.config.incluyeIva, alicuotaIva: p.config.alicuotaIva, formatoNumero },
+      perfil: { moneda: p.config.moneda, incluyeIva: p.config.incluyeIva, alicuotaIva: p.config.alicuotaIva, formatoNumero, plataformaDefault: p.config.plataformaDefault },
       cotizacion: p.config.moneda === 'USD' ? p.cot : null,
       recalcularPorCotizacion: p.recalc,
     }
@@ -348,10 +348,10 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
       {paso === 'vista' && archivo && (
         <>
           <div className="bg-blue-50 border border-blue-200 rounded-lg px-4 py-3 text-sm text-blue-900">
-            <p className="font-semibold">Vista previa: no se guarda nada</p>
+            <p className="font-semibold">Vista previa: el catálogo y los precios no cambian</p>
             <p className="text-blue-800">
-              Estás viendo cómo quedaría la lista de {proveedorNombre}. Ni el catálogo ni los precios cambian. Confirmar, categorías
-              y cantidades llegan en los pasos siguientes.
+              Estás viendo cómo quedaría la lista de {proveedorNombre}. Lo único que se guarda son las categorías que corregís, para
+              que la próxima lista de este proveedor ya venga bien. Confirmar y cantidades llegan en los pasos siguientes.
             </p>
           </div>
 
@@ -463,7 +463,13 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
               {resultado.vista.errorGeneral ? (
                 <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">{resultado.vista.errorGeneral}</div>
               ) : (
-                <VistaPreviaTabla resultado={resultado} onRevisarColumnas={() => setPaso('columnas')} />
+                <VistaPreviaTabla
+                  resultado={resultado}
+                  onRevisarColumnas={() => setPaso('columnas')}
+                  proveedorId={proveedorId}
+                  proveedorNombre={proveedorNombre}
+                  onActualizar={actualizarVista}
+                />
               )}
             </>
           )}

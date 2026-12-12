@@ -3,6 +3,7 @@
 
 import { detectarFilaEncabezado, elegirHoja, firmaEncabezados, type MapeoColumnas } from './lectura'
 import type { EstadoFila, FilaVistaPrevia } from './vista-previa'
+import type { CategoriaGomarket, ClasificacionFila, DestinoCorreccion } from './clasificacion'
 
 /** Hasta 500 filas se muestran todas; por encima, de a páginas (5.10). */
 export const FILAS_POR_PAGINA = 500
@@ -154,4 +155,47 @@ export function asignarCampo(mapeo: MapeoColumnas, columna: number, campo: keyof
   }
   if (campo) nuevo[campo] = columna
   return nuevo
+}
+
+// ---------------------------------------------------------------------------
+// Clasificación (paso 2a)
+// ---------------------------------------------------------------------------
+
+/** Amarilla o roja: la que hay que mirar (filtro "Para revisar", 5.5) */
+export function esParaRevisar(f: FilaVistaPrevia): boolean {
+  return f.clasificacion !== null && f.clasificacion.semaforo !== 'verde'
+}
+
+export function filtrarParaRevisar(filas: FilaVistaPrevia[], soloRevisar: boolean): FilaVistaPrevia[] {
+  return soloRevisar ? filas.filter(esParaRevisar) : filas
+}
+
+/**
+ * Correcciones ya guardadas en esta pantalla (fila → destino) aplicadas sobre
+ * la vista: la fila pasa a verde con origen corrección, igual que la verá la
+ * próxima vista previa (capa 1). No modifica las filas originales.
+ */
+export function aplicarCorrecciones(
+  filas: FilaVistaPrevia[],
+  correcciones: Record<number, DestinoCorreccion>,
+  categorias: CategoriaGomarket[],
+): FilaVistaPrevia[] {
+  return filas.map(f => {
+    const d = correcciones[f.fila]
+    if (!d) return f
+    const categoria = d.categoriaId ? categorias.find(c => c.id === d.categoriaId)?.name ?? null : null
+    const clasificacion: ClasificacionFila = {
+      plataforma: d.plataforma,
+      grupo: d.plataforma === 'gocelular' ? d.grupo : null,
+      categoria: d.plataforma === 'gomarket' ? categoria : null,
+      categoriaId: d.plataforma === 'gomarket' ? d.categoriaId : null,
+      confianza: 100,
+      semaforo: 'verde',
+      origen: 'correccion',
+      capa: 1,
+      opciones: [],
+      motivo: 'Corregida por vos (guardada para la próxima lista de este proveedor)',
+    }
+    return { ...f, clasificacion }
+  })
 }

@@ -1,9 +1,21 @@
 'use client'
 
 import { useId, useMemo, useState } from 'react'
-import type { ResultadoPrevisualizar } from '@/lib/actions/compras-import'
+import { crearReglaCategoriaProveedor, type ResultadoPrevisualizar } from '@/lib/actions/compras-import'
 import type { EstadoFila, FilaVistaPrevia } from '@/lib/compras-import/vista-previa'
-import { filtrarFilas, numeroAr, paginar, porcentajeAr, precioAr, type FiltroEstado } from '@/lib/compras-import/pantalla'
+import {
+  aplicarCorrecciones,
+  esParaRevisar,
+  filtrarFilas,
+  filtrarParaRevisar,
+  numeroAr,
+  paginar,
+  porcentajeAr,
+  precioAr,
+  type FiltroEstado,
+} from '@/lib/compras-import/pantalla'
+import { etiquetaDestino, propuestasReglaCategoria, type DestinoCorreccion, type PropuestaReglaCategoria } from '@/lib/compras-import/clasificacion'
+import CeldaCategoria, { type CorreccionGuardada } from './CeldaCategoria'
 
 const ESTADOS: { id: EstadoFila; label: string; activo: string; inactivo: string; pill: string }[] = [
   { id: 'nuevo', label: 'Nuevos', activo: 'bg-blue-600 text-white', inactivo: 'bg-blue-50 text-blue-700 hover:bg-blue-100', pill: 'bg-blue-100 text-blue-700' },
@@ -85,24 +97,70 @@ function CeldaPrecio({ f }: { f: FilaVistaPrevia }) {
   )
 }
 
+function clavePropuesta(p: PropuestaReglaCategoria): string {
+  return `${p.categoriaProveedor}|${p.destino.plataforma}|${p.destino.grupo ?? ''}|${p.destino.categoriaId ?? ''}`
+}
+
 export default function VistaPreviaTabla({
   resultado,
   onRevisarColumnas,
+  proveedorId,
+  proveedorNombre,
+  onActualizar,
 }: {
   resultado: ResultadoPrevisualizar
   onRevisarColumnas: () => void
+  proveedorId: string
+  proveedorNombre: string
+  /** Vuelve a armar la vista previa (después de crear una regla que cambia otras filas) */
+  onActualizar: () => void
 }) {
   const id = useId()
-  const { vista, productos } = resultado
+  const { vista, productos, categoriasGomarket } = resultado
   const [estado, setEstado] = useState<FiltroEstado>(null)
   const [busqueda, setBusqueda] = useState('')
   const [pagina, setPagina] = useState(1)
+  const [soloRevisar, setSoloRevisar] = useState(false)
+  const [corregidas, setCorregidas] = useState<Record<number, DestinoCorreccion>>({})
+  const [enSesion, setEnSesion] = useState<{ categoriaProveedor: string | null; destino: DestinoCorreccion }[]>([])
+  const [propuestasHechas, setPropuestasHechas] = useState<string[]>([])
+  const [guardandoRegla, setGuardandoRegla] = useState(false)
+  const [errorRegla, setErrorRegla] = useState<string | null>(null)
+
+  const filasVista = useMemo(
+    () => aplicarCorrecciones(vista.filas, corregidas, categoriasGomarket),
+    [vista.filas, corregidas, categoriasGomarket],
+  )
+  const paraRevisar = filasVista.filter(esParaRevisar).length
+  const hayClasificacion = filasVista.some(f => f.clasificacion !== null)
+  const propuestas = propuestasReglaCategoria(enSesion).filter(p => !propuestasHechas.includes(clavePropuesta(p)))
 
   const nombre = (pid: string) => productos[pid]?.nombre ?? 'producto sin nombre'
   const filtradas = useMemo(
-    () => filtrarFilas(vista.filas, estado, busqueda, pid => productos[pid]?.nombre ?? null),
-    [vista.filas, estado, busqueda, productos],
+    () => filtrarParaRevisar(filtrarFilas(filasVista, estado, busqueda, pid => productos[pid]?.nombre ?? null), soloRevisar),
+    [filasVista, estado, busqueda, productos, soloRevisar],
   )
+
+  function corregida(c: CorreccionGuardada) {
+    setCorregidas(actual => ({ ...actual, [c.fila]: c.destino }))
+    setEnSesion(actual => [...actual, { categoriaProveedor: c.categoriaProveedor, destino: c.destino }])
+    // Una regla por patrón cambia otras filas: se vuelve a armar la vista con las reglas guardadas
+    if (c.conPatron) onActualizar()
+  }
+
+  async function aceptarPropuesta(p: PropuestaReglaCategoria) {
+    setGuardandoRegla(true)
+    setErrorRegla(null)
+    try {
+      const r = await crearReglaCategoriaProveedor({ proveedorId, categoriaProveedor: p.categoriaProveedor, destino: p.destino })
+      if ('error' in r) { setErrorRegla(r.error); return }
+      onActualizar()
+    } catch {
+      setErrorRegla('No se pudo guardar la regla. Probá de nuevo.')
+    } finally {
+      setGuardandoRegla(false)
+    }
+  }
   const pag = paginar(filtradas, pagina)
 
   const cambian = vista.modelos.filter(m => m.cambia)
@@ -160,6 +218,50 @@ export default function VistaPreviaTabla({
         )}
       </div>
 
+      {hayClasificacion && (
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filtrar por categoría">
+          <button
+            type="button"
+            onClick={() => { setSoloRevisar(v => !v); setPagina(1) }}
+            aria-pressed={soloRevisar}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-emerald-500 ${
+              soloRevisar ? 'bg-amber-500 text-white' : 'bg-amber-50 text-amber-900 hover:bg-amber-100'
+            }`}
+          >
+            <span aria-hidden="true" className={`w-2 h-2 rounded-full ${soloRevisar ? 'bg-white' : 'bg-amber-400'}`} />
+            Categoría para revisar <span className="font-semibold">{paraRevisar.toLocaleString('es-AR')}</span>
+          </button>
+          <span className="text-xs text-gray-500">
+            Amarillo: mirá la sugerencia. Rojo: elegila solo si lo vas a dar de alta. Lo que corregís se guarda para la próxima lista.
+          </span>
+        </div>
+      )}
+
+      {propuestas.map(p => (
+        <div key={clavePropuesta(p)} className="rounded-lg p-3 text-sm flex flex-wrap items-center gap-3 bg-emerald-50 border border-emerald-200 text-emerald-900">
+          <p className="flex-1 min-w-[240px]">
+            ¿Todo lo que {proveedorNombre || 'este proveedor'} llama «{p.texto}» es «{etiquetaDestino({ ...p.destino, categoria: categoriasGomarket.find(c => c.id === p.destino.categoriaId)?.name ?? null })}»?
+            <span className="text-emerald-800"> (lo corregiste en {p.cantidad} filas)</span>
+          </p>
+          <button
+            type="button"
+            disabled={guardandoRegla}
+            onClick={() => aceptarPropuesta(p)}
+            className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+          >
+            Sí, crear la regla
+          </button>
+          <button
+            type="button"
+            onClick={() => setPropuestasHechas(a => [...a, clavePropuesta(p)])}
+            className="px-3 py-1.5 text-xs font-medium rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+          >
+            No
+          </button>
+        </div>
+      ))}
+      {errorRegla && <div role="alert" className="rounded-lg p-3 text-sm bg-red-50 border border-red-200 text-red-700">{errorRegla}</div>}
+
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[220px] max-w-md">
           <label htmlFor={`${id}-buscar`} className="sr-only">Buscar en la lista</label>
@@ -176,7 +278,7 @@ export default function VistaPreviaTabla({
           />
         </div>
         <span className="text-xs text-gray-500" aria-live="polite">
-          {filtradas.length.toLocaleString('es-AR')} de {vista.filas.length.toLocaleString('es-AR')} filas
+          {filtradas.length.toLocaleString('es-AR')} de {filasVista.length.toLocaleString('es-AR')} filas
         </span>
       </div>
 
@@ -190,29 +292,34 @@ export default function VistaPreviaTabla({
 
       <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
         <table className="w-full text-sm">
-          <caption className="sr-only">Filas de la lista con su estado, producto, precio y motivos</caption>
+          <caption className="sr-only">Filas de la lista con su estado, producto, precio, categoría y motivos</caption>
           <thead>
             <tr className="border-b border-gray-200 bg-gray-50 text-left">
               <th scope="col" className="px-4 py-3 font-medium text-gray-600 w-12">Fila</th>
               <th scope="col" className="px-4 py-3 font-medium text-gray-600">Estado</th>
               <th scope="col" className="px-4 py-3 font-medium text-gray-600">Producto</th>
               <th scope="col" className="px-4 py-3 font-medium text-gray-600 text-right">Precio</th>
+              {hayClasificacion && <th scope="col" className="px-4 py-3 font-medium text-gray-600">Categoría</th>}
               <th scope="col" className="px-4 py-3 font-medium text-gray-600">Motivos y avisos</th>
             </tr>
           </thead>
           <tbody>
             {pag.items.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-gray-400">
+                <td colSpan={hayClasificacion ? 6 : 5} className="px-4 py-8 text-center text-gray-400">
                   {vista.filas.length === 0 ? 'La lista no tiene filas para mostrar' : 'No hay filas que coincidan con el filtro'}
                 </td>
               </tr>
             ) : (
               pag.items.map(f => {
                 const e = ESTADOS.find(x => x.id === f.estado)!
+                const sem = f.clasificacion?.semaforo
+                const fondo = f.estado === 'error' ? 'bg-red-50/40' : sem === 'amarillo' ? 'bg-amber-50/50' : ''
+                // Marca visible de baja confianza: borde izquierdo del color del semáforo
+                const borde = sem === 'amarillo' ? 'border-l-4 border-l-amber-400' : sem === 'rojo' ? 'border-l-4 border-l-red-400' : 'border-l-4 border-l-transparent'
                 return (
-                  <tr key={f.fila} className={`border-b border-gray-50 align-top ${f.estado === 'error' ? 'bg-red-50/40' : ''}`}>
-                    <td className="px-4 py-2.5 text-xs text-gray-400 whitespace-nowrap">
+                  <tr key={f.fila} className={`border-b border-gray-50 align-top ${fondo}`}>
+                    <td className={`px-4 py-2.5 text-xs text-gray-400 whitespace-nowrap ${hayClasificacion ? borde : ''}`}>
                       {f.fila}
                       {f.filasFusionadas.length > 0 && <span className="block">+{f.filasFusionadas.join(', ')}</span>}
                     </td>
@@ -224,6 +331,17 @@ export default function VistaPreviaTabla({
                     </td>
                     <td className="px-4 py-2.5"><CeldaProducto f={f} nombre={nombre} /></td>
                     <td className="px-4 py-2.5"><CeldaPrecio f={f} /></td>
+                    {hayClasificacion && (
+                      <td className="px-4 py-2.5">
+                        <CeldaCategoria
+                          key={`${f.fila}-${corregidas[f.fila] ? 'c' : 'a'}`}
+                          f={f}
+                          proveedorId={proveedorId}
+                          categorias={categoriasGomarket}
+                          onGuardada={corregida}
+                        />
+                      </td>
+                    )}
                     <td className="px-4 py-2.5 min-w-[200px] max-w-sm">
                       {f.motivos.length === 0 && f.avisos.length === 0 ? (
                         <span className="text-xs text-gray-300">—</span>
