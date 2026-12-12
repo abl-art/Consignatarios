@@ -12,7 +12,9 @@ import {
   LIMITE_CUERPO_VISTA_PREVIA,
   filtrarParaRevisar,
   esParaRevisar,
-  aplicarCorrecciones,
+  aplicarClasificaciones,
+  clasificacionCorregida,
+  filasPorRegla,
 } from '@/lib/compras-import/pantalla'
 import type { FilaVistaPrevia } from '@/lib/compras-import/vista-previa'
 
@@ -145,9 +147,30 @@ describe('clasificación en la pantalla (paso 2a)', () => {
 
   it('una corrección se ve enseguida en verde, origen corrección, con el nombre de la categoría', () => {
     const cats = [{ id: '11', name: 'TV, sonido y electrónicos' }]
-    const [a, b] = aplicarCorrecciones(filas.slice(0, 2), { 3: { plataforma: 'gomarket', grupo: null, categoriaId: '11' } }, cats)
+    const over = { 3: clasificacionCorregida({ plataforma: 'gomarket', grupo: null, categoriaId: '11' }, cats) }
+    const [a, b] = aplicarClasificaciones(filas.slice(0, 2), over)
     expect(a).toBe(filas[0])
     expect(b.clasificacion).toMatchObject({ plataforma: 'gomarket', categoria: 'TV, sonido y electrónicos', categoriaId: '11', confianza: 100, semaforo: 'verde', origen: 'correccion' })
     expect(filas[1].clasificacion?.semaforo).toBe('amarillo')
+  })
+
+  it('una regla nueva se aplica en la pantalla a las filas que toca, sin volver a pedir la vista previa', () => {
+    const cats = [{ id: '11', name: 'TV, sonido y electrónicos' }]
+    const lista = [
+      f(2, { descripcion: 'Parlante Philips', clasificacion: cl('amarillo') }),
+      f(3, { descripcion: 'Soporte para parlante', clasificacion: cl('amarillo') }),
+      f(4, { descripcion: 'Parlante JBL', clasificacion: { ...cl('verde'), origen: 'catalogo', capa: 2 } }),
+      f(5, { descripcion: 'Parlante Sony', clasificacion: { ...cl('verde'), origen: 'correccion', capa: 1 } }),
+      f(6, { descripcion: 'Heladera', clasificacion: cl('amarillo') }),
+      f(7, { descripcion: 'Barra', categoriaProveedor: 'AUDIO', clasificacion: cl('rojo') }),
+    ]
+    const destino = { plataforma: 'gomarket' as const, grupo: null, categoriaId: '11' }
+    const pat = filasPorRegla(lista, { tipo: 'patron', valor: 'parlante', destino }, cats)
+    expect(Object.keys(pat).map(Number)).toEqual([2, 3])
+    expect(pat[2]).toMatchObject({ semaforo: 'verde', origen: 'regla_patron', categoriaId: '11' })
+    expect(pat[3]).toMatchObject({ semaforo: 'amarillo', plataforma: 'gocelular' })
+    const cat = filasPorRegla(lista, { tipo: 'categoria_proveedor', valor: 'audio', destino }, cats)
+    expect(Object.keys(cat).map(Number)).toEqual([7])
+    expect(cat[7]).toMatchObject({ semaforo: 'verde', origen: 'regla_categoria_proveedor' })
   })
 })

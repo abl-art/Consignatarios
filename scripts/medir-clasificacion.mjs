@@ -8,6 +8,8 @@
 //   ("coma"|"punto"), "plataformaDefault"? ("gocelular"|"gomarket"), "cotizacion"? }. Sin columnas/encabezado se detectan solos.
 // --categorias: [{ id, name }] (commerce_categories activas) · --reglas: filas de compras_clasif_reglas
 // --productos: [{ id, codigo, nombre, plataforma, categoria, grupo?, proveedores? }] · --equivalencias: compras_equivalencias
+// Ojo: usa `jiti` (para cargar los .ts con el alias @/), que NO está en package.json: hoy está en node_modules sin
+// declarar (`npm ls jiti` la marca extraneous). Si desaparece, el script deja de andar; no se agregó como dependencia a propósito.
 
 import { readFileSync } from 'node:fs'
 import { dirname, resolve, extname } from 'node:path'

@@ -9,6 +9,7 @@ import { guardarCorreccionClasificacion } from '@/lib/actions/compras-import'
 import {
   etiquetaDestino,
   palabraDistintiva,
+  validarPatron,
   type CategoriaGomarket,
   type DestinoCorreccion,
   type Grupo,
@@ -28,8 +29,8 @@ export interface CorreccionGuardada {
   fila: number
   categoriaProveedor: string | null
   destino: DestinoCorreccion
-  /** true si además se creó una regla por patrón (cambia otras filas) */
-  conPatron: boolean
+  /** Patrón normalizado si además se creó una regla "todo lo que contenga…" (cambia otras filas) */
+  patron: string | null
 }
 
 export default function CeldaCategoria({
@@ -50,14 +51,19 @@ export default function CeldaCategoria({
   const [grupo, setGrupo] = useState<Grupo | ''>(c?.grupo ?? '')
   const [categoriaId, setCategoriaId] = useState(c?.categoriaId ?? '')
   const [conPatron, setConPatron] = useState(false)
-  const [palabra, setPalabra] = useState(() => palabraDistintiva(f.descripcion) ?? '')
+  // La regla por patrón solo se ofrece si hay una palabra sugerida que sirva (ej. no "tv")
+  const [sugerida] = useState(() => palabraDistintiva(f.descripcion))
+  const [palabra, setPalabra] = useState(sugerida ?? '')
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   if (!c) return <span className="text-xs text-gray-300">—</span>
   const s = SEMAFORO[c.semaforo]
 
-  async function guardar(destino: DestinoCorreccion, patron: string | null) {
+  async function guardar(destino: DestinoCorreccion, patronTexto: string | null) {
+    const vp = patronTexto === null ? null : validarPatron(patronTexto)
+    if (vp && !vp.ok) { setError(vp.error); return }
+    const patron = vp && vp.ok ? vp.valor : null
     setGuardando(true)
     setError(null)
     try {
@@ -72,7 +78,7 @@ export default function CeldaCategoria({
       })
       if ('error' in r) { setError(r.error); return }
       setEditando(false)
-      onGuardada({ fila: f.fila, categoriaProveedor: f.categoriaProveedor, destino, conPatron: patron !== null })
+      onGuardada({ fila: f.fila, categoriaProveedor: f.categoriaProveedor, destino, patron })
     } catch {
       setError('No se pudo guardar la corrección. Probá de nuevo.')
     } finally {
@@ -86,7 +92,7 @@ export default function CeldaCategoria({
       : plataforma === 'gomarket' && categoriaId
         ? { plataforma, grupo: null, categoriaId }
         : null
-  const palabraValida = palabra.trim().length >= 3 && palabra.trim().length <= 40
+  const errorPalabra = conPatron ? (() => { const v = validarPatron(palabra); return v.ok ? null : v.error })() : null
 
   return (
     <div className="min-w-[180px] max-w-[260px] text-xs">
@@ -156,22 +162,35 @@ export default function CeldaCategoria({
               </select>
             </>
           )}
-          <label className="flex items-start gap-1.5 text-gray-700 cursor-pointer">
-            <input type="checkbox" checked={conPatron} onChange={e => setConPatron(e.target.checked)} className="mt-0.5 w-3.5 h-3.5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500" />
-            <span>Aplicar a todo lo que contenga (todos los proveedores):</span>
-          </label>
-          {conPatron && (
+          {sugerida && (
+            <label className="flex items-start gap-1.5 text-gray-700 cursor-pointer">
+              <input type="checkbox" checked={conPatron} onChange={e => setConPatron(e.target.checked)} className="mt-0.5 w-3.5 h-3.5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500" />
+              <span>Aplicar a todo lo que contenga (todos los proveedores):</span>
+            </label>
+          )}
+          {sugerida && conPatron && (
             <>
               <label htmlFor={`${id}-pal`} className="sr-only">Palabra para la regla</label>
-              <input id={`${id}-pal`} value={palabra} onChange={e => setPalabra(e.target.value)} maxLength={40} className={selectCls} />
+              <input
+                id={`${id}-pal`}
+                value={palabra}
+                onChange={e => setPalabra(e.target.value)}
+                maxLength={40}
+                aria-invalid={errorPalabra !== null}
+                aria-describedby={errorPalabra ? `${id}-pal-err` : undefined}
+                className={selectCls}
+              />
+              {errorPalabra && (
+                <p id={`${id}-pal-err`} className="text-amber-800">{errorPalabra}. Destildá la opción para guardar solo esta fila.</p>
+              )}
             </>
           )}
           {error && <p role="alert" className="text-red-700">{error}</p>}
           <div className="flex gap-2 pt-1">
             <button
               type="button"
-              disabled={!destinoElegido || guardando || (conPatron && !palabraValida)}
-              onClick={() => destinoElegido && guardar(destinoElegido, conPatron ? palabra.trim() : null)}
+              disabled={!destinoElegido || guardando || errorPalabra !== null}
+              onClick={() => destinoElegido && guardar(destinoElegido, conPatron && sugerida ? palabra : null)}
               className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
             >
               {guardando ? 'Guardando…' : 'Guardar'}

@@ -468,7 +468,6 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
                   onRevisarColumnas={() => setPaso('columnas')}
                   proveedorId={proveedorId}
                   proveedorNombre={proveedorNombre}
-                  onActualizar={actualizarVista}
                 />
               )}
             </>

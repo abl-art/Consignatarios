@@ -4,8 +4,10 @@ import { useId, useMemo, useState } from 'react'
 import { crearReglaCategoriaProveedor, type ResultadoPrevisualizar } from '@/lib/actions/compras-import'
 import type { EstadoFila, FilaVistaPrevia } from '@/lib/compras-import/vista-previa'
 import {
-  aplicarCorrecciones,
+  aplicarClasificaciones,
+  clasificacionCorregida,
   esParaRevisar,
+  filasPorRegla,
   filtrarFilas,
   filtrarParaRevisar,
   numeroAr,
@@ -14,7 +16,13 @@ import {
   precioAr,
   type FiltroEstado,
 } from '@/lib/compras-import/pantalla'
-import { etiquetaDestino, propuestasReglaCategoria, type DestinoCorreccion, type PropuestaReglaCategoria } from '@/lib/compras-import/clasificacion'
+import {
+  etiquetaDestino,
+  propuestasReglaCategoria,
+  type ClasificacionFila,
+  type DestinoCorreccion,
+  type PropuestaReglaCategoria,
+} from '@/lib/compras-import/clasificacion'
 import CeldaCategoria, { type CorreccionGuardada } from './CeldaCategoria'
 
 const ESTADOS: { id: EstadoFila; label: string; activo: string; inactivo: string; pill: string }[] = [
@@ -106,14 +114,11 @@ export default function VistaPreviaTabla({
   onRevisarColumnas,
   proveedorId,
   proveedorNombre,
-  onActualizar,
 }: {
   resultado: ResultadoPrevisualizar
   onRevisarColumnas: () => void
   proveedorId: string
   proveedorNombre: string
-  /** Vuelve a armar la vista previa (después de crear una regla que cambia otras filas) */
-  onActualizar: () => void
 }) {
   const id = useId()
   const { vista, productos, categoriasGomarket } = resultado
@@ -121,16 +126,15 @@ export default function VistaPreviaTabla({
   const [busqueda, setBusqueda] = useState('')
   const [pagina, setPagina] = useState(1)
   const [soloRevisar, setSoloRevisar] = useState(false)
-  const [corregidas, setCorregidas] = useState<Record<number, DestinoCorreccion>>({})
+  // Clasificaciones cambiadas en esta pantalla (correcciones y reglas nuevas): se
+  // actualizan en el estado local, sin volver a pedir la vista previa
+  const [cambios, setCambios] = useState<Record<number, ClasificacionFila>>({})
   const [enSesion, setEnSesion] = useState<{ categoriaProveedor: string | null; destino: DestinoCorreccion }[]>([])
   const [propuestasHechas, setPropuestasHechas] = useState<string[]>([])
   const [guardandoRegla, setGuardandoRegla] = useState(false)
   const [errorRegla, setErrorRegla] = useState<string | null>(null)
 
-  const filasVista = useMemo(
-    () => aplicarCorrecciones(vista.filas, corregidas, categoriasGomarket),
-    [vista.filas, corregidas, categoriasGomarket],
-  )
+  const filasVista = useMemo(() => aplicarClasificaciones(vista.filas, cambios), [vista.filas, cambios])
   const paraRevisar = filasVista.filter(esParaRevisar).length
   const hayClasificacion = filasVista.some(f => f.clasificacion !== null)
   const propuestas = propuestasReglaCategoria(enSesion).filter(p => !propuestasHechas.includes(clavePropuesta(p)))
@@ -142,10 +146,13 @@ export default function VistaPreviaTabla({
   )
 
   function corregida(c: CorreccionGuardada) {
-    setCorregidas(actual => ({ ...actual, [c.fila]: c.destino }))
+    const propia = { [c.fila]: clasificacionCorregida(c.destino, categoriasGomarket) }
+    // Una regla por patrón cambia otras filas: se aplica acá con la misma lógica de la capa 3
+    const otras = c.patron
+      ? filasPorRegla(aplicarClasificaciones(filasVista, propia), { tipo: 'patron', valor: c.patron, destino: c.destino }, categoriasGomarket)
+      : {}
+    setCambios(actual => ({ ...actual, ...otras, ...propia }))
     setEnSesion(actual => [...actual, { categoriaProveedor: c.categoriaProveedor, destino: c.destino }])
-    // Una regla por patrón cambia otras filas: se vuelve a armar la vista con las reglas guardadas
-    if (c.conPatron) onActualizar()
   }
 
   async function aceptarPropuesta(p: PropuestaReglaCategoria) {
@@ -154,7 +161,9 @@ export default function VistaPreviaTabla({
     try {
       const r = await crearReglaCategoriaProveedor({ proveedorId, categoriaProveedor: p.categoriaProveedor, destino: p.destino })
       if ('error' in r) { setErrorRegla(r.error); return }
-      onActualizar()
+      const otras = filasPorRegla(filasVista, { tipo: 'categoria_proveedor', valor: p.categoriaProveedor, destino: p.destino }, categoriasGomarket)
+      setCambios(actual => ({ ...actual, ...otras }))
+      setPropuestasHechas(a => [...a, clavePropuesta(p)])
     } catch {
       setErrorRegla('No se pudo guardar la regla. Probá de nuevo.')
     } finally {
@@ -334,7 +343,7 @@ export default function VistaPreviaTabla({
                     {hayClasificacion && (
                       <td className="px-4 py-2.5">
                         <CeldaCategoria
-                          key={`${f.fila}-${corregidas[f.fila] ? 'c' : 'a'}`}
+                          key={`${f.fila}-${cambios[f.fila]?.origen ?? 'a'}-${cambios[f.fila]?.categoriaId ?? cambios[f.fila]?.grupo ?? ''}`}
                           f={f}
                           proveedorId={proveedorId}
                           categorias={categoriasGomarket}

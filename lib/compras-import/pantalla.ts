@@ -3,7 +3,15 @@
 
 import { detectarFilaEncabezado, elegirHoja, firmaEncabezados, type MapeoColumnas } from './lectura'
 import type { EstadoFila, FilaVistaPrevia } from './vista-previa'
-import type { CategoriaGomarket, ClasificacionFila, DestinoCorreccion } from './clasificacion'
+import {
+  coincidePatron,
+  normalizarCategoriaProveedor,
+  resultadoDeRegla,
+  type CategoriaGomarket,
+  type ClasificacionFila,
+  type DestinoCorreccion,
+  type OpcionClasificacion,
+} from './clasificacion'
 
 /** Hasta 500 filas se muestran todas; por encima, de a páginas (5.10). */
 export const FILAS_POR_PAGINA = 500
@@ -170,32 +178,61 @@ export function filtrarParaRevisar(filas: FilaVistaPrevia[], soloRevisar: boolea
   return soloRevisar ? filas.filter(esParaRevisar) : filas
 }
 
+/** La clasificación que queda al guardar una corrección exacta (igual a la capa 1 de la próxima vista previa) */
+export function clasificacionCorregida(d: DestinoCorreccion, categorias: CategoriaGomarket[]): ClasificacionFila {
+  const categoria = d.categoriaId ? categorias.find(c => c.id === d.categoriaId)?.name ?? null : null
+  return {
+    plataforma: d.plataforma,
+    grupo: d.plataforma === 'gocelular' ? d.grupo : null,
+    categoria: d.plataforma === 'gomarket' ? categoria : null,
+    categoriaId: d.plataforma === 'gomarket' ? d.categoriaId : null,
+    confianza: 100,
+    semaforo: 'verde',
+    origen: 'correccion',
+    capa: 1,
+    opciones: [],
+    motivo: 'Corregida por vos (guardada para la próxima lista de este proveedor)',
+  }
+}
+
+/** Aplica sobre la vista las clasificaciones cambiadas en esta pantalla (fila → clasificación). No modifica las originales. */
+export function aplicarClasificaciones(filas: FilaVistaPrevia[], cambios: Record<number, ClasificacionFila>): FilaVistaPrevia[] {
+  return filas.map(f => (cambios[f.fila] ? { ...f, clasificacion: cambios[f.fila] } : f))
+}
+
 /**
- * Correcciones ya guardadas en esta pantalla (fila → destino) aplicadas sobre
- * la vista: la fila pasa a verde con origen corrección, igual que la verá la
- * próxima vista previa (capa 1). No modifica las filas originales.
+ * Una regla recién creada (patrón o categoría del proveedor) aplicada en la
+ * pantalla, con la misma lógica de la capa 3: no toca las filas que resolvió
+ * una corrección o el catálogo (capas 1 y 2), un patrón no pisa una regla por
+ * categoría del proveedor, y un accesorio no sale en verde fuera de
+ * GoCelular / Addons. Devuelve solo las filas que cambian.
  */
-export function aplicarCorrecciones(
+export function filasPorRegla(
   filas: FilaVistaPrevia[],
-  correcciones: Record<number, DestinoCorreccion>,
+  regla: { tipo: 'patron' | 'categoria_proveedor'; valor: string; destino: DestinoCorreccion },
   categorias: CategoriaGomarket[],
-): FilaVistaPrevia[] {
-  return filas.map(f => {
-    const d = correcciones[f.fila]
-    if (!d) return f
-    const categoria = d.categoriaId ? categorias.find(c => c.id === d.categoriaId)?.name ?? null : null
-    const clasificacion: ClasificacionFila = {
-      plataforma: d.plataforma,
-      grupo: d.plataforma === 'gocelular' ? d.grupo : null,
-      categoria: d.plataforma === 'gomarket' ? categoria : null,
-      categoriaId: d.plataforma === 'gomarket' ? d.categoriaId : null,
-      confianza: 100,
-      semaforo: 'verde',
-      origen: 'correccion',
-      capa: 1,
-      opciones: [],
-      motivo: 'Corregida por vos (guardada para la próxima lista de este proveedor)',
-    }
-    return { ...f, clasificacion }
-  })
+): Record<number, ClasificacionFila> {
+  const d = regla.destino
+  let opcion: OpcionClasificacion
+  if (d.plataforma === 'gomarket') {
+    const cat = categorias.find(c => c.id === d.categoriaId)
+    if (!cat) return {}
+    opcion = { plataforma: 'gomarket', grupo: null, categoriaId: cat.id, categoria: cat.name }
+  } else {
+    if (!d.grupo) return {}
+    opcion = { plataforma: 'gocelular', grupo: d.grupo, categoriaId: null, categoria: null }
+  }
+  const out: Record<number, ClasificacionFila> = {}
+  for (const f of filas) {
+    const c = f.clasificacion
+    if (!c || c.capa === 1 || c.capa === 2) continue
+    if (regla.tipo === 'patron' && c.origen === 'regla_categoria_proveedor') continue
+    const toca = regla.tipo === 'patron'
+      ? coincidePatron(f.descripcion, regla.valor)
+      : normalizarCategoriaProveedor(f.categoriaProveedor) === regla.valor
+    if (!toca) continue
+    const motivo = regla.tipo === 'patron' ? `Regla: todo lo que contiene «${regla.valor}»` : `Regla: lo que este proveedor llama «${f.categoriaProveedor?.trim()}»`
+    out[f.fila] = resultadoDeRegla(f, regla.tipo, opcion, motivo)
+  }
+  return out
 }
