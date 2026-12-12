@@ -60,8 +60,15 @@ export interface EntradaVistaPrevia {
   catalogos: Omit<CatalogosCruce, 'proveedorId'>
   /** compras_precios (se usan las del proveedor) */
   costosActuales: { producto_id: string; proveedor_id: string; precio: number }[]
-  /** producto_id de modelos con bono vigente, por empezar o por vencer */
+  /** producto_id de modelos con candado por bono (productosConBonoNoTerminado) */
   productosConBono: string[]
+  /**
+   * compras_precios_historial de ESTE proveedor escrito por importaciones
+   * (importacion_id no nulo): el costo que efectivamente dejó cada una. El más
+   * reciente por producto es "el costo que dejó la última importación"
+   * (para el aviso "costo cargado a mano").
+   */
+  costosDejadosPorImportacion: { producto_id: string | null; costo_nuevo: number; created_at: string }[]
   tolerancia?: Tolerancia
 }
 
@@ -170,6 +177,7 @@ function vacia(errorGeneral: string): VistaPrevia {
 
 function validarEntrada(e: EntradaVistaPrevia): string | null {
   if (!Array.isArray(e.filas)) return 'No llegaron filas'
+  if (!Array.isArray(e.costosDejadosPorImportacion)) return 'Falta el historial de costos de importación'
   if (e.filas.length > LIMITE_FILAS) return `La lista tiene ${e.filas.length} filas y el máximo es ${LIMITE_FILAS}`
   if (typeof e.proveedorId !== 'string' || e.proveedorId === '') return 'Falta el proveedor'
   if (e.perfil.moneda !== 'ARS' && e.perfil.moneda !== 'USD') return 'Moneda inválida en el perfil'
@@ -238,10 +246,13 @@ export function armarVistaPrevia(e: EntradaVistaPrevia): VistaPrevia {
     e.costosActuales.filter(c => c.proveedor_id === e.proveedorId).map(c => [c.producto_id, Number(c.precio)]),
   )
   const conBono = new Set(e.productosConBono)
-  const dejadoPorImportacion = new Map<string, number>()
-  for (const a of idx.anterior.values()) {
-    if (!a.producto_id || a.costo_pesos === null || a.costo_pesos === undefined) continue
-    dejadoPorImportacion.set(a.producto_id, Math.max(dejadoPorImportacion.get(a.producto_id) ?? -Infinity, Number(a.costo_pesos)))
+  // Solo lo que una importación escribió de verdad (historial), no el costo de
+  // cualquier fila anterior: una fila con error o sin tilde no escribió nada.
+  const dejado = new Map<string, { costo: number; fecha: string }>()
+  for (const h of e.costosDejadosPorImportacion) {
+    if (!h.producto_id) continue
+    const actual = dejado.get(h.producto_id)
+    if (!actual || h.created_at > actual.fecha) dejado.set(h.producto_id, { costo: Number(h.costo_nuevo), fecha: h.created_at })
   }
 
   const filas: FilaVistaPrevia[] = []
@@ -277,7 +288,7 @@ export function armarVistaPrevia(e: EntradaVistaPrevia): VistaPrevia {
         productoId,
         anterior,
         costoActual: actual,
-        costoDejadoPorImportacion: productoId ? dejadoPorImportacion.get(productoId) ?? null : null,
+        costoDejadoPorImportacion: productoId ? dejado.get(productoId)?.costo ?? null : null,
         conBono: tieneBono,
         tolerancia: tol,
       })

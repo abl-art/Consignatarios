@@ -125,6 +125,20 @@ describe('previsualizarLista', () => {
     expect(r.avisosCarga).toEqual([])
   })
 
+  it('11: "costo cargado a mano" sale de lo que escribió la importación (compras_precios_historial del proveedor)', async () => {
+    estado.respuestas.compras_productos = { data: [{ id: 'p1', codigo: 'A-1', nombre: 'Cable', plataforma: 'gocelular' }], error: null }
+    estado.respuestas.compras_precios = { data: [{ producto_id: 'p1', proveedor_id: PROV, precio: 90 }], error: null }
+    estado.respuestas.compras_importaciones = { data: [{ id: 'i1', aplicada_at: '2026-12-01T00:00:00Z', estado: 'aplicada' }], error: null }
+    estado.respuestas.compras_importacion_filas = { data: [{ importacion_id: 'i1', clave_comparacion: 'A1', producto_id: 'p1', precio_original: 100, moneda: 'ARS', incluye_iva: false, alicuota_iva: 21, cotizacion: null, costo_pesos: 100 }], error: null }
+    estado.respuestas.compras_precios_historial = { data: [{ producto_id: 'p1', costo_nuevo: 100, created_at: '2026-12-01T00:00:00Z' }], error: null }
+    const r = await previsualizarLista(entrada())
+    if ('error' in r) throw new Error(r.error)
+    expect(r.vista.filas[0]).toMatchObject({ estado: 'sin_cambios', costoCargadoAMano: true })
+    const hist = estado.llamadas.filter(l => l.tabla === 'compras_precios_historial')
+    expect(hist.some(l => l.metodo === 'eq' && l.args[0] === 'proveedor_id' && l.args[1] === PROV)).toBe(true)
+    expect(hist.some(l => l.metodo === 'not' && l.args[0] === 'importacion_id')).toBe(true)
+  })
+
   it('un error de una tabla existente no se disimula: mensaje genérico', async () => {
     estado.respuestas.compras_productos = { data: null, error: { message: 'timeout' } }
     expect(await previsualizarLista(entrada())).toEqual({ error: 'No se pudo armar la vista previa. Probá de nuevo en un rato.' })

@@ -64,7 +64,7 @@ export interface EntradaComparacion {
   anterior: FilaAnterior | null
   /** compras_precios.precio para (producto, proveedor) */
   costoActual: number | null
-  /** El costo de modelo que dejó la última importación (máx. costo_pesos de sus colores en la lista anterior) */
+  /** El costo de modelo que escribió la última importación que lo tocó (compras_precios_historial) */
   costoDejadoPorImportacion: number | null
   conBono: boolean
   tolerancia: Tolerancia

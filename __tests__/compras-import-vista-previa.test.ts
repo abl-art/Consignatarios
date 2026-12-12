@@ -50,6 +50,10 @@ function entradaBase(filas: EntradaVistaPrevia['filas'], p: Partial<EntradaVista
       { producto_id: 'p-cable', proveedor_id: OTRO, precio: 3000 },
     ],
     productosConBono: [],
+    costosDejadosPorImportacion: [
+      { producto_id: 'p-a36', costo_nuevo: 412000, created_at: APLICADA },
+      { producto_id: 'p-g35', costo_nuevo: 150000, created_at: APLICADA },
+    ],
     ...p,
   }
 }
@@ -196,6 +200,7 @@ describe('armarVistaPrevia: otros casos', () => {
     })
     e.catalogos.filasAnteriores = [ant('SMA366BZKAARO', 'p-a36', 300, { moneda: 'USD', cotizacion: 1100, costo_pesos: 330000 })]
     e.costosActuales = [{ producto_id: 'p-a36', proveedor_id: SYNA, precio: 330000 }]
+    e.costosDejadosPorImportacion = [{ producto_id: 'p-a36', costo_nuevo: 330000, created_at: APLICADA }]
     const vp = armarVistaPrevia(e)
     expect(vp.filas[0]).toMatchObject({ estado: 'sin_cambios', precio: { neto: 300, costoPesos: 345000 }, costoCargadoAMano: false })
     expect(vp.avisos).toEqual([{
@@ -312,5 +317,33 @@ describe('correcciones de la revisión: código de modelo + columna Color (7)', 
     const e = entradaBase([fila(2, 'A35', 'Galaxy A35', 300000, 'azul ')])
     e.catalogos.equivalencias = [{ proveedor_id: SYNA, clave_proveedor: 'A35|AZUL', producto_id: 'p-g35', sku_color: null }]
     expect(armarVistaPrevia(e).filas[0].cruce).toMatchObject({ nivel: 'seguro', paso: '1_equivalencia', productoId: 'p-g35' })
+  })
+})
+
+describe('correcciones de la revisión: costo que dejó la importación (11)', () => {
+  const fila = (n: number, codigo: unknown, precio: unknown) => ({
+    fila: n, codigo, descripcion: 'A36', precio, marca: null, ean: null, color: null, alicuota_iva: null,
+    categoria_proveedor: null, original: {},
+  })
+  it('una fila anterior que NO escribió costo (Lavanda en error, 430.000) no cuenta: no avisa "costo cargado a mano"', () => {
+    const e = entradaBase([fila(2, 'SM-A366BZKAARO', 412000)])
+    e.catalogos.filasAnteriores = [ant('SMA366BZKAARO', 'p-a36', 412000), ant('SMA366BLVAARO', 'p-a36', 430000)]
+    e.costosActuales = [{ producto_id: 'p-a36', proveedor_id: SYNA, precio: 412000 }]
+    // el historial dice que la importación escribió 412.000
+    const vp = armarVistaPrevia(e)
+    expect(vp.filas[0]).toMatchObject({ costoCargadoAMano: false })
+    expect(vp.filas[0].avisos).not.toContain('costo cargado a mano')
+  })
+  it('vale la escritura más reciente del historial del producto', () => {
+    const e = entradaBase([fila(2, 'SM-A366BZKAARO', 412000)], {
+      costosDejadosPorImportacion: [
+        { producto_id: 'p-a36', costo_nuevo: 400000, created_at: '2026-11-01T00:00:00Z' },
+        { producto_id: 'p-a36', costo_nuevo: 412000, created_at: '2026-12-03T00:00:00Z' },
+      ],
+    })
+    e.costosActuales = [{ producto_id: 'p-a36', proveedor_id: SYNA, precio: 412000 }]
+    expect(armarVistaPrevia(e).filas[0].costoCargadoAMano).toBe(false)
+    e.costosActuales = [{ producto_id: 'p-a36', proveedor_id: SYNA, precio: 400000 }]
+    expect(armarVistaPrevia(e).filas[0].costoCargadoAMano).toBe(true)
   })
 })

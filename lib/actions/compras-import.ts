@@ -269,7 +269,7 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
     const { data: prov, error: errProv } = await supabase.from('compras_proveedores').select('id').eq('id', e.proveedorId).maybeSingle()
     if (errProv || !prov) return { error: 'El proveedor no existe' }
 
-    const [productos, precios, equivalencias, extra, anteriores, replica, bonos] = await Promise.all([
+    const [productos, precios, equivalencias, extra, anteriores, replica, bonos, historial] = await Promise.all([
       leerTodo<ProductoRow>((a, b) => supabase.from('compras_productos').select('id, codigo, nombre, plataforma').order('id').range(a, b)),
       leerTodo<{ producto_id: string; proveedor_id: string; precio: number }>((a, b) =>
         supabase.from('compras_precios').select('producto_id, proveedor_id, precio').order('id').range(a, b),
@@ -299,12 +299,23 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
         console.error('[compras-import] bonos:', err instanceof Error ? err.message : 'error')
         return undefined
       }),
+      // Lo que cada importación escribió en compras_precios (para "costo cargado a mano")
+      leerTodo<{ producto_id: string | null; costo_nuevo: number; created_at: string }>((a, b) =>
+        supabase
+          .from('compras_precios_historial')
+          .select('producto_id, costo_nuevo, created_at')
+          .eq('proveedor_id', e.proveedorId)
+          .not('importacion_id', 'is', null)
+          .order('id')
+          .range(a, b),
+      ),
     ])
 
     if (productos.error) throw new Error(`compras_productos: ${productos.error.message}`)
     if (precios.error) throw new Error(`compras_precios: ${precios.error.message}`)
     const eqs = tablaNueva(equivalencias, 'compras_equivalencias', faltantes)
     const claves = tablaNueva(extra, 'compras_producto_extra', faltantes)
+    const dejados = tablaNueva(historial, 'compras_precios_historial', faltantes)
 
     if (faltantes.size) avisosCarga.push(AVISO_TABLAS_FALTANTES)
     if (replica === undefined) {
@@ -339,6 +350,7 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
       },
       costosActuales: precios.data.map(p => ({ ...p, precio: Number(p.precio) })),
       productosConBono: conBono,
+      costosDejadosPorImportacion: dejados.map(h => ({ ...h, costo_nuevo: Number(h.costo_nuevo) })),
     })
 
     const porId = new Map(catalogoProductos.map(p => [p.id, p]))
