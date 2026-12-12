@@ -171,8 +171,9 @@ function texto(c: unknown): string | null {
 /**
  * Filas de datos debajo del encabezado. Se ignoran:
  * - vacías (sin registro);
- * - sección: una sola celda con texto no numérico y sin precio → su texto pasa a
- *   ser la categoría del proveedor de las filas siguientes;
+ * - sección: una sola celda con texto no numérico y sin precio, fuera de la
+ *   columna de descripción → su texto pasa a ser la categoría del proveedor de
+ *   las filas siguientes (texto solo en la descripción = producto sin precio);
  * - totales: la primera celda con texto empieza con "total"/"subtotal".
  */
 export function extraerFilas(
@@ -203,7 +204,11 @@ export function extraerFilas(
       ignoradas.push({ fila: i + 1, motivo: 'total' })
       continue
     }
-    if (noVacias.length === 1 && typeof primera === 'string' && !pareceNumero(primera) && celda(row, 'precio') === null) {
+    // Sección: una sola celda de texto, sin precio, que NO está en la columna de
+    // descripción. Un texto solo en la descripción es un producto sin precio
+    // (sale "Con error: Precio vacío"): mejor una fila de más que un producto perdido.
+    const enDescripcion = columnas.descripcion !== undefined && noVacias[0].j === columnas.descripcion
+    if (noVacias.length === 1 && typeof primera === 'string' && !pareceNumero(primera) && celda(row, 'precio') === null && !enDescripcion) {
       seccion = texto(primera)
       ignoradas.push({ fila: i + 1, motivo: 'seccion' })
       continue

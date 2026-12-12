@@ -134,3 +134,19 @@ describe('extraerFilas', () => {
     expect(extraerFilas(m, 0, { codigo: 0, descripcion: 1, precio: 2 }).filas).toHaveLength(LIMITE_FILAS)
   })
 })
+
+describe('correcciones de la revisión: sección vs. producto sin precio (8)', () => {
+  const mapeo = { codigo: 0, descripcion: 1, precio: 2 }
+  it('texto solo en la columna de DESCRIPCIÓN con precio vacío es un producto (Precio vacío), no una sección', () => {
+    const m = [['Código', 'Descripción', 'Precio'], ['SECCIÓN', null, null], [null, 'Lavarropas 8kg', null], ['H1', 'Heladera', 1000]]
+    const r = extraerFilas(m, 0, mapeo)
+    expect(r.ignoradas).toEqual([{ fila: 2, motivo: 'seccion' }])
+    expect(r.filas.map(f => f.descripcion)).toEqual(['Lavarropas 8kg', 'Heladera'])
+    expect(r.filas[1].categoria_proveedor).toBe('SECCIÓN')
+  })
+  it('si la descripción es la primera columna, el texto solo en ella también es producto', () => {
+    const r = extraerFilas([['Descripción', 'Precio'], ['Lavarropas 8kg', null]], 0, { descripcion: 0, precio: 1 })
+    expect(r.filas).toHaveLength(1)
+    expect(r.ignoradas).toEqual([])
+  })
+})
