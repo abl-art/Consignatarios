@@ -222,7 +222,7 @@ Protección: si dos productos distintos del catálogo terminan con la misma clav
 | Orden | Cómo cruza | Resultado |
 |---|---|---|
 | 1 | Equivalencia guardada: *este proveedor + este código = este producto nuestro* | Seguro |
-| 2 | EAN contra `device_model_skus.ean` y `commerce_skus.ean` de la réplica | Seguro |
+| 2 | EAN contra `device_model_skus.ean` y `commerce_skus.ean` de la réplica (el EAN de la réplica se normaliza igual que el de la lista; un SKU de `commerce_skus` solo se une con productos de plataforma GoMarket por SKU exacto) | Seguro |
 | 3 | Código exacto contra `device_model_skus.sku` (SKU de color de GoCelular) → su modelo → nuestro producto | Seguro |
 | 4 | Código exacto contra `commerce_skus.sku` / `compras_productos.codigo`, **solo si este mismo proveedor ya vende ese producto** (ya tiene fila en `compras_precios` para ese producto y este proveedor) | Seguro |
 | 4' | El mismo cruce por código exacto, pero el producto **no** lo vende este proveedor | **Sugerido**: "¿es este?", con el nombre de los dos lados; si los nombres no se parecen, además avisa "los nombres no se parecen". Al confirmarlo queda como equivalencia (paso 1) |
@@ -233,7 +233,7 @@ Protección: si dos productos distintos del catálogo terminan con la misma clav
 
 **Por qué el paso 4 está acotado al proveedor.** Un código solo tiene significado dentro de su proveedor: el "1001" de un proveedor (un cable) y el "1001" de otro (un cargador) no son el mismo producto. `compras_productos.codigo` no es único ni está ligado a un proveedor **[Código: `agregarProducto` en `lib/actions/compras.ts` inserta `codigo` sin chequeo; Relevamiento: 5 repetidos]**, y `setPrecio` hace upsert por `producto_id, proveedor_id` **[Código: `lib/actions/compras.ts`]**: un cruce suelto por código corto crearía o pisaría el costo de ese producto para este proveedor. Con la regla de arriba, un código de otro proveedor nunca escribe un costo sin que lo confirmes.
 
-El paso 3 necesita ir del modelo de Pedro a nuestro producto. Hoy eso se hace por código igual a `model_code` y, si no, por nombre **[Código: `mapearProductosTienda` en `lib/gocelular-prices.ts`]**. Se reutiliza esa misma lógica.
+El paso 3 necesita ir del modelo de Pedro a nuestro producto. Hoy eso se hace por código igual a `model_code` y, si no, por nombre **[Código: `mapearProductosTienda` en `lib/gocelular-prices.ts`]**. Se reutiliza esa misma lógica. Esa función le da el modelo al primer producto que lo reclama; en el cruce, si dos productos del catálogo reclaman el mismo modelo (códigos repetidos), las filas que llegan a ese modelo quedan **ambiguas**.
 
 Cada vez que confirmás un cruce (incluidos los sugeridos y los que corregís a mano) se guarda en `compras_equivalencias` (`proveedor_id`, clave del proveedor, `producto_id`, SKU de color si aplica). Es la única tabla nuestra que guarda el SKU de color de un producto existente; los colores en sí se leen de la réplica (5.8 a). Esto resuelve el problema señalado en el relevamiento: hoy no hay mapeo entre nuestro código de celular (`SAM-A36-256`) y el SKU del proveedor. La segunda lista del mismo proveedor ya cruza sola.
 

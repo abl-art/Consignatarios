@@ -16,7 +16,7 @@
 
 import { normalizarModelo } from '@/lib/inventario-indicadores'
 import { mapearProductosTienda } from '@/lib/gocelular-prices'
-import { claveComparacion } from './normalizacion'
+import { claveComparacion, normalizarEan } from './normalizacion'
 import type { EquivalenciaRow, FilaAnterior } from './tipos'
 
 /** compras_productos + ids de proveedor que tienen fila en compras_precios para ese producto */
@@ -174,33 +174,52 @@ export function prepararIndicesCruce(c: CatalogosCruce): IndicesCruce {
 
   // Modelo de Pedro → nuestro producto: misma lógica que la publicación de
   // precios (codigo == model_code, si no por nombre normalizado).
-  const { mapeadas } = mapearProductosTienda(
-    c.productos.filter(p => p.plataforma !== 'gomarket').map(p => ({ codigo: p.codigo, nombre: p.nombre, id: p.id })),
-    c.modelosReplica.map(m => ({ store_product_id: m.model_code, model_code: m.model_code, display_name: m.name })),
-  )
-  const productoDeModelo = new Map(mapeadas.map(x => [x.producto.model_code as string, x.fila.id]))
+  // mapearProductosTienda le da cada modelo al PRIMER producto que lo reclama;
+  // con códigos repetidos en el catálogo eso elegiría al azar. Se vuelve a
+  // pasar con los productos que quedaron sin mapear: si alguno reclama un
+  // modelo ya tomado, ese modelo queda con dos productos (→ ambiguo).
+  const modelos = c.modelosReplica.map(m => ({ store_product_id: m.model_code, model_code: m.model_code, display_name: m.name }))
+  const productosDeModelo = new Map<string, Set<string>>()
+  let resto = c.productos.filter(p => p.plataforma !== 'gomarket').map(p => ({ codigo: p.codigo, nombre: p.nombre, id: p.id }))
+  while (resto.length && modelos.length) {
+    const { mapeadas, sinMapear } = mapearProductosTienda(resto, modelos)
+    if (mapeadas.length === 0) break
+    for (const x of mapeadas) agregar(productosDeModelo, x.producto.model_code, x.fila.id)
+    resto = sinMapear
+  }
 
+  // EAN de la réplica con la misma normalización que el de la lista (UPC 12 → 13)
+  const eanReplica = (v: string | null) => (v ? normalizarEan(v).ean : null)
   const porEan = new Map<string, Map<string, string | null>>()
   const porSkuColor = new Map<string, Map<string, string>>()
   for (const s of c.skusColorReplica) {
-    const pid = productoDeModelo.get(s.model_code)
-    if (!pid) continue
+    const pids = productosDeModelo.get(s.model_code)
+    if (!pids) continue
     const k = claveComparacion(s.sku)
     const m = porSkuColor.get(k) ?? new Map<string, string>()
-    m.set(pid, s.sku)
+    for (const pid of pids) m.set(pid, s.sku)
     porSkuColor.set(k, m)
-    if (s.ean) {
-      const e = porEan.get(s.ean) ?? new Map<string, string | null>()
-      e.set(pid, s.sku)
-      porEan.set(s.ean, e)
+    const ean = eanReplica(s.ean)
+    if (ean) {
+      const e = porEan.get(ean) ?? new Map<string, string | null>()
+      for (const pid of pids) e.set(pid, s.sku)
+      porEan.set(ean, e)
     }
   }
+  // commerce_skus es de GoMarket: une solo con productos de GoMarket y por SKU
+  // exacto (sin la clave de comparación, que quita ceros y guiones y juntaría
+  // el "001001" de GoMarket con el "1001" de otro proveedor).
+  const gomarketPorSku = new Map<string, Set<string>>()
+  for (const p of c.productos) {
+    if (p.plataforma === 'gomarket' && p.codigo) agregar(gomarketPorSku, p.codigo.trim().toUpperCase(), p.id)
+  }
   for (const s of c.skusComercioReplica) {
-    if (!s.ean) continue
-    for (const pid of porCodigo.get(claveComparacion(s.sku)) ?? []) {
-      const e = porEan.get(s.ean) ?? new Map<string, string | null>()
+    const ean = eanReplica(s.ean)
+    if (!ean) continue
+    for (const pid of gomarketPorSku.get(s.sku.trim().toUpperCase()) ?? []) {
+      const e = porEan.get(ean) ?? new Map<string, string | null>()
       if (!e.has(pid)) e.set(pid, null)
-      porEan.set(s.ean, e)
+      porEan.set(ean, e)
     }
   }
 

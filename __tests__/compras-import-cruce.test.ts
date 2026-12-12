@@ -197,3 +197,42 @@ describe('claveModelo / nombresSeParecen / listaAnteriorPorClave', () => {
     expect(m.has('B')).toBe(false)
   })
 })
+
+describe('correcciones de la revisión', () => {
+  it('5: el SKU de commerce_skus solo une con productos de GoMarket por SKU exacto (no "001001" con el "1001" de otro)', () => {
+    const cable = { id: 'p-cable', codigo: '1001', nombre: 'Cable USB-C', plataforma: 'gocelular', proveedores: [PROV_A] }
+    const idx = prepararIndicesCruce(catalogos({
+      productos: [cable],
+      skusComercioReplica: [{ sku: '001001', ean: '4006381333931' }],
+    }))
+    const r = cruzarFila(fila({ clave: 'HEL300', codigo: 'HEL-300', ean: '4006381333931', descripcion: 'Heladera' }), idx)
+    expect(r.nivel).not.toBe('seguro')
+    expect(r.productoId).toBeNull()
+  })
+  it('5: un producto de GoMarket con código que solo coincide por clave (sin ceros/guiones) tampoco cruza seguro', () => {
+    const gm = { id: 'g1', codigo: '1001', nombre: 'Heladera', plataforma: 'gomarket', proveedores: [] }
+    const idx = prepararIndicesCruce(catalogos({ productos: [gm], skusComercioReplica: [{ sku: '001001', ean: '4006381333931' }] }))
+    expect(cruzarFila(fila({ clave: 'HEL300', codigo: 'HEL-300', ean: '4006381333931' }), idx).productoId).toBeNull()
+  })
+  it('6: dos productos con el mismo código que reclaman el mismo modelo → ambiguo (no el primero)', () => {
+    const p1 = { id: 'p1', codigo: 'SAM-A36', nombre: 'Samsung A36', plataforma: 'gocelular', proveedores: [PROV_B] }
+    const p2 = { id: 'p2', codigo: 'SAM-A36', nombre: 'Samsung A36 (dup)', plataforma: 'gocelular', proveedores: [PROV_B] }
+    const idx = prepararIndicesCruce(catalogos({
+      productos: [p1, p2],
+      modelosReplica: [{ model_code: 'SAM-A36', name: 'Samsung Galaxy A36' }],
+      skusColorReplica: [{ sku: 'SM-A366BZKAARO', ean: '7790895000782', model_code: 'SAM-A36' }],
+    }))
+    const r = cruzarFila(fila({ clave: 'SMA366BZKAARO', codigo: 'SM-A366BZKAARO' }), idx)
+    expect(r).toMatchObject({ nivel: 'ambiguo', productoId: null })
+    expect(r.candidatos.sort()).toEqual(['p1', 'p2'])
+    expect(cruzarFila(fila({ clave: 'Z', codigo: 'Z', ean: '7790895000782' }), idx).nivel).toBe('ambiguo')
+  })
+  it('13: el EAN de la réplica se normaliza igual que el de la lista (UPC de 12 → 13)', () => {
+    const idx = prepararIndicesCruce(catalogos({
+      productos: [a36],
+      modelosReplica: [{ model_code: 'SAM-A36-256', name: 'Samsung Galaxy A36 256GB' }],
+      skusColorReplica: [{ sku: 'SM-A366BZKAARO', ean: '012345678905', model_code: 'SAM-A36-256' }],
+    }))
+    expect(cruzarFila(fila({ clave: 'Z', codigo: 'Z', ean: '0012345678905' }), idx)).toMatchObject({ nivel: 'seguro', paso: '2_ean', productoId: 'p-a36' })
+  })
+})
