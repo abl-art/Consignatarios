@@ -4,7 +4,7 @@
 // comprado crea producto (desde el 12/12/2026) y kits sin compras_productos, doble confirmación, falla a mitad, nunca
 // compras_precios, y la segunda lista comparada contra la primera.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { crearSupabaseFalso, UNICAS_IMPORTAR } from './helpers/supabase-falso'
+import { crearSupabaseFalso, PARCIALES_IMPORTAR, UNICAS_IMPORTAR } from './helpers/supabase-falso'
 
 const { falso, requierePermiso, getUsuarioActual } = vi.hoisted(() => ({
   falso: { actual: null as unknown as ReturnType<typeof crearSupabaseFalso> },
@@ -20,7 +20,7 @@ vi.mock('@/lib/gocelular', () => ({
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (f: unknown) => f }))
 
-falso.actual = crearSupabaseFalso(UNICAS_IMPORTAR)
+falso.actual = crearSupabaseFalso(UNICAS_IMPORTAR, PARCIALES_IMPORTAR)
 
 import { confirmarImportacion, previsualizarLista, getHistorialImportaciones, getAltasPendientes } from '@/lib/actions/compras-import'
 import { huellaVista, type DecisionFila } from '@/lib/compras-import/confirmacion'
@@ -255,7 +255,9 @@ describe('listas grandes (revisión I4)', () => {
     expect(escrituras('compras_producto_extra')).toHaveLength(1)
     // candado + ligar
     expect(escrituras('compras_altas').length).toBeLessThanOrEqual(2)
-    expect(sb().llamadas.length).toBeLessThan(40)
+    // Paso 5a: la nota (7c) suma unas 11 consultas fijas, no por producto
+    expect(sb().llamadas.filter(l => !l.tabla.startsWith('compras_nota')).length).toBeLessThan(40)
+    expect(sb().llamadas.filter(l => l.tabla.startsWith('compras_nota')).length).toBeLessThan(15)
   })
 
   it('ningún .in() manda la lista entera de SKU (tandas): con 250 productos nuevos, de a 100 como máximo', async () => {
@@ -508,6 +510,86 @@ describe('a medias con decisiones distintas (revisión C1, I1, I2)', () => {
       expect(conProducto).toHaveLength(1)
     }
     expect(filasDe('compras_productos').map(p => p.codigo).sort()).toEqual(['CAB-1', 'CAR-1'])
+  })
+})
+
+describe('confirmarImportacion: nota de pedido (paso 5a)', () => {
+  it('con cantidades: devuelve la nota con los ítems y deja la importación aplicada', async () => {
+    const r = await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 }), d(5, { cantidad: 3 }), d(3, { tildada: true })])
+    expect(r).toMatchObject({ ok: true, repetida: false })
+    if (!('ok' in r)) return
+    expect(filasDe('compras_importaciones')[0].estado).toBe('aplicada')
+    const notas = filasDe('compras_notas')
+    expect(notas.map(n => [n.plataforma, n.estado, n.proveedor_id]).sort()).toEqual([['gocelular', 'abierta', PROV], ['gomarket', 'abierta', PROV]])
+    const gc = notas.find(n => n.plataforma === 'gocelular')!
+    const gm = notas.find(n => n.plataforma === 'gomarket')!
+    // El cable (producto nuevo) y el kit (alta pendiente, sin producto) van a GoCelular; la heladera a GoMarket
+    expect(r.nota?.notas.map(n => [n.plataforma, n.items, n.unidades]).sort()).toEqual([['gocelular', 2, 13], ['gomarket', 1, 2]])
+    const items = filasDe('compras_nota_items')
+    const cable = filasDe('compras_productos').find(p => p.codigo === 'CAB-1')!
+    expect(items.find(i => i.codigo === 'CAB-1')).toMatchObject({ nota_id: gc.id, producto_id: cable.id, cantidad: 10, precio: 3500, importacion_id: r.importacionId, fila_numero: 2 })
+    expect(items.find(i => i.codigo === 'KS-MOTO-G06')).toMatchObject({ nota_id: gc.id, producto_id: null, cantidad: 3, nombre: 'Kit de Seguridad Moto G06' })
+    expect(items.find(i => i.codigo === 'PH-HL300')).toMatchObject({ nota_id: gm.id, cantidad: 2, precio: 650000 })
+    // La fila tildada sin cantidad no va a la nota
+    expect(items.some(i => i.codigo === 'FUN-1')).toBe(false)
+    expect(filasDe('compras_nota_eventos')).toHaveLength(3)
+  })
+
+  it('si falla la escritura de la nota: la importación NO queda aplicada y el reintento la completa sin duplicar', async () => {
+    const dec = [d(4, { cantidad: 2 })]
+    sb().fallarUnaVez('compras_nota_eventos', 'upsert')
+    const r1 = await confirmar(dec)
+    expect(r1).toMatchObject({ error: expect.stringMatching(/quedó sin terminar/) })
+    expect(filasDe('compras_importaciones')[0].estado).toBe('previsualizada')
+    const r2 = await confirmar(dec)
+    expect(r2).toMatchObject({ ok: true, repetida: false })
+    expect(filasDe('compras_importaciones')[0].estado).toBe('aplicada')
+    expect(filasDe('compras_notas')).toHaveLength(1)
+    expect(filasDe('compras_nota_items').map(i => i.cantidad)).toEqual([2])
+  })
+
+  it('«repetida» (BGH: aplicada antes de que existiera la nota): la completa una sola vez; la tercera no cambia nada', async () => {
+    const dec = [d(2, { cantidad: 50 }), d(4, { cantidad: 100 }), d(6, { cantidad: 20 })]
+    const r1 = await confirmar(dec)
+    expect(r1).toMatchObject({ ok: true })
+    // Como quedó la importación de BGH: aplicada, sin nota
+    for (const t of ['compras_notas', 'compras_nota_items', 'compras_nota_eventos']) sb().db[t] = []
+    const r2 = await confirmar(dec)
+    expect(r2).toMatchObject({ ok: true, repetida: true })
+    if (!('ok' in r2)) return
+    expect(r2.nota?.notas.map(n => [n.plataforma, n.items, n.unidades]).sort()).toEqual([['gocelular', 2, 70], ['gomarket', 1, 100]])
+    expect(filasDe('compras_nota_items').map(i => i.cantidad).sort((a, b) => Number(a) - Number(b))).toEqual([20, 50, 100])
+    const antes = escrituras().length
+    const r3 = await confirmar(dec)
+    expect(r3).toMatchObject({ ok: true, repetida: true })
+    expect(escrituras().length).toBe(antes)
+    expect(filasDe('compras_nota_items').map(i => i.cantidad).sort((a, b) => Number(a) - Number(b))).toEqual([20, 50, 100])
+    expect(filasDe('compras_nota_eventos')).toHaveLength(3)
+    expect(filasDe('compras_importaciones')).toHaveLength(1)
+  })
+
+  it('«repetida» con la nota que falla: devuelve igual la repetida, sin nota y con aviso', async () => {
+    const dec = [d(4, { cantidad: 2 })]
+    await confirmar(dec)
+    for (const t of ['compras_notas', 'compras_nota_items', 'compras_nota_eventos']) sb().db[t] = []
+    sb().fallarUnaVez('compras_notas', 'insert')
+    const r = await confirmar(dec)
+    expect(r).toMatchObject({ ok: true, repetida: true, nota: null })
+    if (!('ok' in r)) return
+    expect(r.avisos).toContain('No se pudieron sumar las cantidades a la nota: volvé a confirmar.')
+    const r2 = await confirmar(dec)
+    expect(r2).toMatchObject({ ok: true, repetida: true, avisos: [] })
+    expect(filasDe('compras_nota_items').map(i => i.cantidad)).toEqual([2])
+  })
+
+  it('sin cantidades: nota null y no se crea ninguna nota', async () => {
+    const r = await confirmar([d(2, { tildada: true }), d(3, { cantidad: 0, tildada: true })])
+    expect(r).toMatchObject({ ok: true, nota: null })
+    expect(filasDe('compras_notas')).toEqual([])
+    expect(escrituras('compras_nota_eventos')).toEqual([])
+    // Y la repetida tampoco
+    expect(await confirmar([d(2, { tildada: true }), d(3, { cantidad: 0, tildada: true })])).toMatchObject({ ok: true, repetida: true, nota: null })
+    expect(filasDe('compras_notas')).toEqual([])
   })
 })
 
