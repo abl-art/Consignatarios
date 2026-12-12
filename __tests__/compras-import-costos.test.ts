@@ -195,3 +195,43 @@ describe('lineasCostos (resumen «Vas a:» y resultado)', () => {
     expect([...lineasCostos(resumen, 'antes'), ...lineasCostos(resumen, 'despues')].join(' ')).not.toMatch(/c[oó]digo/i)
   })
 })
+
+import { huellaVista } from '@/lib/compras-import/confirmacion'
+import { filaHistorialCosto, filaPrecioCosto, idHistorialCosto } from '@/lib/compras-import/escritura'
+
+describe('huellaVista con costos (flag encendido)', () => {
+  const filas = [fila(2, { cruce: seguro('p-1'), estado: 'cambiado' })]
+  it('sin modelos es la huella de siempre (flag apagado: comportamiento idéntico)', () => {
+    expect(huellaVista(filas, undefined)).toBe(huellaVista(filas))
+  })
+  it('con modelos cambia si cambia el costo actual, el nuevo, si cambia o el bono', () => {
+    const h = huellaVista(filas, [modelo('p-1')])
+    expect(h).not.toBe(huellaVista(filas))
+    expect(huellaVista(filas, [modelo('p-1')])).toBe(h)
+    expect(huellaVista(filas, [modelo('p-1', { costoActual: 101 })])).not.toBe(h)
+    expect(huellaVista(filas, [modelo('p-1', { costoNuevo: 111 })])).not.toBe(h)
+    expect(huellaVista(filas, [modelo('p-1', { cambia: false })])).not.toBe(h)
+    expect(huellaVista(filas, [modelo('p-1', { conBono: true })])).not.toBe(h)
+  })
+})
+
+describe('filas que escribe el paso 3b', () => {
+  it('compras_precios: exactamente la forma de setPrecio (producto_id, proveedor_id, precio, plazo, created_at)', () => {
+    expect(filaPrecioCosto({ productoId: 'p-1', proveedorId: 'v-1', precio: 415000, plazo: '30 días', ahora: '2026-12-12T10:00:00.000Z' })).toEqual({
+      producto_id: 'p-1', proveedor_id: 'v-1', precio: 415000, plazo: '30 días', created_at: '2026-12-12T10:00:00.000Z',
+    })
+  })
+  it('historial: id determinístico por importación + producto (un reintento no duplica)', () => {
+    const a = idHistorialCosto('imp-1', 'p-1')
+    expect(idHistorialCosto('imp-1', 'p-1')).toBe(a)
+    expect(idHistorialCosto('imp-2', 'p-1')).not.toBe(a)
+    expect(idHistorialCosto('imp-1', 'p-2')).not.toBe(a)
+    expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(
+      filaHistorialCosto({ importacionId: 'imp-1', productoId: 'p-1', proveedorId: 'v-1', costoAnterior: 412000, costoNuevo: 415000, porcentaje: 0.73, usuario: 'u@x', ahora: 'T' }),
+    ).toEqual({
+      id: a, producto_id: 'p-1', proveedor_id: 'v-1', costo_anterior: 412000, costo_nuevo: 415000, porcentaje: 0.73,
+      importacion_id: 'imp-1', origen: 'importador', usuario: 'u@x', created_at: 'T',
+    })
+  })
+})

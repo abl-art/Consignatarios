@@ -319,6 +319,44 @@ export function filaAlta(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Paso 3b: costos (flag COMPRAS_IMPORT_APLICAR_COSTOS)
+// ---------------------------------------------------------------------------
+
+/** Una fila de historial por importación + modelo: la clave primaria es el candado del reintento. */
+export function idHistorialCosto(importacionId: string, productoId: string): string {
+  return uuidDe(`historial_costo|${importacionId}|${productoId}`)
+}
+
+/** compras_precios con la MISMA forma que setPrecio (lib/actions/compras.ts): upsert por producto_id,proveedor_id y created_at refrescado. */
+export function filaPrecioCosto(x: { productoId: string; proveedorId: string; precio: number; plazo: string; ahora: string }) {
+  return { producto_id: x.productoId, proveedor_id: x.proveedorId, precio: x.precio, plazo: x.plazo, created_at: x.ahora }
+}
+
+export function filaHistorialCosto(x: {
+  importacionId: string
+  productoId: string
+  proveedorId: string
+  costoAnterior: number | null
+  costoNuevo: number
+  porcentaje: number | null
+  usuario: string | null
+  ahora: string
+}) {
+  return {
+    id: idHistorialCosto(x.importacionId, x.productoId),
+    producto_id: x.productoId,
+    proveedor_id: x.proveedorId,
+    costo_anterior: x.costoAnterior,
+    costo_nuevo: x.costoNuevo,
+    porcentaje: x.porcentaje,
+    importacion_id: x.importacionId,
+    origen: 'importador',
+    usuario: x.usuario,
+    created_at: x.ahora,
+  }
+}
+
 /** compras_equivalencias: cada cruce confirmado y cada clave de un producto creado (la próxima lista cruza sola). */
 export function equivalenciasAEscribir(plan: PlanConfirmacion, productoIds: Map<string, string>, proveedorId: string) {
   const out = new Map<string, { proveedor_id: string; clave_proveedor: string; producto_id: string; sku_color: string | null }>()

@@ -17,7 +17,7 @@
 import { categoriaAccesorio } from '@/lib/categoria-accesorio'
 import { CATEGORIA_GOMARKET_DEFAULT } from '@/lib/gomarket-catalogo'
 import type { ClasificacionFila, Grupo } from './clasificacion'
-import type { FilaVistaPrevia, VistaPrevia } from './vista-previa'
+import type { CostoModelo, FilaVistaPrevia, VistaPrevia } from './vista-previa'
 import type { Plataforma } from './tipos'
 
 /** Las categorías del alta manual (CATEGORIAS de ModelosClient) */
@@ -596,7 +596,7 @@ export function textoPendientesGomarket(altas: Pick<AltaParaPlanilla, 'plataform
  * mostró. No es seguridad (el servidor nunca usa la vista del navegador), es
  * "confirmás lo que viste". FNV-1a de 32 bits, isomorfa.
  */
-export function huellaVista(filas: FilaVistaPrevia[]): string {
+export function huellaVista(filas: FilaVistaPrevia[], modelos?: CostoModelo[]): string {
   let h = 0x811c9dc5
   const sumar = (s: string) => {
     for (let i = 0; i < s.length; i++) {
@@ -608,6 +608,13 @@ export function huellaVista(filas: FilaVistaPrevia[]): string {
     const c = f.clasificacion
     sumar([f.fila, f.estado, f.cruce.nivel, f.cruce.productoId ?? '', f.cruce.sugeridoId ?? '', c?.plataforma ?? '', c?.grupo ?? '', c?.categoriaId ?? ''].join('|'))
     sumar('\n')
+  }
+  // Paso 3b (solo con el flag encendido): el costo que se vio por modelo. Si
+  // alguien cambió un costo a mano o un bono en el medio, no se pisa: se pide
+  // actualizar la vista (5.6, «datos que cambiaron»).
+  if (modelos) {
+    sumar('#costos\n')
+    for (const m of modelos) sumar(`${[m.productoId, m.costoActual ?? '', m.costoNuevo ?? '', m.cambia, m.conBono].join('|')}\n`)
   }
   return `${filas.length}-${h.toString(16).padStart(8, '0')}`
 }
