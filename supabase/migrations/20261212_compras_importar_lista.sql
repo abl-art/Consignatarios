@@ -7,11 +7,10 @@
 -- Tipos de id deducidos del repo:
 --   compras_productos.id  = uuid (FK ya existente en 20260714_create_proformas.sql
 --                           y 20260831_create_lista_precios_bonos.sql).
---   compras_proveedores.id = uuid (SUPUESTO: no hay DDL versionado; el único
---                           indicio es el id literal de Mil200 en
---                           lib/actions/proveedor-kits.ts). Sin FK a propósito.
--- uuid verificado en la base (12/12). Sin FK a propósito: el historial no debe bloquear eliminarProveedor y agregar
--- la FK en una migración posterior.
+--   compras_proveedores.id = uuid (verificado en la base el 12/12/2026).
+--     FK con ON DELETE CASCADE solo en perfiles y equivalencias. En importaciones,
+--     filas, historial y notas NO hay FK a propósito: el historial no debe
+--     bloquear eliminarProveedor().
 -- Las FK a compras_productos usan ON DELETE CASCADE/SET NULL para no cambiar el
 -- comportamiento de eliminarProducto() (que hoy borra sin restricciones).
 
