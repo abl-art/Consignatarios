@@ -37,7 +37,7 @@ import {
   skuSugerido,
   type PlanFila,
 } from '@/lib/compras-import/confirmacion'
-import { planCostos } from '@/lib/compras-import/costos'
+import { filasAplicarIgual, planCostos } from '@/lib/compras-import/costos'
 import PanelConfirmar from './PanelConfirmar'
 import {
   etiquetaDestino,
@@ -332,8 +332,13 @@ export default function VistaPreviaTabla({
   // Paso 3b (flag): los mismos costos que escribe el servidor, para «Vas a:»
   const conCostos = !!resultado.costos?.habilitado
   const costos = useMemo(
-    () => (conCostos ? planCostos({ vista: { filas: filasVista, modelos: vista.modelos }, plan, sinBonos: !!resultado.costos?.sinBonos }).resumen : null),
-    [conCostos, filasVista, vista.modelos, plan, resultado.costos?.sinBonos],
+    () => (conCostos ? planCostos({ vista: { filas: filasVista, modelos: vista.modelos }, plan, sinBonos: !!resultado.costos?.sinBonos, decisiones }).resumen : null),
+    [conCostos, filasVista, vista.modelos, plan, resultado.costos?.sinBonos, decisiones],
+  )
+  // «Aplicar igual este costo»: solo en filas frenadas por el ±30% (lo vuelve a validar el servidor)
+  const aplicarIgualPosible = useMemo(
+    () => (conCostos ? filasAplicarIgual({ filas: filasVista, modelos: vista.modelos }) : new Set<number>()),
+    [conCostos, filasVista, vista.modelos],
   )
   const bloqueos = useMemo(() => bloqueosDeFila(plan.bloqueos), [plan.bloqueos])
   const planPorFila = useMemo(() => new Map<number, PlanFila>(plan.filas.map(p => [p.fila, p])), [plan.filas])
@@ -600,6 +605,18 @@ export default function VistaPreviaTabla({
                           {f.motivos.map((m, i) => <li key={`m${i}`} className="text-red-700">{m}</li>)}
                           {f.avisos.map((a, i) => <li key={`a${i}`} className="text-amber-800">{a}</li>)}
                         </ul>
+                      )}
+                      {aplicarIgualPosible.has(f.fila) && (
+                        <label className="mt-1 flex items-center gap-1.5 text-xs text-gray-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={!!ui[f.fila]?.aplicarIgual}
+                            disabled={soloLectura}
+                            onChange={e => cambiar(f.fila, { aplicarIgual: e.target.checked })}
+                            className="w-3.5 h-3.5 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
+                          />
+                          Aplicar igual este costo
+                        </label>
                       )}
                     </td>
                   </tr>

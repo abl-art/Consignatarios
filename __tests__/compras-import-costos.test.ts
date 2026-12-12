@@ -282,3 +282,20 @@ describe('filas que escribe el paso 3b', () => {
     })
   })
 })
+
+describe('«Aplicar igual este costo» en las decisiones', () => {
+  it('viaja desde la pantalla, se valida y cambia la huella de decisiones solo cuando está', async () => {
+    const { decisionesDeUI } = await import('@/lib/compras-import/pantalla')
+    const { validarDecisiones } = await import('@/lib/compras-import/confirmacion')
+    const { huellaDecisiones } = await import('@/lib/compras-import/escritura')
+    const vacia = { cantidad: '', tildada: false, cruce: null, sugeridoId: null, sku: null, nombre: null, categoria: null }
+    const { decisiones } = decisionesDeUI({ 3: { ...vacia, aplicarIgual: true }, 4: { ...vacia, aplicarIgual: false } })
+    expect(decisiones).toEqual([expect.objectContaining({ fila: 3, aplicarIgual: true })])
+    const v = validarDecisiones(decisiones, 10)
+    expect(v).toMatchObject({ ok: true, valor: [expect.objectContaining({ fila: 3, aplicarIgual: true })] })
+    expect(validarDecisiones([{ ...decisiones[0], aplicarIgual: 'si' }], 10)).toMatchObject({ ok: false })
+    const sin = { fila: 3, cantidad: 1, tildada: false, cruce: null, sku: null, nombre: null, categoria: null }
+    expect(huellaDecisiones([sin])).not.toBe(huellaDecisiones([{ ...sin, aplicarIgual: true }]))
+    expect(huellaDecisiones([sin])).toBe(huellaDecisiones([{ ...sin, aplicarIgual: false }]))
+  })
+})

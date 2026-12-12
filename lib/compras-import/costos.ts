@@ -93,6 +93,20 @@ function frenadaPorPrecio(f: VistaPrevia['filas'][number]): boolean {
   return f.estado === 'error' && f.cruce.nivel === 'seguro' && !!f.cruce.productoId && f.motivos.length > 0 && f.motivos.every(m => m === MOTIVO_FRENO)
 }
 
+/**
+ * Filas donde vale «Aplicar igual este costo»: frenadas solo por el ±30%
+ * contra su lista anterior, o de un modelo frenado contra el costo actual.
+ * La pantalla muestra el tilde solo en estas; el servidor rechaza el resto.
+ */
+export function filasAplicarIgual(vista: Pick<VistaPrevia, 'filas' | 'modelos'>): Set<number> {
+  const enModelo = new Set<number>()
+  const deFrenado = new Set<number>()
+  for (const m of vista.modelos) for (const n of m.filas) { enModelo.add(n); if (m.frenado) deFrenado.add(n) }
+  const out = new Set<number>()
+  for (const f of vista.filas) if (enModelo.has(f.fila) && (frenadaPorPrecio(f) || deFrenado.has(f.fila))) out.add(f.fila)
+  return out
+}
+
 /** Distintos en centavos (la tolerancia fina no hace falta: la fila se tildó a mano) */
 function difieren(a: number | null, b: number): boolean {
   return a === null || Math.round(a * 100) !== Math.round(b * 100)
@@ -120,14 +134,11 @@ export function planCostos(e: {
 
   // «Aplicar igual»: solo en una fila frenada por el ±30% o de un modelo frenado contra el costo actual
   const porFila = new Map(e.vista.filas.map(f => [f.fila, f]))
-  const modeloDe = new Map<number, (typeof e.vista.modelos)[number]>()
-  for (const m of e.vista.modelos) for (const n of m.filas) modeloDe.set(n, m)
+  const posibles = filasAplicarIgual(e.vista)
   const validas = new Set<number>()
   for (const d of e.decisiones ?? []) {
     if (!d.aplicarIgual) continue
-    const f = porFila.get(d.fila)
-    const m = modeloDe.get(d.fila)
-    if (f && m && (frenadaPorPrecio(f) || m.frenado)) validas.add(d.fila)
+    if (posibles.has(d.fila)) validas.add(d.fila)
     else bloqueos.push(`Fila ${d.fila}: «Aplicar igual» solo vale para un costo frenado por el ±30% (no para otros errores ni para filas sin cruzar).`)
   }
 

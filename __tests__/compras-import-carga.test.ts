@@ -53,6 +53,20 @@ describe('armarProductosCatalogo', () => {
 
 describe('armarFilasAnteriores', () => {
   const base = { clave_comparacion: 'K', producto_id: null, moneda: 'USD', incluye_iva: false, alicuota_iva: '21', cotizacion: '1100', costo_pesos: '330000' }
+  it('paso 3b: descarta las filas «Con error» y marca si la importación aplicó costos', () => {
+    const r = armarFilasAnteriores(
+      [
+        { id: 'i1', aplicada_at: '2026-12-03T12:00:00Z', estado: 'aplicada', contadores: { costos_actualizados: 2 } },
+        { id: 'i2', aplicada_at: '2026-12-01T12:00:00Z', estado: 'aplicada', contadores: { filas: 3 } },
+      ],
+      [
+        { ...base, importacion_id: 'i1', precio_original: '300', resultado: 'cambiado' } as never,
+        { ...base, clave_comparacion: 'B', importacion_id: 'i1', precio_original: '450', resultado: 'error' } as never,
+        { ...base, clave_comparacion: 'C', importacion_id: 'i2', precio_original: '100', resultado: 'sin_cambios' } as never,
+      ],
+    )
+    expect(r.map(f => [f.clave_comparacion, f.aplico_costos])).toEqual([['K', true], ['C', false]])
+  })
   it('solo filas de importaciones aplicadas, con su fecha y números convertidos', () => {
     const r = armarFilasAnteriores(
       [{ id: 'i1', aplicada_at: '2026-12-03T12:00:00Z', estado: 'aplicada' }, { id: 'i2', aplicada_at: null, estado: 'previsualizada' }],
