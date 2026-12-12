@@ -22,6 +22,7 @@ import {
 import { cruzarFila, prepararIndicesCruce, MOTIVO_AMBIGUO, type CatalogosCruce, type ResultadoCruce } from './cruce'
 import {
   avisoCotizacion,
+  avisoFrenoCostoActual,
   avisoMapeo,
   compararFila,
   costosPorModelo,
@@ -57,6 +58,8 @@ export interface EntradaVistaPrevia {
   perfil: PerfilPrecio
   /** Cotización del dólar cargada por el usuario (obligatoria si la lista es en USD) */
   cotizacion: number | null
+  /** Paso 3b encendido (COMPRAS_IMPORT_APLICAR_COSTOS): agrega el aviso del freno contra el costo actual */
+  conCostos?: boolean
   /** Interruptor "Actualizar costos en pesos por la nueva cotización" (decisión 12: apagado) */
   recalcularPorCotizacion: boolean
   catalogos: Omit<CatalogosCruce, 'proveedorId'>
@@ -359,6 +362,13 @@ export function armarVistaPrevia(e: EntradaVistaPrevia): VistaPrevia {
     recalcularPorCotizacion: e.recalcularPorCotizacion,
     tolerancia: tol,
   })
+
+  // Revisión I3: modelo cuyo costo nuevo se aleja más de ±30% del actual
+  for (const m of e.conCostos ? modelos : []) {
+    if (!m.frenado || m.costoActual === null || m.costoNuevo === null) continue
+    const aviso = avisoFrenoCostoActual(m.costoActual, m.costoNuevo, m.variacionPct)
+    for (const f of filas) if (m.filas.includes(f.fila)) f.avisos.push(aviso)
+  }
 
   // Avisos globales
   const avisos: AvisoGlobal[] = []

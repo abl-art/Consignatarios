@@ -254,6 +254,8 @@ export interface DecisionUI {
   sku: string | null
   nombre: string | null
   categoria: string | null
+  /** Paso 3b: «Aplicar igual este costo» (fila frenada por el ±30%) */
+  aplicarIgual?: boolean
 }
 
 /** "" = sin cargar; entero >= 0 (acepta "1.200"); cualquier otra cosa es inválida. */
@@ -276,9 +278,10 @@ export function decisionesDeUI(ui: Record<number, DecisionUI>): { decisiones: De
       errores.push(`Fila ${fila}: la cantidad tiene que ser un número entero, sin decimales.`)
       continue
     }
-    if (!c && !d.tildada && !d.cruce && d.sku === null && d.nombre === null && d.categoria === null) continue
+    if (!c && !d.tildada && !d.cruce && d.sku === null && d.nombre === null && d.categoria === null && !d.aplicarIgual) continue
     decisiones.push({
       fila, cantidad: c, tildada: d.tildada, cruce: d.cruce, sugeridoId: d.cruce ? d.sugeridoId : null, sku: d.sku, nombre: d.nombre, categoria: d.categoria,
+      ...(d.aplicarIgual ? { aplicarIgual: true } : {}),
     })
   }
   return { decisiones, errores }
@@ -297,6 +300,7 @@ export function bloqueosDeFila(bloqueos: string[]): { porFila: Map<number, strin
   return { porFila, generales }
 }
 
+const listaNumeros = (ns: number[]) => (ns.length === 1 ? String(ns[0]) : `${ns.slice(0, -1).join(', ')} y ${ns[ns.length - 1]}`)
 const plural = (n: number, uno: string, varios: string) => `${n.toLocaleString('es-AR')} ${n === 1 ? uno : varios}`
 
 /** "Vas a: …" (4.3). Sin `costos` (flag apagado): los costos no cambian. */
@@ -374,6 +378,18 @@ export function lineasCostos(r: ResumenCostos, cuando: 'antes' | 'despues'): str
   }
   if (r.bonosSinVerificar && r.actualizados) {
     out.push('No se pudieron leer las campañas de bono: no se pudo verificar qué modelos tienen bono. Si alguno tiene, el precio de la tienda puede actualizarse solo cuando el bono arranque o venza.')
+  }
+  // Revisión C1/I3: freno de ±30% y «Aplicar igual»
+  if (r.forzados.length) {
+    const detalle = r.forzados
+      .map(x => `${x.filas.length === 1 ? 'fila' : 'filas'} ${listaNumeros(x.filas)}${x.porcentaje === null ? '' : ` (${porcentajeAr(x.porcentaje)})`}`)
+      .join('; ')
+    out.push(`${antes ? 'Aplicar igual' : 'Se aplicaron igual'} ${plural(r.forzados.length, 'costo frenado', 'costos frenados')} por el ±30% porque ${r.forzados.length === 1 ? 'lo' : 'los'} tildaste: ${detalle}.`)
+  }
+  if (s.freno) {
+    out.push(
+      `${plural(s.freno, 'costo frenado', 'costos frenados')} por el ±30% no se ${antes ? (s.freno === 1 ? 'aplica' : 'aplican') : (s.freno === 1 ? 'aplicó' : 'aplicaron')}: revisá la moneda o el costo actual, o tildá «Aplicar igual este costo».`,
+    )
   }
   const verbo = (n: number) => (antes ? (n === 1 ? 'actualiza' : 'actualizan') : (n === 1 ? 'actualizó' : 'actualizaron'))
   const escribe = (n: number) => (antes ? (n === 1 ? 'escribe' : 'escriben') : (n === 1 ? 'escribió' : 'escribieron'))

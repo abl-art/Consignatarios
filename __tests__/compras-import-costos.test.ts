@@ -23,7 +23,7 @@ function fila(n: number, p: Partial<FilaVistaPrevia> = {}): FilaVistaPrevia {
 }
 const seguro = (pid: string) => ({ nivel: 'seguro' as const, paso: '1_equivalencia' as const, productoId: pid, sugeridoId: null, candidatos: [], skuColor: null, nombresNoSeParecen: false, motivo: '' })
 const modelo = (pid: string, p: Partial<CostoModelo> = {}): CostoModelo => ({
-  productoId: pid, costoActual: 100, costoNuevo: 110, cambia: true, variacionPct: 10, filas: [], coloresConPrecioDistinto: 0, conBono: false, porCotizacion: false, ...p,
+  productoId: pid, costoActual: 100, costoNuevo: 110, cambia: true, variacionPct: 10, filas: [], coloresConPrecioDistinto: 0, conBono: false, porCotizacion: false, frenado: false, colores: [], costoOtrosColores: null, ...p,
 })
 const pf = (n: number, p: Partial<PlanFila> = {}): PlanFila => ({ fila: n, elegida: false, cantidad: null, accion: 'ninguna', productoId: null, sku: null, ...p })
 const nuevo = (sku: string, filas: number[], costoPesos: number | null, p: Partial<ProductoACrear> = {}): ProductoACrear => ({
@@ -58,9 +58,9 @@ describe('planCostos: qué se escribe', () => {
     }
     const r = planCostos({ vista, plan: plan({ filas: [pf(2), pf(3)] }), sinBonos: false })
     expect(r.escribir).toEqual([
-      { productoId: 'p-a36', sku: null, costoAnterior: 412000, costoNuevo: 415000, porcentaje: 0.73, nuevo: false, porCotizacion: false, filas: [2, 3] },
+      { productoId: 'p-a36', sku: null, costoAnterior: 412000, costoNuevo: 415000, porcentaje: 0.73, nuevo: false, porCotizacion: false, forzado: false, filas: [2, 3] },
     ])
-    expect(r.resumen).toEqual({ actualizados: 1, nuevos: 0, porCotizacion: 0, conBono: 0, bonosSinVerificar: false, salteados: SALTEOS_VACIOS })
+    expect(r.resumen).toEqual({ actualizados: 1, nuevos: 0, porCotizacion: 0, conBono: 0, bonosSinVerificar: false, salteados: SALTEOS_VACIOS, forzados: [] })
   })
 
   it('un modelo que no cambia no escribe ni cuenta como salteado', () => {
@@ -87,8 +87,8 @@ describe('planCostos: qué se escribe', () => {
       sinBonos: false,
     })
     expect(r.escribir).toEqual([
-      { productoId: null, sku: 'CAB-1', costoAnterior: null, costoNuevo: 3500, porcentaje: null, nuevo: true, porCotizacion: false, filas: [2] },
-      { productoId: null, sku: 'PH-HL300', costoAnterior: null, costoNuevo: 650000, porcentaje: null, nuevo: true, porCotizacion: false, filas: [3] },
+      { productoId: null, sku: 'CAB-1', costoAnterior: null, costoNuevo: 3500, porcentaje: null, nuevo: true, porCotizacion: false, forzado: false, filas: [2] },
+      { productoId: null, sku: 'PH-HL300', costoAnterior: null, costoNuevo: 650000, porcentaje: null, nuevo: true, porCotizacion: false, forzado: false, filas: [3] },
     ])
     expect(r.resumen).toMatchObject({ actualizados: 2, nuevos: 2 })
   })
@@ -114,7 +114,7 @@ describe('planCostos: qué se saltea y por qué', () => {
     }
     const r = planCostos({ vista, plan: plan({ filas: [pf(2), pf(3)] }), sinBonos: false })
     expect(r.escribir.map(x => x.productoId)).toEqual(['p-bono'])
-    expect(r.resumen).toEqual({ actualizados: 1, nuevos: 0, porCotizacion: 0, conBono: 1, bonosSinVerificar: false, salteados: SALTEOS_VACIOS })
+    expect(r.resumen).toEqual({ actualizados: 1, nuevos: 0, porCotizacion: 0, conBono: 1, bonosSinVerificar: false, salteados: SALTEOS_VACIOS, forzados: [] })
   })
 
   it('modelo con bono cuyo costo no cambia: ni se escribe ni se avisa', () => {
@@ -165,8 +165,44 @@ describe('planCostos: qué se saltea y por qué', () => {
   })
 })
 
+describe('planCostos: freno de ±30% y «Aplicar igual» (revisión C1/I3)', () => {
+  const MOTIVO = 'El precio cambió más de 30%: confirmá que la moneda es correcta'
+  it('fila frenada por el ±30%: no escribe y cuenta como freno; con «Aplicar igual» se recalcula el máximo con su costo real', () => {
+    const vista = {
+      filas: [
+        fila(2, { cruce: seguro('p-1'), estado: 'sin_cambios', precio: { ...fila(2).precio, costoPesos: 100 } }),
+        fila(3, { cruce: seguro('p-1'), estado: 'error', motivos: [MOTIVO], precio: { ...fila(3).precio, costoPesos: 150 } }),
+      ],
+      modelos: [modelo('p-1', { cambia: false, costoActual: 100, costoNuevo: 100, filas: [2, 3], colores: [{ fila: 2, costo: 100 }, { fila: 3, costo: 100 }] })],
+    }
+    const sin = planCostos({ vista, plan: plan({ filas: [pf(2), pf(3)] }), sinBonos: false })
+    expect(sin.escribir).toEqual([])
+    expect(sin.resumen.salteados.freno).toBe(1)
+    const con = planCostos({ vista, plan: plan({ filas: [pf(2), pf(3)] }), sinBonos: false, decisiones: [{ fila: 3, aplicarIgual: true }] })
+    expect(con.bloqueos).toEqual([])
+    expect(con.escribir).toEqual([expect.objectContaining({ productoId: 'p-1', costoAnterior: 100, costoNuevo: 150, porcentaje: 50, forzado: true })])
+    expect(con.resumen).toMatchObject({ actualizados: 1, forzados: [{ filas: [3], porcentaje: 50 }], salteados: SALTEOS_VACIOS })
+    expect(con.filasForzadas).toEqual([3])
+  })
+  it('modelo frenado contra el costo actual: no escribe; con «Aplicar igual» en una de sus filas, sí', () => {
+    const vista = { filas: [fila(2, { cruce: seguro('p-1'), estado: 'cambiado' })], modelos: [modelo('p-1', { costoActual: 50, costoNuevo: 105, variacionPct: 110, frenado: true, filas: [2], colores: [{ fila: 2, costo: 105 }] })] }
+    expect(planCostos({ vista, plan: plan({ filas: [pf(2)] }), sinBonos: false }).resumen).toMatchObject({ actualizados: 0, salteados: { freno: 1 } })
+    const con = planCostos({ vista, plan: plan({ filas: [pf(2)] }), sinBonos: false, decisiones: [{ fila: 2, aplicarIgual: true }] })
+    expect(con.escribir).toEqual([expect.objectContaining({ costoNuevo: 105, porcentaje: 110, forzado: true })])
+    expect(con.filasForzadas).toEqual([])
+  })
+  it('«Aplicar igual» en otra clase de error, en una fila sin cruce o sin freno: bloquea', () => {
+    const vista = {
+      filas: [fila(2, { cruce: seguro('p-1'), estado: 'error', motivos: ['Precio vacío'] }), fila(3), fila(4, { cruce: seguro('p-1'), estado: 'cambiado' })],
+      modelos: [modelo('p-1', { filas: [2, 4] })],
+    }
+    const r = planCostos({ vista, plan: plan(), sinBonos: false, decisiones: [{ fila: 2, aplicarIgual: true }, { fila: 3, aplicarIgual: true }, { fila: 4, aplicarIgual: true }] })
+    expect(r.bloqueos.map(b => b.slice(0, 7))).toEqual(['Fila 2:', 'Fila 3:', 'Fila 4:'])
+  })
+})
+
 describe('lineasCostos (resumen «Vas a:» y resultado)', () => {
-  const resumen = { actualizados: 14, nuevos: 3, porCotizacion: 2, conBono: 2, bonosSinVerificar: false, salteados: { error: 1, sin_cruce: 60, kit: 1, cruce_confirmado: 1 } }
+  const resumen = { actualizados: 14, nuevos: 3, porCotizacion: 2, conBono: 2, bonosSinVerificar: false, salteados: { freno: 0, error: 1, sin_cruce: 60, kit: 1, cruce_confirmado: 1 }, forzados: [] }
   it('antes de confirmar: cuántos se actualizan, cuáles se saltean y por qué', () => {
     expect(lineasCostos(resumen, 'antes')).toEqual([
       'Actualizar 14 costos de modelo en Modelos y Precios, con su historial (3 son el primer costo de un producto nuevo; 2 solo por la nueva cotización). Puede cambiar el PVP sugerido de esos modelos en la Lista de Precios; no se publica nada en la tienda.',
@@ -184,7 +220,7 @@ describe('lineasCostos (resumen «Vas a:» y resultado)', () => {
     expect(l).toContain('1 fila con error no actualizó su costo.')
   })
   it('sin nada que actualizar; un modelo con bono; campañas sin verificar', () => {
-    const vacio = { actualizados: 0, nuevos: 0, porCotizacion: 0, conBono: 0, bonosSinVerificar: false, salteados: SALTEOS_VACIOS }
+    const vacio = { actualizados: 0, nuevos: 0, porCotizacion: 0, conBono: 0, bonosSinVerificar: false, salteados: SALTEOS_VACIOS, forzados: [] }
     expect(lineasCostos(vacio, 'antes')).toEqual(['No cambia ningún costo.'])
     expect(lineasCostos({ ...vacio, actualizados: 1, conBono: 1 }, 'antes')[1]).toBe(
       '1 modelo tiene bono: al cambiar su costo, el precio de la tienda puede actualizarse solo cuando el bono arranque o venza.',
@@ -194,6 +230,13 @@ describe('lineasCostos (resumen «Vas a:» y resultado)', () => {
     expect(lineasCostos({ ...vacio, actualizados: 1 }, 'antes')[0]).toBe(
       'Actualizar 1 costo de modelo en Modelos y Precios, con su historial. Puede cambiar el PVP sugerido de ese modelo en la Lista de Precios; no se publica nada en la tienda.',
     )
+  })
+  it('freno y «Aplicar igual» con su porcentaje', () => {
+    const r = { ...resumen, salteados: { ...resumen.salteados, freno: 2 }, forzados: [{ filas: [3], porcentaje: 50 }, { filas: [7, 8], porcentaje: -35.5 }] }
+    const l = lineasCostos(r, 'antes')
+    expect(l).toContain('Aplicar igual 2 costos frenados por el ±30% porque los tildaste: fila 3 (+50%); filas 7 y 8 (-35,50%).')
+    expect(l).toContain('2 costos frenados por el ±30% no se aplican: revisá la moneda o el costo actual, o tildá «Aplicar igual este costo».')
+    expect(lineasCostos(r, 'despues')).toContain('Se aplicaron igual 2 costos frenados por el ±30% porque los tildaste: fila 3 (+50%); filas 7 y 8 (-35,50%).')
   })
   it('nunca dice «código»', () => {
     expect([...lineasCostos(resumen, 'antes'), ...lineasCostos(resumen, 'despues')].join(' ')).not.toMatch(/c[oó]digo/i)

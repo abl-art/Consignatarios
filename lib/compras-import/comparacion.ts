@@ -20,8 +20,9 @@ export interface Tolerancia {
 /** Decisión 6: menos de $1 o 0,05%, lo que sea mayor (en dólares, 0,01). */
 export const TOLERANCIA_DEFAULT: Tolerancia = { absolutaArs: 1, absolutaUsd: 0.01, relativa: 0.0005 }
 /** Decisión 7: freno de ±30% */
-export const FRENO_PCT = 30
-export const MOTIVO_FRENO = 'El precio cambió más de 30%: confirmá que la moneda es correcta'
+// Isomorfos (los usa también la pantalla): viven en costos.ts
+import { FRENO_PCT, MOTIVO_FRENO } from './costos'
+export { FRENO_PCT, MOTIVO_FRENO }
 /**
  * [Cambio del 12/12/2026 a pedido de Emiliano] Un modelo con bono NO se
  * bloquea: su costo se aplica como el de cualquier otro (el bono toca el
@@ -197,17 +198,38 @@ export interface CostoModelo {
   conBono: boolean
   /** Cambia solo por recalcular con la cotización nueva (interruptor prendido) */
   porCotizacion: boolean
+  /**
+   * Revisión I3: el costo nuevo difiere más de ±30% del costo actual en pesos
+   * (por ejemplo, uno cargado a mano). No se escribe salvo «Aplicar igual».
+   * Nunca por un cambio que es solo de cotización con el interruptor prendido.
+   */
+  frenado: boolean
+  /** Valor que aporta cada fila de esta lista al máximo (para recalcular con «Aplicar igual») */
+  colores: { fila: number; costo: number | null }[]
+  /** Máximo de los colores de la última lista que esta no menciona */
+  costoOtrosColores: number | null
 }
 
 /**
- * Costo por modelo. Por cada color: si la fila se aplica, su costo nuevo; si
- * no, el costo en pesos que dejó la lista anterior (con el interruptor de
- * cotización prendido, las filas sin cambios también toman el nuevo). Solo
- * cambia si alguna fila del modelo se aplica (o por cotización): así nunca pisa
- * un costo cargado a mano. Los modelos con bono siguen la misma regla (cambio
- * del 12/12/2026 a pedido de Emiliano): `conBono` queda solo para el aviso.
- * Los colores que la lista no menciona salen de la
- * última importación aplicada del proveedor.
+ * Costo por modelo (máximo de sus colores, decisión 5). Por cada color:
+ *   - fila «Con error» (freno ±30% y otros): el costo de su último precio SIN
+ *     error; nunca el valor frenado (revisión C1);
+ *   - fila que se aplica («Precio cambiado»): su costo nuevo;
+ *   - fila «Sin cambios»: el costo que dejó la lista anterior (con el
+ *     interruptor de cotización, o sin base, el de esta lista).
+ * Los colores que la lista no menciona salen de la última importación aplicada.
+ *
+ * Cuándo cambia (se escribe):
+ *   - no hay costo de este proveedor → siempre que haya costo nuevo (I1: no
+ *     pisa nada);
+ *   - «sin base»: ninguna fila del modelo tiene lista anterior de una
+ *     importación que haya aplicado costos (primera vez, o importaciones con
+ *     el flag apagado: transición de I1) → si el costo nuevo difiere del actual;
+ *   - con base: solo si alguna fila se aplica o recalcula por cotización (así
+ *     no pisa un costo cargado a mano si el proveedor no cambió el precio).
+ * Frenado (I3): cambia y difiere más de ±30% del costo actual, salvo que la
+ * diferencia sea solo por cotización (interruptor prendido, ninguna fila con
+ * precio cambiado y el costo actual igual al que dejó la lista anterior). Los modelos con bono siguen la misma regla (12/12/2026).
  */
 export function costosPorModelo(p: {
   filas: FilaParaCostoModelo[]
@@ -241,11 +263,16 @@ export function costosPorModelo(p: {
   for (const [productoId, filas] of porProducto) {
     const conBono = p.productosConBono.has(productoId)
     const recalcularModelo = p.recalcularPorCotizacion
+    const conBase = filas.some(f => {
+      const a = p.anterior.get(f.clave)
+      return !!a && a.aplico_costos !== false
+    })
     const valor = (f: FilaParaCostoModelo): number | null => {
       const ant = p.anterior.get(f.clave)
       const costoAnt = ant?.costo_pesos ?? null
+      if (f.estado === 'error') return costoAnt
       if (f.aplicar) return f.costoPesos
-      if (f.estado === 'sin_cambios') return recalcularModelo ? f.costoPesos : costoAnt ?? f.costoPesos
+      if (f.estado === 'sin_cambios') return recalcularModelo || !conBase ? f.costoPesos : costoAnt ?? f.costoPesos
       return costoAnt
     }
     const enLista = new Set(filas.map(f => f.clave))
@@ -253,29 +280,54 @@ export function costosPorModelo(p: {
     const valoresAnt = (anterioresPorProducto.get(productoId) ?? [])
       .filter(a => !enLista.has(a.clave_comparacion as string) && a.aplicada_at === ultimaAplicada)
       .map(a => a.costo_pesos)
-    const valores = [...valoresLista, ...valoresAnt].filter((v): v is number => v !== null && v !== undefined)
+    const otros = valoresAnt.filter((v): v is number => v !== null && v !== undefined)
+    const valores = [...valoresLista, ...otros].filter((v): v is number => v !== null && v !== undefined)
     const costoNuevo = valores.length ? Math.max(...valores) : null
     const costoActual = p.costosActuales.get(productoId) ?? null
 
     const algunaAplicada = filas.some(f => f.aplicar)
     const recalcula = recalcularModelo && filas.some(f => f.estado === 'sin_cambios' && f.costoPesos !== null)
-    const cambia =
-      (algunaAplicada || recalcula) && costoNuevo !== null &&
-      (costoActual === null || !sinCambios(costoActual, costoNuevo, 'ARS', tol))
+    let cambia = false
+    if (costoNuevo !== null) {
+      if (costoActual === null) cambia = true
+      else if (!sinCambios(costoActual, costoNuevo, 'ARS', tol)) cambia = conBase ? algunaAplicada || recalcula : true
+    }
+    const porCotizacion = cambia && conBase && costoActual !== null && recalcula && !algunaAplicada
+    // La diferencia contra el actual se explica SOLO por la cotización si el
+    // costo actual es el que habría quedado sin recalcular (el de la lista
+    // anterior). Si no (costo cargado a mano), se frena igual.
+    let soloCotizacion = false
+    if (porCotizacion && costoActual !== null) {
+      const sinRecalculo = filas
+        .map(f => (f.estado === 'sin_cambios' ? p.anterior.get(f.clave)?.costo_pesos ?? f.costoPesos : valor(f)))
+        .concat(otros)
+        .filter((v): v is number => v !== null && v !== undefined)
+      soloCotizacion = sinRecalculo.length > 0 && sinCambios(costoActual, Math.max(...sinRecalculo), 'ARS', tol)
+    }
+    const pctActual = costoActual !== null && costoNuevo !== null ? variacionPct(costoActual, costoNuevo) : null
 
     res.push({
       productoId,
       costoActual,
       costoNuevo,
       cambia,
-      variacionPct: costoActual !== null && costoNuevo !== null ? variacionPct(costoActual, costoNuevo) : null,
+      variacionPct: pctActual,
       filas: filas.map(f => f.fila),
       coloresConPrecioDistinto: valoresLista.filter(v => v !== null && v !== costoNuevo).length,
       conBono,
-      porCotizacion: cambia && !algunaAplicada,
+      porCotizacion,
+      frenado: cambia && !soloCotizacion && frena(pctActual),
+      colores: filas.map((f, i) => ({ fila: f.fila, costo: valoresLista[i] })),
+      costoOtrosColores: otros.length ? Math.max(...otros) : null,
     })
   }
   return res
+}
+
+/** Aviso de fila de un modelo frenado contra el costo actual (revisión I3) */
+export function avisoFrenoCostoActual(actual: number, nuevo: number, pct: number | null): string {
+  const p = pct === null ? '' : ` (${pct > 0 ? '+' : ''}${formatoAr(pct, 1)}%)`
+  return `El costo del modelo pasaría de $ ${formatoAr(actual)} a $ ${formatoAr(nuevo)}${p}, más de 30% contra el costo actual (¿cargado a mano?): no se aplica salvo que tildes «Aplicar igual este costo».`
 }
 
 // ---------------------------------------------------------------------------

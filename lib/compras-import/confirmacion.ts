@@ -54,6 +54,12 @@ export interface DecisionFila {
   nombre: string | null
   /** Categoría fina de GoCelular del producto nuevo (null = la sugerida) */
   categoria: string | null
+  /**
+   * Paso 3b (revisión C1/I3): «Aplicar igual este costo». Solo vale en una fila
+   * frenada por el ±30% (contra la lista anterior o contra el costo actual);
+   * lo valida el servidor (planCostos). Se omite cuando es false.
+   */
+  aplicarIgual?: boolean
 }
 
 function esObjeto(v: unknown): v is Record<string, unknown> {
@@ -82,6 +88,7 @@ export function validarDecisiones(input: unknown, maxFilas = 5000): Resultado<De
       return { ok: false, error: `Fila ${n}: la cantidad tiene que ser un número entero mayor o igual a cero` }
     }
     if (x.tildada !== undefined && typeof x.tildada !== 'boolean') return { ok: false, error: `Fila ${n}: tilde inválido` }
+    if (x.aplicarIgual !== undefined && typeof x.aplicarIgual !== 'boolean') return { ok: false, error: `Fila ${n}: «Aplicar igual» inválido` }
     const cruce = x.cruce
     if (cruce !== null && cruce !== undefined && cruce !== 'confirmar' && cruce !== 'rechazar') return { ok: false, error: `Fila ${n}: cruce inválido` }
     const sug = x.sugeridoId
@@ -102,6 +109,7 @@ export function validarDecisiones(input: unknown, maxFilas = 5000): Resultado<De
       sku: sku.valor,
       nombre: nombre.valor,
       categoria: cat.valor,
+      ...(x.aplicarIgual === true ? { aplicarIgual: true } : {}),
     })
   }
   return { ok: true, valor: out }

@@ -193,6 +193,57 @@ describe('colores con precios distintos (decisión 5: el más alto)', () => {
     expect(prendido[0]).toMatchObject({ costoNuevo: 345000, cambia: true, porCotizacion: true })
   })
 
+  // Revisión C1 / I1 / I3 del paso 3b
+  const base = { productosConBono: new Set<string>(), recalcularPorCotizacion: false }
+  it('C1: una fila «Con error» aporta su último costo sin error, nunca el frenado', () => {
+    const antes = new Map([['NEGRO', ant('NEGRO', 100000)], ['AZUL', ant('AZUL', 100000)]])
+    const m = costosPorModelo({
+      ...base,
+      filas: [
+        { fila: 2, productoId: 'a36', clave: 'NEGRO', estado: 'cambiado', costoPesos: 101000, aplicar: true },
+        { fila: 3, productoId: 'a36', clave: 'AZUL', estado: 'error', costoPesos: 150000, aplicar: false },
+      ],
+      anterior: antes, costosActuales: new Map([['a36', 100000]]),
+    })
+    expect(m[0]).toMatchObject({ costoNuevo: 101000, cambia: true, frenado: false, colores: [{ fila: 2, costo: 101000 }, { fila: 3, costo: 100000 }] })
+  })
+  it('I1: sin costo de este proveedor, el primer costo se escribe aunque la fila salga «sin cambios»', () => {
+    const m = costosPorModelo({
+      ...base,
+      filas: [{ fila: 2, productoId: 'a36', clave: 'NEGRO', estado: 'sin_cambios', costoPesos: 100000, aplicar: false }],
+      anterior: new Map([['NEGRO', ant('NEGRO', 100000)]]), costosActuales: new Map(),
+    })
+    expect(m[0]).toMatchObject({ costoActual: null, costoNuevo: 100000, cambia: true, frenado: false, porCotizacion: false })
+  })
+  it('transición: si la lista anterior no aplicó costos, se compara el costo de esta lista contra el actual', () => {
+    const antes = new Map([['NEGRO', { ...ant('NEGRO', 110000), aplico_costos: false }]])
+    const fila = { fila: 2, productoId: 'a36', clave: 'NEGRO', estado: 'sin_cambios' as const, costoPesos: 110000, aplicar: false }
+    expect(costosPorModelo({ ...base, filas: [fila], anterior: antes, costosActuales: new Map([['a36', 100000]]) })[0])
+      .toMatchObject({ costoNuevo: 110000, cambia: true, frenado: false })
+    expect(costosPorModelo({ ...base, filas: [fila], anterior: antes, costosActuales: new Map([['a36', 110000]]) })[0]).toMatchObject({ cambia: false })
+    // Desfasado más de 30%: se frena (no se escribe sin tilde)
+    expect(costosPorModelo({ ...base, filas: [fila], anterior: antes, costosActuales: new Map([['a36', 50000]]) })[0])
+      .toMatchObject({ cambia: true, frenado: true, variacionPct: 120 })
+  })
+  it('I3: con lista anterior, un costo que se aleja más de 30% del actual (cargado a mano) se frena', () => {
+    const m = costosPorModelo({
+      ...base,
+      filas: [{ fila: 2, productoId: 'a36', clave: 'NEGRO', estado: 'cambiado', costoPesos: 105000, aplicar: true }],
+      anterior: new Map([['NEGRO', ant('NEGRO', 100000)]]), costosActuales: new Map([['a36', 50000]]),
+    })
+    expect(m[0]).toMatchObject({ cambia: true, frenado: true, variacionPct: 110 })
+  })
+  it('I3: un salto que es solo por cotización (interruptor prendido) no se frena; con un costo a mano, sí', () => {
+    const e = (actual: number) => costosPorModelo({
+      productosConBono: new Set(), recalcularPorCotizacion: true,
+      filas: [{ fila: 2, productoId: 'a36', clave: 'NEGRO', estado: 'sin_cambios', costoPesos: 140000, aplicar: false }],
+      anterior: new Map([['NEGRO', anterior({ clave_comparacion: 'NEGRO', producto_id: 'a36', moneda: 'USD', precio_original: 100, cotizacion: 1000, costo_pesos: 100000 })]]),
+      costosActuales: new Map([['a36', actual]]),
+    })[0]
+    expect(e(100000)).toMatchObject({ cambia: true, porCotizacion: true, frenado: false, variacionPct: 40 })
+    expect(e(50000)).toMatchObject({ cambia: true, porCotizacion: true, frenado: true })
+  })
+
   it('un costo cargado a mano no se pisa si ninguna fila del modelo se aplica', () => {
     const antes = new Map([['NEGRO', ant('NEGRO', 412000)]])
     const m = costosPorModelo({

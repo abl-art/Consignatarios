@@ -80,7 +80,16 @@ export type FilaAnterior = Pick<
   | 'alicuota_iva'
   | 'cotizacion'
   | 'costo_pesos'
-> & { aplicada_at: string }
+> & {
+  aplicada_at: string
+  /**
+   * La importación de esta fila escribió costos (paso 3b: tiene los contadores
+   * de costos). false = se aplicó con el flag apagado: su costo en pesos nunca
+   * llegó a compras_precios, así que no sirve de base para decidir si un costo
+   * se escribe (transición, revisión I1). undefined = no se sabe (se trata como sí).
+   */
+  aplico_costos?: boolean
+}
 
 export interface EquivalenciaRow {
   id: string

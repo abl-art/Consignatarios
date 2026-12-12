@@ -13,6 +13,10 @@
 // se cuentan para el aviso «N modelos tienen bono…». Si las campañas no se
 // pudieron leer no se bloquea nada: se avisa que no se pudo verificar.
 // Qué NO escribe, y por qué:
+//   - freno: fila frenada por el ±30% contra su lista anterior, o modelo cuyo
+//     costo nuevo se aleja más de ±30% del costo actual (revisión I3). Se
+//     destraba con «Aplicar igual este costo» (decisión por fila, la valida
+//     planCostos: solo vale en esos casos);
 //   - error: fila «Con error» (precio vacío, freno de ±30%, ambiguo, …);
 //   - sin_cruce: fila que no cruza con el catálogo y no se da de alta;
 //   - kit: Kit de Seguridad (sin producto todavía, 5.4);
@@ -20,17 +24,21 @@
 //     comparación (bono, freno, costo anterior) se hizo SIN ese producto, así
 //     que no hay base para escribir su costo: lo conservador es no hacerlo.
 
-import type { PlanConfirmacion } from './confirmacion'
+import type { DecisionFila, PlanConfirmacion } from './confirmacion'
 import type { VistaPrevia } from './vista-previa'
+
+/** Decisión 7: freno de ±30% */
+export const FRENO_PCT = 30
+export const MOTIVO_FRENO = 'El precio cambió más de 30%: confirmá que la moneda es correcta'
 
 /** COMPRAS_IMPORT_APLICAR_COSTOS: apagado salvo 1 / true / on. */
 export function costosHabilitados(valor: string | undefined | null): boolean {
   return ['1', 'true', 'on'].includes((valor ?? '').trim().toLowerCase())
 }
 
-export type MotivoSalteo = 'error' | 'sin_cruce' | 'kit' | 'cruce_confirmado'
+export type MotivoSalteo = 'freno' | 'error' | 'sin_cruce' | 'kit' | 'cruce_confirmado'
 
-export const SALTEOS_VACIOS: Record<MotivoSalteo, number> = { error: 0, sin_cruce: 0, kit: 0, cruce_confirmado: 0 }
+export const SALTEOS_VACIOS: Record<MotivoSalteo, number> = { freno: 0, error: 0, sin_cruce: 0, kit: 0, cruce_confirmado: 0 }
 
 export interface CostoAEscribir {
   /** Producto cruzado; null en un producto nuevo (el servidor lo resuelve por SKU) */
@@ -43,6 +51,8 @@ export interface CostoAEscribir {
   porcentaje: number | null
   nuevo: boolean
   porCotizacion: boolean
+  /** Se aplica por «Aplicar igual» (estaba frenado por el ±30%) */
+  forzado: boolean
   filas: number[]
 }
 
@@ -57,13 +67,35 @@ export interface ResumenCostos {
   conBono: number
   /** No se pudieron leer las campañas de bono: no se sabe cuáles tienen */
   bonosSinVerificar: boolean
-  /** Filas que no escriben costo, por motivo */
+  /** Filas que no escriben costo, por motivo (freno: filas frenadas + modelos frenados contra el costo actual) */
   salteados: Record<MotivoSalteo, number>
+  /** Costos frenados que se aplican igual por tilde, con su % contra el costo actual */
+  forzados: { filas: number[]; porcentaje: number | null }[]
 }
 
 export interface PlanCostos {
   escribir: CostoAEscribir[]
   resumen: ResumenCostos
+  /** «Aplicar igual» en una fila que no está frenada por el ±30%: no se confirma */
+  bloqueos: string[]
+  /** Filas aplicadas igual (se registran como «cambiado»: son base de la lista siguiente) */
+  filasForzadas: number[]
+  /**
+   * Filas de modelos frenados contra el costo actual (I3): se registran como
+   * «Con error», así no son base y la lista siguiente vuelve a frenarlas
+   * (ahí contra el costo actual en pesos) hasta que se tilden o el precio vuelva.
+   */
+  filasFrenadas: { fila: number; motivo: string }[]
+}
+
+/** Fila frenada SOLO por el ±30% contra su lista anterior, cruzada con un producto */
+function frenadaPorPrecio(f: VistaPrevia['filas'][number]): boolean {
+  return f.estado === 'error' && f.cruce.nivel === 'seguro' && !!f.cruce.productoId && f.motivos.length > 0 && f.motivos.every(m => m === MOTIVO_FRENO)
+}
+
+/** Distintos en centavos (la tolerancia fina no hace falta: la fila se tildó a mano) */
+function difieren(a: number | null, b: number): boolean {
+  return a === null || Math.round(a * 100) !== Math.round(b * 100)
 }
 
 function pct(anterior: number | null, nuevo: number): number | null {
@@ -76,18 +108,64 @@ export function planCostos(e: {
   plan: Pick<PlanConfirmacion, 'filas' | 'productos' | 'altas'>
   /** No se pudieron leer las campañas de bono (no bloquea: solo cambia el aviso) */
   sinBonos: boolean
+  /** Solo se mira «Aplicar igual» */
+  decisiones?: Pick<DecisionFila, 'fila' | 'aplicarIgual'>[]
 }): PlanCostos {
   const salteados = { ...SALTEOS_VACIOS }
   const escribir: CostoAEscribir[] = []
+  const bloqueos: string[] = []
+  const forzados: ResumenCostos['forzados'] = []
+  const filasForzadas: number[] = []
+  const filasFrenadas: PlanCostos['filasFrenadas'] = []
+
+  // «Aplicar igual»: solo en una fila frenada por el ±30% o de un modelo frenado contra el costo actual
+  const porFila = new Map(e.vista.filas.map(f => [f.fila, f]))
+  const modeloDe = new Map<number, (typeof e.vista.modelos)[number]>()
+  for (const m of e.vista.modelos) for (const n of m.filas) modeloDe.set(n, m)
+  const validas = new Set<number>()
+  for (const d of e.decisiones ?? []) {
+    if (!d.aplicarIgual) continue
+    const f = porFila.get(d.fila)
+    const m = modeloDe.get(d.fila)
+    if (f && m && (frenadaPorPrecio(f) || m.frenado)) validas.add(d.fila)
+    else bloqueos.push(`Fila ${d.fila}: «Aplicar igual» solo vale para un costo frenado por el ±30% (no para otros errores ni para filas sin cruzar).`)
+  }
 
   // 1. Modelos cruzados (seguro) cuyo costo cambia (con o sin bono)
   let conBono = 0
   for (const m of e.vista.modelos) {
+    const tildadas = m.filas.filter(n => validas.has(n))
+    if (tildadas.length) {
+      // Se recalcula el máximo con el costo real de las filas tildadas
+      // Una fila frenada por precio aporta su costo real; en un modelo frenado
+      // contra el costo actual los colores ya traen el valor que se escribiría
+      const real = (n: number) => {
+        const f = porFila.get(n)
+        return f && frenadaPorPrecio(f) ? f.precio.costoPesos : undefined
+      }
+      const valores = m.colores.map(c => (tildadas.includes(c.fila) && real(c.fila) !== undefined ? real(c.fila) ?? null : c.costo))
+      const todos = [...valores, m.costoOtrosColores].filter((v): v is number => v !== null && v !== undefined)
+      const nuevo = todos.length ? Math.max(...todos) : null
+      if (nuevo === null || !difieren(m.costoActual, nuevo)) continue
+      const porcentaje = pct(m.costoActual, nuevo)
+      if (m.conBono) conBono++
+      forzados.push({ filas: tildadas, porcentaje })
+      filasForzadas.push(...tildadas.filter(n => porFila.get(n)?.estado === 'error'))
+      escribir.push({ productoId: m.productoId, sku: null, costoAnterior: m.costoActual, costoNuevo: nuevo, porcentaje, nuevo: false, porCotizacion: false, forzado: true, filas: m.filas })
+      continue
+    }
     if (!m.cambia || m.costoNuevo === null) continue
+    if (m.frenado) {
+      salteados.freno++
+      const pctTxt = m.variacionPct === null ? 'más de 30%' : `${m.variacionPct > 0 ? '+' : ''}${String(Number(m.variacionPct.toFixed(1))).replace('.', ',')}%`
+      const motivo = `El costo del modelo cambiaría ${pctTxt} contra el costo actual: no se aplicó`
+      for (const n of m.filas) if (porFila.get(n)?.estado !== 'error') filasFrenadas.push({ fila: n, motivo })
+      continue
+    }
     if (m.conBono) conBono++
     escribir.push({
       productoId: m.productoId, sku: null, costoAnterior: m.costoActual, costoNuevo: m.costoNuevo,
-      porcentaje: m.variacionPct, nuevo: false, porCotizacion: m.porCotizacion, filas: m.filas,
+      porcentaje: m.variacionPct, nuevo: false, porCotizacion: m.porCotizacion, forzado: false, filas: m.filas,
     })
   }
 
@@ -96,7 +174,7 @@ export function planCostos(e: {
     if (p.costoPesos === null) continue
     escribir.push({
       productoId: null, sku: p.sku, costoAnterior: null, costoNuevo: p.costoPesos, porcentaje: pct(null, p.costoPesos),
-      nuevo: true, porCotizacion: false, filas: p.filas,
+      nuevo: true, porCotizacion: false, forzado: false, filas: p.filas,
     })
   }
 
@@ -105,7 +183,12 @@ export function planCostos(e: {
   for (const f of e.vista.filas) {
     const pf = planPorFila.get(f.fila)
     const pid = f.cruce.nivel === 'seguro' ? f.cruce.productoId : null
-    if (f.estado === 'error') { salteados.error++; continue }
+    if (f.estado === 'error') {
+      if (validas.has(f.fila)) continue
+      if (frenadaPorPrecio(f)) salteados.freno++
+      else salteados.error++
+      continue
+    }
     if (pid) continue
     if (pf?.accion === 'crear_producto') continue
     if (pf?.accion === 'alta_pendiente') { salteados.kit++; continue }
@@ -121,7 +204,11 @@ export function planCostos(e: {
       conBono,
       bonosSinVerificar: e.sinBonos,
       salteados,
+      forzados,
     },
+    bloqueos,
+    filasForzadas,
+    filasFrenadas,
   }
 }
 
@@ -133,6 +220,7 @@ export function contadoresCostos(r: ResumenCostos): Record<string, number> {
     costos_por_cotizacion: r.porCotizacion,
     costos_con_bono: r.conBono,
     costos_bonos_sin_verificar: r.bonosSinVerificar ? 1 : 0,
+    costos_forzados: r.forzados.length,
   }
   for (const [k, v] of Object.entries(r.salteados)) out[`costos_salteados_${k}`] = v
   return out
@@ -147,5 +235,7 @@ export function resumenDeContadores(c: Record<string, unknown> | null | undefine
   return {
     actualizados: n('costos_actualizados'), nuevos: n('costos_nuevos'), porCotizacion: n('costos_por_cotizacion'),
     conBono: n('costos_con_bono'), bonosSinVerificar: n('costos_bonos_sin_verificar') > 0, salteados,
+    // El detalle por fila no se guarda: una confirmación repetida solo muestra los totales
+    forzados: [],
   }
 }

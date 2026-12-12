@@ -60,21 +60,28 @@ export function armarProductosCatalogo(
 /**
  * "Lista anterior" (5.3): filas de compras_importacion_filas de importaciones
  * APLICADAS del proveedor, con la fecha de aplicación de su importación. Las
- * filas de importaciones que no están en el mapa (no aplicadas) se descartan.
+ * filas de importaciones que no están en el mapa (no aplicadas) se descartan,
+ * y también las «Con error» (revisión C1): una fila frenada por el ±30% no
+ * puede ser la base de la lista siguiente. Una fila aplicada igual con tilde
+ * se guarda como «cambiado», así que sí cuenta.
  */
 export function armarFilasAnteriores(
-  importaciones: { id: string; aplicada_at: string | null; estado?: string | null }[],
-  filas: (Omit<FilaAnterior, 'aplicada_at'> & { importacion_id: string })[],
+  importaciones: { id: string; aplicada_at: string | null; estado?: string | null; contadores?: Record<string, unknown> | null }[],
+  filas: (Omit<FilaAnterior, 'aplicada_at' | 'aplico_costos'> & { importacion_id: string; resultado?: string | null })[],
 ): FilaAnterior[] {
   const fecha = new Map<string, string>()
+  const conCostos = new Map<string, boolean>()
   for (const i of importaciones) {
     if (i.estado !== undefined && i.estado !== null && i.estado !== 'aplicada') continue
     if (i.aplicada_at) fecha.set(i.id, i.aplicada_at)
+    if (i.contadores !== undefined) conCostos.set(i.id, typeof i.contadores?.costos_actualizados === 'number')
   }
   const out: FilaAnterior[] = []
   for (const f of filas) {
     const aplicada = fecha.get(f.importacion_id)
     if (!aplicada) continue
+    if (f.resultado === 'error') continue
+    const aplico = conCostos.get(f.importacion_id)
     out.push({
       clave_comparacion: f.clave_comparacion,
       producto_id: f.producto_id,
@@ -85,6 +92,7 @@ export function armarFilasAnteriores(
       cotizacion: f.cotizacion === null ? null : Number(f.cotizacion),
       costo_pesos: f.costo_pesos === null ? null : Number(f.costo_pesos),
       aplicada_at: aplicada,
+      ...(aplico === undefined ? {} : { aplico_costos: aplico }),
     })
   }
   return out

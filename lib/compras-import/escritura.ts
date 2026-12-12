@@ -51,12 +51,17 @@ export function huellaLista(e: PrevisualizarInput): string {
 /** Las decisiones que cuentan (sin las filas vacías), ordenadas por fila */
 export function decisionesUtiles(decisiones: DecisionFila[]): DecisionFila[] {
   return decisiones
-    .filter(d => (d.cantidad ?? 0) > 0 || d.tildada || d.cruce || d.sku !== null || d.nombre !== null || d.categoria !== null)
+    .filter(d => (d.cantidad ?? 0) > 0 || d.tildada || d.cruce || d.sku !== null || d.nombre !== null || d.categoria !== null || d.aplicarIgual)
     .sort((a, b) => a.fila - b.fila)
 }
 
 export function huellaDecisiones(decisiones: DecisionFila[]): string {
-  const utiles = decisionesUtiles(decisiones).map(d => [d.fila, d.cantidad || 0, d.tildada, d.cruce, d.sku, d.nombre, d.categoria])
+  // «Aplicar igual» solo se agrega cuando está: las huellas de siempre no cambian
+  const utiles = decisionesUtiles(decisiones).map(d => {
+    const base: unknown[] = [d.fila, d.cantidad || 0, d.tildada, d.cruce, d.sku, d.nombre, d.categoria]
+    if (d.aplicarIgual) base.push('aplicar_igual')
+    return base
+  })
   return sha256(JSON.stringify(utiles))
 }
 
@@ -227,6 +232,10 @@ export function filasImportacion(x: {
   vista: VistaPrevia
   plan: PlanConfirmacion
   productoIds: Map<string, string>
+  /** Paso 3b: filas frenadas aplicadas igual («Aplicar igual este costo») */
+  forzadas?: Set<number>
+  /** Paso 3b: filas de modelos frenados contra el costo actual → se registran «Con error» */
+  frenadas?: Map<number, string>
 }) {
   const porFila = new Map(x.vista.filas.map(f => [f.fila, f]))
   const principalDe = new Map<number, number>()
@@ -256,8 +265,17 @@ export function filasImportacion(x: {
       alicuota_iva: f.precio.alicuotaIva,
       cotizacion: f.precio.cotizacion,
       costo_pesos: f.precio.costoPesos,
-      resultado: f.estado,
-      motivo: principal !== undefined ? `Repetida de la fila ${principal}` : f.motivos.length ? f.motivos.join('; ') : null,
+      // Paso 3b: una fila frenada que se aplicó igual con tilde queda como
+      // «cambiado» (es la base de la lista siguiente, revisión C1)
+      resultado: x.forzadas?.has(f.fila) ? 'cambiado' : x.frenadas?.has(f.fila) ? 'error' : f.estado,
+      motivo:
+        principal !== undefined
+          ? `Repetida de la fila ${principal}`
+          : x.forzadas?.has(f.fila)
+            ? `Aplicada igual con tilde: ${f.motivos.join('; ')}`
+            : x.frenadas?.has(f.fila)
+              ? (x.frenadas.get(f.fila) as string)
+              : f.motivos.length ? f.motivos.join('; ') : null,
       categoria_proveedor: f.categoriaProveedor,
       clasificacion: cl
         ? { plataforma: cl.plataforma, grupo: cl.grupo, categoria: cl.categoria, categoria_id: cl.categoriaId, confianza: cl.confianza, semaforo: cl.semaforo, origen: cl.origen }
