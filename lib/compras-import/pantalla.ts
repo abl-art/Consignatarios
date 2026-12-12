@@ -13,6 +13,8 @@ import {
   type OpcionClasificacion,
 } from './clasificacion'
 
+import { MAX_CANTIDAD, type DecisionFila, type PlanConfirmacion } from './confirmacion'
+
 /** Hasta 500 filas se muestran todas; por encima, de a páginas (5.10). */
 export const FILAS_POR_PAGINA = 500
 
@@ -234,5 +236,91 @@ export function filasPorRegla(
     const motivo = regla.tipo === 'patron' ? `Regla: todo lo que contiene «${regla.valor}»` : `Regla: lo que este proveedor llama «${f.categoriaProveedor?.trim()}»`
     out[f.fila] = resultadoDeRegla(f, regla.tipo, opcion, motivo)
   }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Confirmar (paso 3a)
+// ---------------------------------------------------------------------------
+
+/** Lo que el usuario cargó en una fila, tal como está en la pantalla */
+export interface DecisionUI {
+  cantidad: string
+  tildada: boolean
+  cruce: 'confirmar' | 'rechazar' | null
+  sku: string | null
+  nombre: string | null
+  categoria: string | null
+}
+
+/** "" = sin cargar; entero >= 0 (acepta "1.200"); cualquier otra cosa es inválida. */
+export function leerCantidad(s: string): number | null | 'invalida' {
+  const t = s.trim()
+  if (!t) return null
+  if (!/^\d{1,3}(\.\d{3})+$|^\d+$/.test(t)) return 'invalida'
+  const n = Number(t.replace(/\./g, ''))
+  return Number.isSafeInteger(n) && n <= MAX_CANTIDAD ? n : 'invalida'
+}
+
+/** Decisiones que viajan al servidor: solo las filas con algo decidido. */
+export function decisionesDeUI(ui: Record<number, DecisionUI>): { decisiones: DecisionFila[]; errores: string[] } {
+  const decisiones: DecisionFila[] = []
+  const errores: string[] = []
+  for (const [k, d] of Object.entries(ui).sort((a, b) => Number(a[0]) - Number(b[0]))) {
+    const fila = Number(k)
+    const c = leerCantidad(d.cantidad)
+    if (c === 'invalida') {
+      errores.push(`Fila ${fila}: la cantidad tiene que ser un número entero, sin decimales.`)
+      continue
+    }
+    if (!c && !d.tildada && !d.cruce && d.sku === null && d.nombre === null && d.categoria === null) continue
+    decisiones.push({ fila, cantidad: c, tildada: d.tildada, cruce: d.cruce, sku: d.sku, nombre: d.nombre, categoria: d.categoria })
+  }
+  return { decisiones, errores }
+}
+
+/** Los bloqueos "Fila N: …" se muestran en su fila; el resto, arriba del botón. */
+export function bloqueosDeFila(bloqueos: string[]): { porFila: Map<number, string[]>; generales: string[] } {
+  const porFila = new Map<number, string[]>()
+  const generales: string[] = []
+  for (const b of bloqueos) {
+    const m = /^Fila (\d+): (.*)$/.exec(b)
+    if (!m) { generales.push(b); continue }
+    const n = Number(m[1])
+    porFila.set(n, [...(porFila.get(n) ?? []), m[2]])
+  }
+  return { porFila, generales }
+}
+
+const plural = (n: number, uno: string, varios: string) => `${n.toLocaleString('es-AR')} ${n === 1 ? uno : varios}`
+
+/** "Vas a: …" (4.3), sin costos: este paso no los toca. */
+export function lineasResumen(plan: Pick<PlanConfirmacion, 'resumen'>): string[] {
+  const r = plan.resumen
+  const out: string[] = []
+  out.push(
+    r.filas === 1
+      ? 'Registrar la fila de la lista: la próxima lista de este proveedor se compara contra esta.'
+      : `Registrar las ${r.filas.toLocaleString('es-AR')} filas de la lista: la próxima lista de este proveedor se compara contra esta.`,
+  )
+  if (r.productosNuevos) out.push(`Dar de alta ${plural(r.productosNuevos, 'producto nuevo', 'productos nuevos')} en el catálogo (GoCelular).`)
+  if (r.altasPendientes) {
+    out.push(
+      `Dejar ${plural(r.altasPendientes, 'alta pendiente', 'altas pendientes')} de GoMarket o Kits de Seguridad: se crean en el catálogo cuando existan allá` +
+        (r.altasYaPendientes ? ` (${plural(r.altasYaPendientes, 'ya estaba pendiente', 'ya estaban pendientes')}).` : '.'),
+    )
+  } else if (r.altasYaPendientes) {
+    out.push(`${plural(r.altasYaPendientes, 'alta ya estaba pendiente', 'altas ya estaban pendientes')}: no se vuelven a crear.`)
+  }
+  if (r.equivalencias) out.push(`Guardar ${plural(r.equivalencias, 'cruce confirmado', 'cruces confirmados')}: la próxima lista los cruza sola.`)
+  if (r.elegidas) {
+    out.push(
+      `${plural(r.elegidas, 'fila elegida', 'filas elegidas')} (${plural(r.unidades, 'unidad', 'unidades')})` +
+        (r.existentes ? `; ${plural(r.existentes, 'ya estaba', 'ya estaban')} en el catálogo` : '') +
+        '. La nota de pedido llega en un paso siguiente.',
+    )
+  }
+  if (r.noElegidas) out.push(`${plural(r.noElegidas, 'fila no se compra', 'filas no se compran')}: solo quedan registradas como lista del proveedor.`)
+  out.push('Los costos no cambian en este paso.')
   return out
 }
