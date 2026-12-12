@@ -2,7 +2,7 @@
 
 De: GOcelular360 (consignacion-app)
 Para: Pedro (GoCelular / GoMarket). Sección aparte para Andreani (vía GoCelular).
-Fecha: 12/12/2026. Estado: borrador listo, todavía no enviado.
+Fecha: 12/12/2026. Estado: enviado a Pedro por Novedades el 12/12/2026 (en partes numeradas).
 
 Cómo está ordenado:
 - **A. GoCelular / GoMarket**, separado en IMPRESCINDIBLE y DESEABLE.
