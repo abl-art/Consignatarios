@@ -310,6 +310,22 @@ describe('segunda lista del mismo proveedor', () => {
   })
 })
 
+describe('vista previa de una lista ya importada', () => {
+  it('avisa cuándo se importó (5.6) y si quedó una confirmación sin terminar', async () => {
+    const antes = await previsualizarLista(cuerpo())
+    expect(antes).toMatchObject({ yaImportada: null, sinTerminar: false })
+    sb().fallarUnaVez('compras_importacion_filas', 'upsert')
+    await confirmar([d(4, { cantidad: 1 })])
+    expect(await previsualizarLista(cuerpo())).toMatchObject({ yaImportada: null, sinTerminar: true })
+    await confirmar([d(4, { cantidad: 1 })])
+    const r = await previsualizarLista(cuerpo())
+    expect(r).toMatchObject({ sinTerminar: false })
+    expect('yaImportada' in r && r.yaImportada).toBeTruthy()
+    // Otra lista (un precio distinto): no avisa
+    expect(await previsualizarLista(cuerpo({ filas: [cruda(2, 'CAB-1', 'Cable USB-C 1m', 3600)] }))).toMatchObject({ yaImportada: null })
+  })
+})
+
 describe('historial y altas pendientes', () => {
   it('historial del proveedor (más reciente primero) y planilla de altas pendientes', async () => {
     await confirmar([d(4, { cantidad: 1 }), d(2, { cantidad: 1 })])

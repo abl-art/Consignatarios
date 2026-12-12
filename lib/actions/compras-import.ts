@@ -316,6 +316,10 @@ export interface ResultadoPrevisualizar {
   categoriasGomarket: CategoriaGomarket[]
   /** claveSku de cada SKU del catálogo: un producto nuevo no puede repetir uno (paso 3a) */
   codigosCatalogo: string[]
+  /** Esta misma lista ya se confirmó: fecha de la última vez (5.6) */
+  yaImportada: string | null
+  /** Hay una confirmación de esta misma lista que quedó a medias */
+  sinTerminar: boolean
 }
 
 export async function previsualizarLista(input: unknown): Promise<ResultadoPrevisualizar | { error: string }> {
@@ -341,7 +345,16 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
       }
     }
     const codigosCatalogo = [...new Set(catalogoProductos.filter(p => p.codigo).map(p => claveSku(p.codigo as string)))]
-    return { vista, productos: nombres, avisosCarga, categoriasGomarket, codigosCatalogo }
+    // ¿Esta misma lista ya se importó? (5.6). Si no se puede leer, no se avisa.
+    const { data: previas } = await createAdminClient()
+      .from('compras_importaciones')
+      .select('estado, aplicada_at')
+      .eq('proveedor_id', e.proveedorId)
+      .eq('archivo_huella', huellaLista(e))
+    const ps = (previas ?? []) as { estado: string; aplicada_at: string | null }[]
+    const yaImportada = ps.filter(p => p.estado === 'aplicada' && p.aplicada_at).map(p => p.aplicada_at as string).sort().pop() ?? null
+    const sinTerminar = ps.some(p => p.estado === 'previsualizada')
+    return { vista, productos: nombres, avisosCarga, categoriasGomarket, codigosCatalogo, yaImportada, sinTerminar }
   } catch (err) {
     console.error('[compras-import] vista previa:', err instanceof Error ? err.message : 'error')
     return { error: 'No se pudo armar la vista previa. Probá de nuevo en un rato.' }
