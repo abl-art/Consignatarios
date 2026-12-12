@@ -23,6 +23,8 @@ export interface Llamada {
   op: 'select' | 'insert' | 'upsert' | 'update' | 'delete'
   payload?: unknown
   opciones?: unknown
+  /** Largo de la lista más larga de un .in() (la URL de PostgREST tiene un máximo) */
+  inMax?: number
 }
 
 let contador = 0
@@ -34,7 +36,7 @@ function uuidFalso(): string {
 export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}) {
   const db: Record<string, Fila[]> = {}
   const llamadas: Llamada[] = []
-  const fallas: { tabla: string; op: Llamada['op']; error: { code?: string; message: string } }[] = []
+  const fallas: { tabla: string; op: Llamada['op']; error: { code?: string; message: string }; si?: (payload: unknown) => boolean }[] = []
   /** Respuestas fijas por tabla para lecturas (gana sobre db) */
   const fijas: Record<string, Resp> = {}
 
@@ -70,7 +72,8 @@ export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}) {
       uno: 'single' | 'maybe' | null
       rango: [number, number] | null
       limite: number | null
-    } = { op: null, filtros: [], devolver: false, uno: null, rango: null, limite: null }
+      inMax: number
+    } = { op: null, filtros: [], devolver: false, uno: null, rango: null, limite: null, inMax: 0 }
 
     const b: Record<string, unknown> = {
       select: () => { if (st.op === null) st.op = 'select'; else st.devolver = true; return b },
@@ -80,7 +83,7 @@ export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}) {
       delete: () => { st.op = 'delete'; return b },
       eq: (c: string, v: unknown) => { st.filtros.push(r => r[c] === v); return b },
       neq: (c: string, v: unknown) => { st.filtros.push(r => r[c] !== v); return b },
-      in: (c: string, v: unknown[]) => { st.filtros.push(r => v.includes(r[c])); return b },
+      in: (c: string, v: unknown[]) => { st.inMax = Math.max(st.inMax, v.length); st.filtros.push(r => v.includes(r[c])); return b },
       is: (c: string, v: unknown) => { st.filtros.push(r => (r[c] ?? null) === v); return b },
       not: (c: string, op: string, v: unknown) => { st.filtros.push(r => (op === 'is' ? (r[c] ?? null) !== v : true)); return b },
       order: () => b,
@@ -93,8 +96,8 @@ export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}) {
 
     function ejecutar(): Resp {
       const op = st.op ?? 'select'
-      llamadas.push({ tabla: t, op, payload: st.payload, opciones: st.opciones })
-      const i = fallas.findIndex(f => f.tabla === t && f.op === op)
+      llamadas.push({ tabla: t, op, payload: st.payload, opciones: st.opciones, ...(st.inMax ? { inMax: st.inMax } : {}) })
+      const i = fallas.findIndex(f => f.tabla === t && f.op === op && (!f.si || f.si(st.payload)))
       if (i >= 0) {
         const [f] = fallas.splice(i, 1)
         return { data: null, error: f.error }
@@ -178,9 +181,9 @@ export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}) {
     db,
     llamadas,
     fijas,
-    /** La próxima operación `op` sobre `tabla` falla (sin escribir nada) */
-    fallarUnaVez(t: string, op: Llamada['op'], error = { message: 'fallo simulado' }) {
-      fallas.push({ tabla: t, op, error })
+    /** La próxima operación `op` sobre `tabla` (que cumpla `si`, si se pasa) falla (sin escribir nada) */
+    fallarUnaVez(t: string, op: Llamada['op'], error: { code?: string; message: string } = { message: 'fallo simulado' }, si?: (payload: unknown) => boolean) {
+      fallas.push({ tabla: t, op, error, si })
     },
     reiniciar() {
       for (const k of Object.keys(db)) delete db[k]

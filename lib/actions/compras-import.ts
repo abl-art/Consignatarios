@@ -22,7 +22,7 @@ import { getUsuarioActual, requierePermiso } from '@/lib/permisos-server'
 import { fetchCatalogoReplicaCompras, getCategoriasGomarketConId } from '@/lib/gocelular'
 import { ahoraArgentina } from '@/lib/lista-precios'
 import { armarVistaPrevia, type VistaPrevia } from '@/lib/compras-import/vista-previa'
-import { claveSku, huellaVista, planConfirmacion, validarDecisiones, type AltaExistente, type AltaParaPlanilla, type DecisionFila } from '@/lib/compras-import/confirmacion'
+import { claveSku, huellaVista, planConfirmacion, validarDecisiones, type AltaExistente, type AltaParaPlanilla, type DecisionFila, type ProductoACrear } from '@/lib/compras-import/confirmacion'
 import { claveModelo } from '@/lib/compras-import/cruce'
 import {
   contadoresConfirmacion,
@@ -647,6 +647,24 @@ function repetida(imp: ImportacionPrevia): ResultadoConfirmacion {
   }
 }
 
+/** SKU por .in(): un SKU puede tener hasta 60 caracteres (y crecer al ir en la URL) */
+const TANDA_SKU = 100
+
+/** Quién tiene tomada cada alta (plataforma + SKU), en tandas */
+async function duenosDeAltas(
+  supabase: Admin,
+  plataforma: string,
+  skus: string[],
+): Promise<{ data: { sku: string; importacion_id: string | null }[]; error: ErrorDb }> {
+  const data: { sku: string; importacion_id: string | null }[] = []
+  for (let i = 0; i < skus.length; i += TANDA_SKU) {
+    const r = await supabase.from('compras_altas').select('sku, importacion_id').eq('plataforma', plataforma).in('sku', skus.slice(i, i + TANDA_SKU))
+    if (r.error) return { data, error: r.error }
+    data.push(...((r.data ?? []) as { sku: string; importacion_id: string | null }[]))
+  }
+  return { data, error: null }
+}
+
 async function enLotes<T>(filas: T[], escribir: (lote: T[]) => PromiseLike<{ error: ErrorDb }>): Promise<ErrorDb> {
   for (let i = 0; i < filas.length; i += LOTE) {
     const { error } = await escribir(filas.slice(i, i + LOTE))
@@ -782,51 +800,57 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
         .from('compras_altas')
         .upsert(plan.productos.map(p => filaAlta(p, ctxAlta)), { onConflict: 'plataforma,sku', ignoreDuplicates: true })
       if (claim.error) return aMedias('altas de productos', claim.error)
-      const duenos = await supabase
-        .from('compras_altas')
-        .select('sku, importacion_id')
-        .eq('plataforma', 'gocelular')
-        .in('sku', plan.productos.map(p => p.sku))
+      const duenos = await duenosDeAltas(supabase, 'gocelular', plan.productos.map(p => p.sku))
       if (duenos.error) return aMedias('altas de productos', duenos.error)
-      const ajenos = ((duenos.data ?? []) as { sku: string; importacion_id: string | null }[]).filter(a => a.importacion_id !== importacionId)
+      const ajenos = duenos.data.filter(a => a.importacion_id !== importacionId)
       if (ajenos.length) {
         return { error: `${ERROR_A_MEDIAS} Antes, revisá: ${ajenos.map(a => a.sku).join(', ')} lo está dando de alta otra importación.` }
       }
 
-      // 3. Productos (mismos campos que el alta manual) y su extra
-      const prods = await supabase
-        .from('compras_productos')
-        .upsert(plan.productos.map(p => filaProductoNuevo(p, productoIds.get(claveSku(p.sku)) as string)), { onConflict: 'id', ignoreDuplicates: true })
-      if (prods.error) return aMedias('productos', prods.error)
-      for (const p of plan.productos) {
-        const id = productoIds.get(claveSku(p.sku)) as string
-        let r = await supabase.from('compras_producto_extra').upsert(filaExtra(p, id, ahora), { onConflict: 'producto_id' })
-        if (r.error?.code === '23505' && p.claveModelo) {
-          // Otro producto tomó la misma clave de modelo en el medio (dos confirmaciones a la vez)
-          avisos.push(`El modelo ${p.sku} parece el mismo que otro producto del catálogo: revisalo en Modelos.`)
-          r = await supabase.from('compras_producto_extra').upsert({ ...filaExtra(p, id, ahora), clave_modelo: null }, { onConflict: 'producto_id' })
+      // 3. Productos (mismos campos que el alta manual) y su extra, en tandas
+      const prods = await enLotes(plan.productos, lote =>
+        supabase
+          .from('compras_productos')
+          .upsert(lote.map(p => filaProductoNuevo(p, productoIds.get(claveSku(p.sku)) as string)), { onConflict: 'id', ignoreDuplicates: true }),
+      )
+      if (prods) return aMedias('productos', prods)
+      const extra = (p: ProductoACrear) => filaExtra(p, productoIds.get(claveSku(p.sku)) as string, ahora)
+      const errExtra = await enLotes(plan.productos, async lote => {
+        const r = await supabase.from('compras_producto_extra').upsert(lote.map(extra), { onConflict: 'producto_id' })
+        if (r.error?.code !== '23505') return r
+        // Otro producto tomó una clave de modelo del lote en el medio (dos
+        // confirmaciones a la vez): ese lote, de a uno, para saber cuál
+        for (const p of lote) {
+          let r1 = await supabase.from('compras_producto_extra').upsert(extra(p), { onConflict: 'producto_id' })
+          if (r1.error?.code === '23505' && p.claveModelo) {
+            avisos.push(`El modelo ${p.sku} parece el mismo que otro producto del catálogo: revisalo en Modelos.`)
+            r1 = await supabase.from('compras_producto_extra').upsert({ ...extra(p), clave_modelo: null }, { onConflict: 'producto_id' })
+          }
+          if (r1.error) return r1
         }
-        if (r.error) return aMedias('extra de productos', r.error)
-      }
+        return { error: null }
+      })
+      if (errExtra) return aMedias('extra de productos', errExtra)
     }
 
-    // 4. Alta ↔ producto (también las de un intento anterior que quedaron sin ligar)
-    const aLigar = new Map<string, string>()
-    for (const p of plan.productos) aLigar.set(p.sku, productoIds.get(claveSku(p.sku)) as string)
+    // 4. Alta ↔ producto (también las de un intento anterior que quedaron sin
+    // ligar), en tandas. Es un upsert de solo estas columnas: actualiza
+    // producto_id y nada más (estado y datos quedan como están). Todas las
+    // altas son de esta importación (el candado de arriba lo verificó) y ya
+    // existen, así que nunca inserta.
+    const aLigar = new Map<string, { plataforma: string; sku: string; producto_id: string; updated_at: string }>()
+    for (const p of plan.productos) {
+      aLigar.set(`gocelular|${p.sku}`, { plataforma: 'gocelular', sku: p.sku, producto_id: productoIds.get(claveSku(p.sku)) as string, updated_at: ahora })
+    }
     for (const a of altasExistentes) {
-      if (a.importacion_id === importacionId && a.plataforma === 'gocelular' && a.producto_id && !altasLeidas.data.find(x => x.sku === a.sku)?.producto_id) {
-        aLigar.set(a.sku, a.producto_id)
+      const k = `${a.plataforma}|${a.sku}`
+      const leida = altasLeidas.data.find(x => x.plataforma === a.plataforma && x.sku === a.sku)
+      if (a.importacion_id === importacionId && a.producto_id && !leida?.producto_id && !aLigar.has(k)) {
+        aLigar.set(k, { plataforma: a.plataforma, sku: a.sku, producto_id: a.producto_id, updated_at: ahora })
       }
     }
-    for (const [sku, productoId] of aLigar) {
-      const r = await supabase
-        .from('compras_altas')
-        .update({ producto_id: productoId, updated_at: ahora })
-        .eq('plataforma', 'gocelular')
-        .eq('sku', sku)
-        .eq('importacion_id', importacionId)
-      if (r.error) return aMedias('ligar altas', r.error)
-    }
+    const errLigar = await enLotes([...aLigar.values()], lote => supabase.from('compras_altas').upsert(lote, { onConflict: 'plataforma,sku' }))
+    if (errLigar) return aMedias('ligar altas', errLigar)
 
     // 5. Equivalencias: cruces confirmados y claves de los productos creados
     const eqs = equivalenciasAEscribir(plan, productoIds, e.proveedorId)

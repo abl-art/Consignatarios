@@ -197,6 +197,65 @@ describe('confirmarImportacion: qué escribe', () => {
   })
 })
 
+describe('listas grandes (revisión I4)', () => {
+  const cables = (n: number) => Array.from({ length: n }, (_, i) => cruda(i + 2, `CB-${i + 1}`, `Cable USB-C modelo ${i + 1}`, 3000 + i))
+  const todas = (n: number) => Array.from({ length: n }, (_, i) => d(i + 2, { cantidad: 1 }))
+
+  it('N productos nuevos: el extra y el ligado de altas van en tandas (no 2 viajes por producto)', async () => {
+    const n = 30
+    const r = await confirmar(todas(n), { filas: cables(n) })
+    expect(r).toMatchObject({ ok: true })
+    expect(filasDe('compras_productos')).toHaveLength(n)
+    expect(filasDe('compras_producto_extra')).toHaveLength(n)
+    expect(filasDe('compras_altas').every(a => a.producto_id)).toBe(true)
+    expect(escrituras('compras_producto_extra')).toHaveLength(1)
+    // candado + ligar
+    expect(escrituras('compras_altas').length).toBeLessThanOrEqual(2)
+    expect(sb().llamadas.length).toBeLessThan(40)
+  })
+
+  it('ningún .in() manda la lista entera de SKU (tandas): con 250 productos nuevos, de a 100 como máximo', async () => {
+    const n = 250
+    const r = await confirmar(todas(n), { filas: cables(n) })
+    expect(r).toMatchObject({ ok: true })
+    expect(filasDe('compras_productos')).toHaveLength(n)
+    expect(Math.max(...sb().llamadas.map(l => l.inMax ?? 0))).toBeLessThanOrEqual(100)
+    expect(filasDe('compras_altas').filter(a => a.producto_id)).toHaveLength(n)
+  })
+
+  it('si otro producto toma la misma clave de modelo en el medio: ese queda sin clave y se avisa; el resto del lote se guarda', async () => {
+    const filas = [cruda(2, null, 'Samsung Galaxy A36 5G 8/256GB Negro', 500000), cruda(3, 'CB-1', 'Cable USB-C 1m', 3000)]
+    const cli = sb().cliente as { from: (t: string) => Record<string, unknown> }
+    const original = cli.from
+    let hecho = false
+    cli.from = (t: string) => {
+      const b = original(t)
+      if (t === 'compras_producto_extra') {
+        const up = b.upsert as (p: unknown, o: unknown) => unknown
+        b.upsert = (p: unknown, o: unknown) => {
+          const conClave = (Array.isArray(p) ? p : [p]).find((x: Record<string, unknown>) => x.clave_modelo)
+          if (conClave && !hecho) {
+            hecho = true
+            sb().db.compras_producto_extra.push({ producto_id: 'p-ajeno', clave_modelo: conClave.clave_modelo })
+          }
+          return up(p, o)
+        }
+      }
+      return b
+    }
+    try {
+      const r = await confirmar([d(2, { cantidad: 1 }), d(3, { cantidad: 1 })], { filas })
+      expect(hecho).toBe(true)
+      expect(r).toMatchObject({ ok: true, avisos: [expect.stringMatching(/parece el mismo que otro producto/)] })
+    } finally {
+      cli.from = original
+    }
+    const extra = filasDe('compras_producto_extra').filter(x => x.producto_id !== 'p-ajeno')
+    expect(extra).toHaveLength(2)
+    expect(extra.find(x => x.grupo === 'Celulares')).toMatchObject({ clave_modelo: null })
+  })
+})
+
 describe('confirmarImportacion: idempotencia', () => {
   it('doble confirmación (seguida): la segunda no escribe nada y devuelve la primera', async () => {
     const dec = [d(2, { cantidad: 1 }), d(4, { cantidad: 1 })]
@@ -275,7 +334,8 @@ describe('confirmarImportacion: falla a mitad de camino', () => {
 
   it('falla al ligar el alta con el producto: el reintento reusa el producto creado (no crea otro)', async () => {
     const dec = [d(2, { cantidad: 1 })]
-    sb().fallarUnaVez('compras_altas', 'update')
+    // El ligado es el upsert de compras_altas que lleva producto_id
+    sb().fallarUnaVez('compras_altas', 'upsert', undefined, p => (p as Record<string, unknown>[]).some(x => x.producto_id))
     expect(await confirmar(dec)).toHaveProperty('error')
     expect(filasDe('compras_productos')).toHaveLength(1)
     // El producto ya existe: la vista previa nueva lo muestra («¿es este?») y el usuario confirma de nuevo
