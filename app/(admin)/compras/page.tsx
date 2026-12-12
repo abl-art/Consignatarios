@@ -110,6 +110,15 @@ export default async function ComprasPage() {
       color: 'rose',
       iconPath: 'M13 7h8m0 0v8m0-8l-8 8-4-4-6 6',
     },
+    {
+      href: '/compras/importar',
+      title: 'Importar lista',
+      description: 'Subí la lista de un proveedor y mirá nuevos, precios cambiados y errores',
+      count: '' as const,
+      countLabel: 'vista previa · no guarda nada',
+      color: 'teal',
+      iconPath: 'M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12',
+    },
   ]
 
   const colorClasses: Record<string, { bg: string; text: string; border: string; badge: string }> = {
@@ -119,6 +128,7 @@ export default async function ComprasPage() {
     orange: { bg: 'bg-orange-600', text: 'text-orange-600', border: 'border-orange-200', badge: 'bg-orange-100 text-orange-700' },
     violet: { bg: 'bg-violet-600', text: 'text-violet-600', border: 'border-violet-200', badge: 'bg-violet-100 text-violet-700' },
     rose: { bg: 'bg-rose-600', text: 'text-rose-600', border: 'border-rose-200', badge: 'bg-rose-100 text-rose-700' },
+    teal: { bg: 'bg-teal-600', text: 'text-teal-600', border: 'border-teal-200', badge: 'bg-teal-100 text-teal-700' },
   }
 
   return (

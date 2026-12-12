@@ -1,0 +1,137 @@
+// Compras > Importar lista: lógica pura de la pantalla (corre en el navegador).
+// Solo importa tipos de vista-previa (que es de servidor) y lectura.ts (isomorfo).
+
+import { detectarFilaEncabezado, elegirHoja, firmaEncabezados, type MapeoColumnas } from './lectura'
+import type { EstadoFila, FilaVistaPrevia } from './vista-previa'
+
+/** Hasta 500 filas se muestran todas; por encima, de a páginas (5.10). */
+export const FILAS_POR_PAGINA = 500
+
+export type FiltroEstado = EstadoFila | null
+
+function plano(s: string): string {
+  return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+}
+
+/**
+ * Filtra por estado (contador elegido) y por texto: busca en descripción,
+ * código, código provisorio, marca, color, categoría del proveedor y en el
+ * nombre del producto cruzado o sugerido. Todas las palabras tienen que estar.
+ */
+export function filtrarFilas(
+  filas: FilaVistaPrevia[],
+  estado: FiltroEstado,
+  busqueda: string,
+  nombreProducto: (id: string) => string | null = () => null,
+): FilaVistaPrevia[] {
+  const palabras = plano(busqueda).split(/\s+/).filter(Boolean)
+  return filas.filter(f => {
+    if (estado && f.estado !== estado) return false
+    if (palabras.length === 0) return true
+    const id = f.cruce.productoId ?? f.cruce.sugeridoId
+    const texto = plano(
+      [f.descripcion, f.codigo, f.codigoProvisorio, f.marca, f.color, f.categoriaProveedor, f.ean, id ? nombreProducto(id) : null]
+        .filter(Boolean)
+        .join(' '),
+    )
+    return palabras.every(p => texto.includes(p))
+  })
+}
+
+export function paginar<T>(items: T[], pagina: number, porPagina = FILAS_POR_PAGINA): { items: T[]; pagina: number; paginas: number } {
+  const paginas = Math.max(1, Math.ceil(items.length / porPagina))
+  const p = Math.min(Math.max(1, Math.floor(pagina) || 1), paginas)
+  return { items: items.slice((p - 1) * porPagina, p * porPagina), pagina: p, paginas }
+}
+
+/** 1234567.5 → "1.234.567,50"; sin decimales si es entero */
+export function numeroAr(n: number, decimales = 2): string {
+  const fijo = Math.abs(n).toFixed(decimales)
+  const [ent, dec] = fijo.split('.')
+  const conMiles = ent.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+  const signo = n < 0 ? '-' : ''
+  return dec && !/^0+$/.test(dec) ? `${signo}${conMiles},${dec}` : `${signo}${conMiles}`
+}
+
+export function precioAr(n: number | null, moneda: 'ARS' | 'USD'): string {
+  if (n === null || n === undefined) return '—'
+  return `${moneda === 'USD' ? 'USD ' : '$ '}${numeroAr(n)}`
+}
+
+/** +0,73% / -5% */
+export function porcentajeAr(pct: number): string {
+  return `${pct > 0 ? '+' : ''}${numeroAr(pct)}%`
+}
+
+/**
+ * Formato de número propuesto mirando los precios de muestra que vinieron como
+ * texto: "1.234,56" → coma; "1,234.56" → punto. Si no hay señal, coma
+ * (formato argentino). Las celdas numéricas de Excel no dependen del formato.
+ */
+export function proponerFormatoNumero(muestras: unknown[]): 'coma' | 'punto' {
+  let coma = 0
+  let punto = 0
+  for (const m of muestras) {
+    if (typeof m !== 'string') continue
+    const s = m.replace(/[^\d.,]/g, '')
+    if (/,\d{1,2}$/.test(s) || /\.\d{3},/.test(s)) coma++
+    else if (/\.\d{1,2}$/.test(s) || /,\d{3}\./.test(s)) punto++
+  }
+  return punto > coma ? 'punto' : 'coma'
+}
+
+export interface PerfilGuardado {
+  id: string
+  firma_encabezados: string
+  hoja: string | null
+  fila_encabezado: number | null
+  columnas: MapeoColumnas
+}
+
+export interface DeteccionHoja {
+  hoja: string
+  filaEncabezado: number
+  firma: string
+  /** Perfil del proveedor con la misma firma (se aplica solo) */
+  perfil: PerfilGuardado | null
+}
+
+/**
+ * Qué hoja y fila de encabezado usar. Primero, un perfil guardado cuya hoja y
+ * fila de encabezado den la misma firma (la firma tiene que coincidir: nunca
+ * se aplica un perfil viejo a ciegas). Si no, la hoja propuesta (la de más
+ * filas con precio) y su encabezado detectado, y un perfil con esa firma si hay.
+ */
+export function detectarHojaYPerfil(
+  hojas: { nombre: string; matriz: unknown[][] }[],
+  perfiles: PerfilGuardado[],
+): DeteccionHoja | null {
+  if (hojas.length === 0) return null
+  for (const p of perfiles) {
+    if (p.fila_encabezado === null) continue
+    const candidatas = p.hoja ? hojas.filter(h => h.nombre === p.hoja) : hojas
+    for (const h of candidatas) {
+      const enc = h.matriz[p.fila_encabezado]
+      if (enc && firmaEncabezados(enc) === p.firma_encabezados) {
+        return { hoja: h.nombre, filaEncabezado: p.fila_encabezado, firma: p.firma_encabezados, perfil: p }
+      }
+    }
+  }
+  const nombre = elegirHoja(hojas) ?? hojas[0].nombre
+  const hoja = hojas.find(h => h.nombre === nombre) ?? hojas[0]
+  const filaEncabezado = detectarFilaEncabezado(hoja.matriz) ?? 0
+  const firma = firmaEncabezados(hoja.matriz[filaEncabezado] ?? [])
+  return { hoja: hoja.nombre, filaEncabezado, firma, perfil: perfiles.find(p => p.firma_encabezados === firma) ?? null }
+}
+
+/** Asigna un campo a una columna; si el campo ya estaba en otra, se la saca (cada campo, una vez). */
+export function asignarCampo(mapeo: MapeoColumnas, columna: number, campo: keyof MapeoColumnas | ''): MapeoColumnas {
+  const nuevo: MapeoColumnas = {}
+  for (const [k, v] of Object.entries(mapeo) as [keyof MapeoColumnas, number][]) {
+    if (v === columna) continue
+    if (campo && k === campo) continue
+    nuevo[k] = v
+  }
+  if (campo) nuevo[campo] = columna
+  return nuevo
+}
