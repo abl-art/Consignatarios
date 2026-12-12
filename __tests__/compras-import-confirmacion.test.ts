@@ -317,6 +317,16 @@ describe('planConfirmacion: reintento de una importación a medias', () => {
     expect(p.bloqueos).toEqual([])
     expect(p.altas[0]).toMatchObject({ yaPendiente: true })
   })
+
+  it('alta de GoMarket que escribió un intento anterior de ESTA importación: es de esta importación, no "ya pendiente"', () => {
+    const v = vista([fila(1, { codigo: 'PH-1', clasificacion: verde({ plataforma: 'gomarket', grupo: null, categoriaId: '13', categoria: 'Línea blanca' }) })])
+    const p = planConfirmacion({
+      vista: v, decisiones: [d(1, { cantidad: 1 })], codigosCatalogo: [], importacionId: 'imp-1',
+      altasExistentes: [{ plataforma: 'gomarket', sku: 'PH-1', producto_id: null, importacion_id: 'imp-1' }],
+    })
+    expect(p.altas[0]).toMatchObject({ yaPendiente: false })
+    expect(p.resumen).toMatchObject({ altasPendientes: 1, altasYaPendientes: 0 })
+  })
 })
 
 describe('huellaVista (lo que vio el usuario contra lo que recalcula el servidor)', () => {

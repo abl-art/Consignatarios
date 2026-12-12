@@ -452,7 +452,7 @@ export function planConfirmacion(e: EntradaPlan): PlanConfirmacion {
     }
     pf.sku = sku
     pf.accion = tipo === 'producto' ? 'crear_producto' : 'alta_pendiente'
-    candidatos.push({ f, pf, cl, tipo, plataforma, grupo, sku, k, nombre, categoria, reanuda, yaPendiente: !!existente })
+    candidatos.push({ f, pf, cl, tipo, plataforma, grupo, sku, k, nombre, categoria, reanuda, yaPendiente: !!existente && !deEstaImportacion })
   }
 
   // 2. Agrupar por SKU: filas con el mismo SKU son el mismo producto (colores
