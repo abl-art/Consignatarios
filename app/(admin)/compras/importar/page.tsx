@@ -19,7 +19,8 @@ export default async function ImportarListaPage() {
       </div>
       <p className="text-sm text-gray-500 mb-6">
         Subí la lista de precios de un proveedor y mirá qué productos son nuevos, cuáles cambiaron de precio y cuáles tienen
-        errores. Por ahora es solo una vista previa: no se guarda nada en el catálogo ni en los precios.
+        errores. Hasta que confirmás no se guarda nada en el catálogo; Confirmar registra la lista y da de alta lo que comprás,
+        sin tocar los costos.
       </p>
 
       {'error' in res ? (

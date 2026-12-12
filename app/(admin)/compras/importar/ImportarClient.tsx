@@ -11,10 +11,11 @@ import {
   type ResultadoPrevisualizar,
 } from '@/lib/actions/compras-import'
 import { extraerFilas, firmaEncabezados, proponerMapeo, normalizarTitulo, type MapeoColumnas as Mapeo } from '@/lib/compras-import/lectura'
-import { detectarHojaYPerfil, numeroAr, detectarFormatoNumero, errorTamanoVistaPrevia } from '@/lib/compras-import/pantalla'
+import { detectarHojaYPerfil, numeroAr, detectarFormatoNumero, errorTamanoVistaPrevia, type DecisionUI } from '@/lib/compras-import/pantalla'
 import { EXTENSIONES, leerArchivo, type HojaLeida } from './leer-archivo'
 import MapeoColumnas, { type ConfigLista } from './MapeoColumnas'
 import VistaPreviaTabla from './VistaPreviaTabla'
+import HistorialImportaciones from './HistorialImportaciones'
 
 type Paso = 'archivo' | 'columnas' | 'vista'
 
@@ -86,6 +87,11 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
   const [error, setError] = useState<string | null>(null)
   const [ignoradas, setIgnoradas] = useState(0)
   const [secciones, setSecciones] = useState<string[]>([])
+  // Confirmar (paso 3a): el cuerpo exacto de la última vista previa y lo que el
+  // usuario decidió por fila (sobrevive a "Actualizar vista previa")
+  const [cuerpoVista, setCuerpoVista] = useState<Record<string, unknown> | null>(null)
+  const [decisionesUI, setDecisionesUI] = useState<Record<number, DecisionUI>>({})
+  const [recargaHistorial, setRecargaHistorial] = useState(0)
 
   const cotizacion = parsearCotizacion(cotizacionTexto)
   const cotAnterior = contexto?.cotizacionAnterior ?? null
@@ -100,6 +106,8 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
     setPerfilGuardado(null)
     setPerfilAplicado(null)
     setDesactualizada(false)
+    setCuerpoVista(null)
+    setDecisionesUI({})
     if (fileRef.current) fileRef.current.value = ''
   }
 
@@ -149,7 +157,7 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
     try {
       const r = await previsualizarLista(cuerpo)
       if ('error' in r) { setError(r.error); setResultado(null) }
-      else { setResultado(r); setDesactualizada(false) }
+      else { setResultado(r); setCuerpoVista(cuerpo); setDesactualizada(false) }
     } catch {
       setError('No se pudo armar la vista previa. Probá de nuevo.')
     } finally {
@@ -350,8 +358,8 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
           <div className="bg-blue-50 border border-blue-200 rounded-lg px-4 py-3 text-sm text-blue-900">
             <p className="font-semibold">Vista previa: el catálogo y los precios no cambian</p>
             <p className="text-blue-800">
-              Estás viendo cómo quedaría la lista de {proveedorNombre}. Lo único que se guarda son las categorías que corregís, para
-              que la próxima lista de este proveedor ya venga bien. Confirmar y cantidades llegan en los pasos siguientes.
+              Estás viendo cómo quedaría la lista de {proveedorNombre}. Hasta que apretás Confirmar solo se guardan las categorías
+              que corregís. Confirmar registra la lista y da de alta lo que comprás; los costos no cambian en este paso.
             </p>
           </div>
 
@@ -462,18 +470,30 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
               ))}
               {resultado.vista.errorGeneral ? (
                 <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700">{resultado.vista.errorGeneral}</div>
-              ) : (
+              ) : cuerpoVista ? (
                 <VistaPreviaTabla
                   resultado={resultado}
                   onRevisarColumnas={() => setPaso('columnas')}
                   proveedorId={proveedorId}
                   proveedorNombre={proveedorNombre}
+                  confirmar={{
+                    cuerpo: cuerpoVista,
+                    archivoNombre: archivo.nombre,
+                    perfilId: perfilAplicado?.id ?? null,
+                    desactualizada,
+                    ui: decisionesUI,
+                    setUi: setDecisionesUI,
+                    onActualizar: actualizarVista,
+                    onConfirmada: () => setRecargaHistorial(n => n + 1),
+                  }}
                 />
-              )}
+              ) : null}
             </>
           )}
         </>
       )}
+
+      {proveedorId && <HistorialImportaciones proveedorId={proveedorId} proveedorNombre={proveedorNombre} recarga={recargaHistorial} />}
     </div>
   )
 }

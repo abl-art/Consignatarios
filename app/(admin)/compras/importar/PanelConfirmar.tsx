@@ -1,0 +1,172 @@
+'use client'
+
+import { useId } from 'react'
+import type { ErrorConfirmacion, ResultadoConfirmacion } from '@/lib/actions/compras-import'
+import type { PlanConfirmacion } from '@/lib/compras-import/confirmacion'
+import { lineasResumen } from '@/lib/compras-import/pantalla'
+
+function fechaHora(iso: string | null): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('es-AR', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'America/Argentina/Buenos_Aires' })
+}
+
+const TIPO: Record<string, string> = { gomarket: 'GoMarket', kit: 'Kit de Seguridad' }
+
+/** Resumen antes de confirmar (4.3), botón Confirmar y resultado. */
+export default function PanelConfirmar({
+  plan,
+  bloqueosGenerales,
+  filasConBloqueo,
+  erroresUI,
+  deshabilitadoPor,
+  confirmando,
+  resultado,
+  error,
+  onConfirmar,
+  onActualizar,
+}: {
+  plan: PlanConfirmacion
+  bloqueosGenerales: string[]
+  filasConBloqueo: number
+  erroresUI: string[]
+  /** Motivo por el que no se puede confirmar ahora (vista desactualizada) */
+  deshabilitadoPor: string | null
+  confirmando: boolean
+  resultado: ResultadoConfirmacion | null
+  error: ErrorConfirmacion | null
+  onConfirmar: () => void
+  onActualizar: () => void
+}) {
+  const id = useId()
+
+  if (resultado) {
+    const c = resultado.contadores
+    return (
+      <section aria-labelledby={`${id}-titulo`} className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 md:p-6 text-sm text-emerald-900" role="status">
+        <h2 id={`${id}-titulo`} className="text-base font-semibold mb-2">
+          {resultado.repetida ? 'Esta confirmación ya estaba aplicada' : 'Lista confirmada'}
+        </h2>
+        {resultado.repetida ? (
+          <p>Ya se había aplicado {fechaHora(resultado.aplicadaAt) ? `el ${fechaHora(resultado.aplicadaAt)}` : 'antes'}: no se escribió nada de nuevo.</p>
+        ) : (
+          <ul className="list-disc pl-5 space-y-0.5">
+            <li>Quedaron registradas {(c.filas ?? 0).toLocaleString('es-AR')} filas de la lista.</li>
+            <li>Productos nuevos en el catálogo: {(c.productos_nuevos ?? 0).toLocaleString('es-AR')}.</li>
+            <li>Altas pendientes de GoMarket y Kits de Seguridad: {(c.altas_pendientes ?? 0).toLocaleString('es-AR')}.</li>
+            <li>Cruces confirmados guardados: {(c.equivalencias ?? 0).toLocaleString('es-AR')}.</li>
+            <li>Los costos no cambiaron.</li>
+          </ul>
+        )}
+        {resultado.productosCreados.length > 0 && (
+          <details className="mt-2">
+            <summary className="cursor-pointer font-medium">Productos creados</summary>
+            <ul className="mt-1 text-xs space-y-0.5">
+              {resultado.productosCreados.map(p => <li key={p.sku}><span className="font-mono">{p.sku}</span> · {p.nombre}</li>)}
+            </ul>
+          </details>
+        )}
+        {resultado.altasPendientes.length > 0 && (
+          <details className="mt-2">
+            <summary className="cursor-pointer font-medium">Altas pendientes</summary>
+            <ul className="mt-1 text-xs space-y-0.5">
+              {resultado.altasPendientes.map(a => <li key={`${a.plataforma}|${a.sku}`}><span className="font-mono">{a.sku}</span> · {a.nombre} · {TIPO[a.tipo] ?? a.tipo}</li>)}
+            </ul>
+          </details>
+        )}
+        {resultado.avisos.map(a => <p key={a} className="mt-2 text-amber-800">{a}</p>)}
+        <p className="mt-3 text-xs text-emerald-800">Las altas pendientes se bajan con «Descargar altas pendientes», en el historial de abajo.</p>
+      </section>
+    )
+  }
+
+  const bloqueado = !plan.puedeConfirmar || erroresUI.length > 0 || !!deshabilitadoPor || confirmando
+  return (
+    <section aria-labelledby={`${id}-titulo`} className="bg-white rounded-xl border border-gray-200 p-4 md:p-6 space-y-3">
+      <div>
+        <h2 id={`${id}-titulo`} className="text-base font-semibold text-gray-900">Confirmar</h2>
+        <p className="text-xs text-gray-500">
+          Escribí la cantidad en lo que comprás, o tildá «Alta» para dar de alta algo sin comprarlo. Solo se crea lo elegido.
+        </p>
+      </div>
+
+      <div className="text-sm text-gray-800">
+        <p className="font-medium">Vas a:</p>
+        <ul className="list-disc pl-5 space-y-0.5">
+          {lineasResumen(plan).map(l => <li key={l}>{l}</li>)}
+        </ul>
+      </div>
+
+      {plan.productos.length > 0 && (
+        <details className="text-xs text-gray-700">
+          <summary className="cursor-pointer font-medium rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">Productos que se crean ({plan.productos.length})</summary>
+          <ul className="mt-1 space-y-0.5">
+            {plan.productos.map(p => (
+              <li key={p.sku}><span className="font-mono">{p.sku}</span> · {p.nombre} · {p.categoria}{p.filas.length > 1 ? ` · filas ${p.filas.join(', ')}` : ''}{p.productoExistente ? ' (ya creado en un intento anterior)' : ''}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {plan.altas.length > 0 && (
+        <details className="text-xs text-gray-700">
+          <summary className="cursor-pointer font-medium rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500">Altas pendientes ({plan.altas.length})</summary>
+          <ul className="mt-1 space-y-0.5">
+            {plan.altas.map(a => (
+              <li key={`${a.plataforma}|${a.sku}`}><span className="font-mono">{a.sku}</span> · {a.nombre} · {TIPO[a.tipo]}{a.categoria ? ` / ${a.categoria}` : ''}{a.yaPendiente ? ' (ya estaba pendiente)' : ''}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {(bloqueosGenerales.length > 0 || filasConBloqueo > 0 || erroresUI.length > 0) && (
+        <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-800 space-y-1">
+          <p className="font-medium">Antes de confirmar:</p>
+          <ul className="list-disc pl-5 space-y-0.5">
+            {bloqueosGenerales.map(b => <li key={b}>{b}</li>)}
+            {erroresUI.map(b => <li key={b}>{b}</li>)}
+            {filasConBloqueo > 0 && (
+              <li>{filasConBloqueo === 1 ? 'Una fila elegida tiene algo para resolver' : `${filasConBloqueo} filas elegidas tienen algo para resolver`}: está marcado en rojo en la tabla.</li>
+            )}
+          </ul>
+          {filasConBloqueo > 0 && (
+            <details className="text-xs">
+              <summary className="cursor-pointer">Ver cuáles</summary>
+              <ul className="mt-1 list-disc pl-5">
+                {plan.bloqueos.filter(b => b.startsWith('Fila ')).map(b => <li key={b}>{b}</li>)}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700 space-y-2">
+          <p>{error.error}</p>
+          {error.bloqueos && error.bloqueos.length > 0 && (
+            <ul className="list-disc pl-5 text-xs">{error.bloqueos.map(b => <li key={b}>{b}</li>)}</ul>
+          )}
+          {error.vistaCambio && (
+            <button
+              type="button"
+              onClick={onActualizar}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-white border border-red-300 text-red-700 hover:bg-red-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+            >
+              Actualizar vista previa
+            </button>
+          )}
+        </div>
+      )}
+
+      {deshabilitadoPor && <p className="text-xs text-amber-800">{deshabilitadoPor}</p>}
+
+      <button
+        type="button"
+        onClick={onConfirmar}
+        disabled={bloqueado}
+        className="px-5 py-2.5 bg-emerald-600 text-white text-sm font-semibold rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+      >
+        {confirmando ? 'Confirmando…' : 'Confirmar'}
+      </button>
+    </section>
+  )
+}
