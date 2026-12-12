@@ -2,6 +2,18 @@
 // arreglos, claves únicas por tabla (las de la migración), upsert con
 // onConflict / ignoreDuplicates, y fallas inyectadas. No es PostgREST: cubre
 // solo los métodos que usan las acciones de Importar lista.
+//
+// Falla como Postgres en (revisión M4): onConflict sobre columnas sin clave
+// única declarada (42P10), un upsert que actualiza con la misma clave dos veces
+// en el mismo lote (21000) y claves únicas repetidas (23505).
+// NO simula (anotado, no cubierto): claves foráneas (p. ej. compras_altas.
+// producto_id → compras_productos), CHECK (p. ej. compras_producto_extra.grupo
+// en Celulares/Addons, compras_altas.estado), NOT NULL, el largo máximo de la
+// URL de PostgREST en un .in() grande, ni el orden de .order() (devuelve las
+// filas en el orden en que se insertaron). Un upsert parcial tampoco valida
+// NOT NULL de las columnas que no manda. Las únicas parciales (clave_modelo
+// "where not null") se tratan como únicas que ignoran los null; Postgres además
+// no las acepta como destino de onConflict sin el predicado.
 
 type Fila = Record<string, unknown>
 type Resp = { data: unknown; error: { code?: string; message: string } | null }
@@ -27,10 +39,14 @@ export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}) {
   const fijas: Record<string, Resp> = {}
 
   const tabla = (t: string) => (db[t] ??= [])
-  const clavesDe = (t: string, onConflict?: string): string[][] => {
+  const clavesDe = (t: string): string[][] => {
     const pk = t === 'compras_producto_extra' ? [['producto_id']] : [['id']]
-    return [...pk, ...(unicas[t] ?? [])].concat(onConflict ? [onConflict.split(',').map(s => s.trim())] : [])
+    return [...pk, ...(unicas[t] ?? [])]
   }
+  const columnas = (s: string) => s.split(',').map(x => x.trim())
+  /** onConflict tiene que nombrar una clave única declarada (en cualquier orden), si no Postgres responde 42P10 */
+  const claveDeclarada = (t: string, cols: string[]) =>
+    clavesDe(t).some(k => k.length === cols.length && k.every(c => cols.includes(c)))
   const coincide = (a: Fila, b: Fila, cols: string[]) => cols.every(c => a[c] !== undefined && a[c] !== null && a[c] === b[c])
 
   function violacion(t: string, fila: Fila, excepto?: Fila): boolean {
@@ -115,12 +131,28 @@ export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}) {
         return st.devolver ? salida(tocadas) : { data: null, error: null }
       }
       const filas = (Array.isArray(st.payload) ? st.payload : [st.payload]) as Fila[]
+      if (op === 'upsert') {
+        const cols = columnas(st.opciones?.onConflict ?? 'id')
+        if (!claveDeclarada(t, cols)) {
+          return { data: null, error: { code: '42P10', message: 'there is no unique or exclusion constraint matching the ON CONFLICT specification' } }
+        }
+        // ON CONFLICT DO UPDATE no puede tocar dos veces la misma fila en una sentencia
+        if (!st.opciones?.ignoreDuplicates) {
+          const vistas = new Set<string>()
+          for (const f of filas) {
+            if (cols.some(c => f[c] === undefined || f[c] === null)) continue
+            const k = JSON.stringify(cols.map(c => f[c]))
+            if (vistas.has(k)) return { data: null, error: { code: '21000', message: 'ON CONFLICT DO UPDATE command cannot affect row a second time' } }
+            vistas.add(k)
+          }
+        }
+      }
       // Todo o nada dentro de una misma sentencia (como Postgres)
       const copia = tabla(t).map(r => ({ ...r }))
       const devueltas: Fila[] = []
       for (const f of filas) {
         if (op === 'upsert') {
-          const cols = (st.opciones?.onConflict ?? 'id').split(',').map(s => s.trim())
+          const cols = columnas(st.opciones?.onConflict ?? 'id')
           const existente = tabla(t).find(r => coincide(r, f, cols))
           if (existente) {
             if (st.opciones?.ignoreDuplicates) continue
@@ -166,4 +198,5 @@ export const UNICAS_IMPORTAR = {
   compras_producto_extra: [['clave_modelo']],
   compras_altas: [['plataforma', 'sku']],
   compras_import_perfiles: [['proveedor_id', 'firma_encabezados']],
+  compras_clasif_reglas: [['tipo', 'alcance', 'valor']],
 }
