@@ -35,3 +35,10 @@ test('ids de sección únicos y subitems únicos por sección', () => {
     expect(new Set(sub).size).toBe(sub.length)
   }
 })
+
+test('compras tiene el subitem "Importar lista" (operar) en /compras/importar', () => {
+  const compras = CATALOGO.find(s => s.id === 'compras')!
+  expect(compras.subitems.find(i => i.id === 'importar')).toEqual({
+    id: 'importar', label: 'Importar lista', ruta: '/compras/importar', operar: true,
+  })
+})
