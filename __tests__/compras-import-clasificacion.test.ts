@@ -6,6 +6,7 @@ import {
   normalizarCategoriaProveedor,
   palabraDistintiva,
   propuestasReglaCategoria,
+  validarPatron,
   type ContextoClasificacion,
   type FilaParaClasificar,
   type ReglaClasif,
@@ -82,8 +83,8 @@ describe('capa 1: corrección guardada (proveedor + SKU)', () => {
   it('una corrección hacia una categoría de GoMarket que ya no existe se ignora (nunca inventa)', () => {
     const c = ctx({ reglas: [regla({ tipo: 'exacta', valor: 'X', plataforma: 'gomarket', grupo: null, categoria: '999' })] })
     const r = clasificar(fila('Heladera Philco 300L', { clave: 'X' }), c)
-    expect(r.origen).not.toBe('correccion')
-    expect(r.categoriaId).toBe('13')
+    expect(r.categoriaId).not.toBe('999')
+    expect(r.semaforo).not.toBe('verde')
   })
 })
 
@@ -150,10 +151,10 @@ describe('capa 3: reglas aprendidas', () => {
     const c = ctx({
       reglas: [
         regla({ tipo: 'patron', valor: 'parlante', plataforma: 'gocelular', grupo: 'Addons', updated_at: '2026-12-01T00:00:00Z' }),
-        regla({ tipo: 'patron', valor: 'jbl', plataforma: 'gomarket', grupo: null, categoria: '11', updated_at: '2026-12-05T00:00:00Z' }),
+        regla({ tipo: 'patron', valor: 'portatil', plataforma: 'gomarket', grupo: null, categoria: '11', updated_at: '2026-12-05T00:00:00Z' }),
       ],
     })
-    expect(clasificar(fila('Parlante JBL Go 4'), c)).toMatchObject({ plataforma: 'gomarket', categoriaId: '11' })
+    expect(clasificar(fila('Parlante portátil JBL Go 4'), c)).toMatchObject({ plataforma: 'gomarket', categoriaId: '11' })
   })
 
   it('el patrón respeta palabras enteras y plurales ("aires" cuenta para "aire"; "airelibre" no)', () => {
@@ -361,5 +362,103 @@ describe('caso real BGH: la columna Categoría escrita a mano (perfil GoMarket)'
   it('un accesorio sigue sin ir en verde a GoMarket aunque la columna lo diga', () => {
     const r = clasificar(fila('Soporte TV 55', { categoriaProveedor: 'TV, Sonido y Electronicos' }), bgh)
     expect(r.plataforma === 'gomarket' && r.semaforo === 'verde').toBe(false)
+  })
+})
+
+describe('revisión 1: las reglas de capa 3 no saltean la detección de accesorios', () => {
+  const casos: [string, ReglaClasif, string | null][] = [
+    ['Funda para Tablet 10"', regla({ tipo: 'patron', valor: 'tablet', plataforma: 'gomarket', grupo: null, categoria: '12' }), null],
+    ['Cargador para Notebook 65W', regla({ tipo: 'patron', valor: 'notebook', plataforma: 'gomarket', grupo: null, categoria: '12' }), null],
+    ['Soporte para parlante', regla({ tipo: 'patron', valor: 'parlante', plataforma: 'gomarket', grupo: null, categoria: '11' }), null],
+    ['Funda para auriculares Buds', regla({ tipo: 'categoria_proveedor', valor: 'audio', plataforma: 'gomarket', grupo: null, categoria: '11' }), 'Audio'],
+  ]
+  for (const [d, r, cp] of casos) {
+    it(`"${d}" con regla ${r.tipo} «${r.valor}» → amarillo con las dos opciones, nunca verde a GoMarket`, () => {
+      const res = clasificar(fila(d, { categoriaProveedor: cp }), ctx({ reglas: [r] }))
+      expect(res.semaforo).toBe('amarillo')
+      expect(res.confianza).toBe(60)
+      expect(res.opciones.map(o => o.plataforma)).toEqual(['gocelular', 'gomarket'])
+      expect(res.plataforma === 'gomarket' && res.semaforo === 'verde').toBe(false)
+    })
+  }
+
+  it('si la regla apunta a GoCelular / Addons, el accesorio sí sale en verde por la regla', () => {
+    const r = clasificar(fila('Funda para Tablet 10"'), ctx({ reglas: [regla({ tipo: 'patron', valor: 'funda', plataforma: 'gocelular', grupo: 'Addons' })] }))
+    expect(r).toMatchObject({ semaforo: 'verde', origen: 'regla_patron', grupo: 'Addons' })
+  })
+
+  it('una corrección exacta (capa 1) sigue mandando', () => {
+    const r = clasificar(fila('Funda para Tablet 10"', { clave: 'K' }), ctx({ reglas: [regla({ tipo: 'exacta', valor: 'K', plataforma: 'gomarket', grupo: null, categoria: '12' })] }))
+    expect(r).toMatchObject({ semaforo: 'verde', origen: 'correccion', categoriaId: '12' })
+  })
+})
+
+describe('revisión 2: patrones globales triviales no se aceptan', () => {
+  it.each(['con', '128', 'a b', 'pro', 'tv', 'negro', 'samsung', 'para', '64 128', ''])('"%s" no sirve como patrón', p => {
+    expect(validarPatron(p).ok).toBe(false)
+  })
+  it.each([['Parlante', 'parlante'], ['aire split', 'aire split'], ['Inverter', 'inverter']])('"%s" sí', (p, v) => {
+    expect(validarPatron(p)).toEqual({ ok: true, valor: v })
+  })
+  it('un patrón trivial ya guardado se ignora al clasificar', () => {
+    const r = clasificar(fila('Funda con tapa'), ctx({ reglas: [regla({ tipo: 'patron', valor: 'con', plataforma: 'gomarket', grupo: null, categoria: '11' })] }))
+    expect(r.origen).not.toBe('regla_patron')
+  })
+  it('la palabra sugerida nunca es un patrón inválido', () => {
+    expect(palabraDistintiva('Smart TV 50')).not.toBe('tv')
+    for (const d of ['Smart TV 50', 'Parlante JBL Go 4 Negro', 'Samsung Negro 128', 'Pro Max']) {
+      const p = palabraDistintiva(d)
+      if (p !== null) expect(validarPatron(p).ok).toBe(true)
+    }
+  })
+})
+
+describe('revisión 3: marca + memoria no alcanza para celular en verde', () => {
+  it.each([
+    'Xiaomi Redmi Pad SE 8/256', 'Xiaomi Pad 6 256GB', 'Honor Pad X9 128GB', 'Samsung Galaxy Book4 16GB 512GB', 'Honor MagicBook X14 16/512',
+    'Samsung Micro SD EVO 128GB', 'Samsung SSD T7 1TB', 'Xiaomi Pendrive 64GB', 'Xiaomi Robot Vacuum S10 2GB', 'Xiaomi Mi Smart Projector 2 16GB',
+  ])('"%s" no sale Celulares en verde', d => {
+    const r = clasificar(fila(d))
+    expect(r.grupo === 'Celulares' && r.semaforo === 'verde').toBe(false)
+    expect(r.grupo).not.toBe('Celulares')
+  })
+
+  it('marca + memoria sin modelo ni palabra de celular → 75 amarillo', () => {
+    expect(clasificar(fila('Samsung Galaxy 256GB'))).toMatchObject({ grupo: 'Celulares', confianza: 75, semaforo: 'amarillo' })
+  })
+
+  it('con modelo de celular o palabra de celular, sí 85', () => {
+    expect(clasificar(fila('Samsung Galaxy A36 256GB Negro')).confianza).toBe(85)
+    expect(clasificar(fila('Xiaomi Redmi Note 14 8/256')).confianza).toBe(85)
+    expect(clasificar(fila('Celular Honor 128GB')).confianza).toBe(85)
+  })
+
+  it('"8/10 kg" no es memoria: el lavarropas Samsung es Línea blanca', () => {
+    expect(clasificar(fila('Lavarropas Samsung 8/10 kg'))).toMatchObject({ plataforma: 'gomarket', categoriaId: '13' })
+  })
+
+  it('una fila roja no muestra un destino propuesto como categoría', () => {
+    const r = clasificar(fila('Celular Samsung 128GB heladera'))
+    expect(r.semaforo).toBe('rojo')
+    expect(r.grupo).toBeNull()
+    expect(r.categoriaId).toBeNull()
+    expect(r.categoria).toBeNull()
+    expect(r.opciones.length).toBeGreaterThan(1)
+  })
+})
+
+describe('revisión 6 y 10', () => {
+  it('corrección guardada hacia una categoría que ya no existe → amarillo con el motivo', () => {
+    const c = ctx({ reglas: [regla({ tipo: 'exacta', valor: 'X', plataforma: 'gomarket', grupo: null, categoria: '999' })] })
+    const r = clasificar(fila('Heladera Philco 300L', { clave: 'X', categoriaProveedor: 'Línea blanca' }), c)
+    expect(r.semaforo).toBe('amarillo')
+    expect(r.motivo).toContain('tu corrección apuntaba a una categoría que ya no existe')
+  })
+
+  it('la categoría del catálogo se compara sin mayúsculas ni plural simple', () => {
+    for (const cat of ['celulares', 'CELULARES', 'Celular']) {
+      const c = ctx({ productos: [{ id: 'p', plataforma: 'gocelular', categoria: cat, grupo: null }] })
+      expect(clasificar(fila('x', { productoId: 'p' }), c).grupo).toBe('Celulares')
+    }
   })
 })

@@ -214,7 +214,10 @@ describe('previsualizarLista: clasificación (paso 2a)', () => {
     expect(r.vista.filas[0].clasificacion).toMatchObject({ plataforma: 'gomarket', categoriaId: '13', origen: 'correccion', semaforo: 'verde' })
     expect(r.categoriasGomarket).toEqual(CATS)
     const reglas = estado.llamadas.filter(l => l.tabla === 'compras_clasif_reglas')
-    expect(reglas.some(l => l.metodo === 'in' && l.args[0] === 'alcance' && JSON.stringify(l.args[1]) === JSON.stringify([PROV, '']))).toBe(true)
+    // Dos consultas simples (nada de in.(<uuid>,) con un elemento vacío)
+    expect(reglas.some(l => l.metodo === 'eq' && l.args[0] === 'alcance' && l.args[1] === PROV)).toBe(true)
+    expect(reglas.some(l => l.metodo === 'eq' && l.args[0] === 'alcance' && l.args[1] === '')).toBe(true)
+    expect(reglas.some(l => l.metodo === 'in')).toBe(false)
     expect(escrituras()).toHaveLength(0)
   })
 
@@ -236,6 +239,14 @@ describe('previsualizarLista: clasificación (paso 2a)', () => {
     expect(r.vista.filas[0].clasificacion?.categoriaId).toBeNull()
     expect(r.categoriasGomarket).toEqual([])
     expect(r.avisosCarga.join(' ')).toMatch(/categorías de GoMarket/)
+  })
+
+  it('si falla la lectura de reglas (cualquier error), la vista previa no se cae: clasifica sin reglas y avisa', async () => {
+    estado.respuestas.compras_clasif_reglas = { data: null, error: { message: 'syntax error in in.()' } }
+    const r = await previsualizarLista(entrada())
+    if (!('vista' in r)) throw new Error('sin vista')
+    expect(r.vista.filas[0].clasificacion).not.toBeNull()
+    expect(r.avisosCarga.join(' ')).toMatch(/reglas de clasificación/)
   })
 
   it('tabla de reglas inexistente: vista previa igual, con el aviso de tablas', async () => {
@@ -265,18 +276,42 @@ describe('guardarCorreccionClasificacion', () => {
     expect(estado.llamadas).toHaveLength(0)
   })
 
-  it('escribe la regla exacta (upsert por tipo + alcance + valor) y el historial; nada más', async () => {
+  it('escribe la regla exacta (alta sin pisar, después el destino) y el historial; nada más', async () => {
     const r = await guardarCorreccionClasificacion(corr({ patron: 'parlante' }))
     expect(r).toMatchObject({ ok: true })
     const w = escrituras()
-    expect(w.map(x => `${x.tabla}.${x.metodo}`)).toEqual(['compras_clasif_reglas.upsert', 'compras_categoria_historial.insert'])
-    expect(w[0].args[1]).toEqual({ onConflict: 'tipo,alcance,valor' })
+    expect(w.map(x => `${x.tabla}.${x.metodo}`)).toEqual([
+      'compras_clasif_reglas.upsert', 'compras_clasif_reglas.update', 'compras_clasif_reglas.update', 'compras_categoria_historial.insert',
+    ])
+    // Alta con quién la creó, sin tocar las que ya existen
+    expect(w[0].args[1]).toEqual({ onConflict: 'tipo,alcance,valor', ignoreDuplicates: true })
     expect(w[0].args[0]).toEqual([
       expect.objectContaining({ tipo: 'exacta', alcance: PROV, valor: 'JBLGO4BLK', plataforma: 'gomarket', categoria: '11', grupo: null, creada_por: 'compras@x.com' }),
       expect.objectContaining({ tipo: 'patron', alcance: '', valor: 'parlante' }),
     ])
-    expect(w[1].args[0]).toMatchObject({ valor_anterior: 'GoCelular / Addons', valor_nuevo: 'GoMarket / TV, sonido y electrónicos', origen: 'manual', usuario: 'compras@x.com' })
-    expect(estado.llamadas.some(l => ['compras_productos', 'compras_precios'].includes(l.tabla))).toBe(false)
+    // Actualización del destino: sin creada_por (no se pisa quién la creó)
+    expect(w[1].args[0]).toMatchObject({ plataforma: 'gomarket', categoria: '11', grupo: null })
+    expect(w[1].args[0]).not.toHaveProperty('creada_por')
+    expect(w[3].args[0]).toMatchObject({ valor_anterior: 'GoCelular / Addons', valor_nuevo: 'GoMarket / TV, sonido y electrónicos', origen: 'manual', usuario: 'compras@x.com' })
+    expect(estado.llamadas.some(l => l.tabla === 'compras_precios')).toBe(false)
+    expect(estado.llamadas.some(l => l.tabla === 'compras_productos' && l.metodo !== 'select' && l.metodo !== 'eq' && l.metodo !== 'maybeSingle')).toBe(false)
+  })
+
+  it('el historial lleva el producto solo si existe; si no, va con producto vacío', async () => {
+    const pid = '1b1b1b1b-0000-4000-8000-000000000001'
+    estado.respuestas.compras_productos = { data: null, error: null }
+    await guardarCorreccionClasificacion(corr({ productoId: pid }))
+    expect(escrituras().find(x => x.tabla === 'compras_categoria_historial')!.args[0]).toMatchObject({ producto_id: null })
+    estado.llamadas.length = 0
+    estado.respuestas.compras_productos = { data: { id: pid }, error: null }
+    await guardarCorreccionClasificacion(corr({ productoId: pid }))
+    expect(escrituras().find(x => x.tabla === 'compras_categoria_historial')!.args[0]).toMatchObject({ producto_id: pid })
+  })
+
+  it('patrón trivial: error claro y no escribe', async () => {
+    const r = await guardarCorreccionClasificacion(corr({ patron: 'con' }))
+    expect('error' in r && r.error).toMatch(/al menos 4 letras/)
+    expect(escrituras()).toHaveLength(0)
   })
 
   it('categoría de GoMarket que no está en la lista real: error y no escribe', async () => {
@@ -302,8 +337,8 @@ describe('crearReglaCategoriaProveedor', () => {
     const r = await crearReglaCategoriaProveedor({ proveedorId: PROV, categoriaProveedor: ' AUDIO ', destino: { plataforma: 'gomarket', grupo: null, categoriaId: '11' } })
     expect(r).toEqual({ ok: true })
     const w = escrituras()
-    expect(w).toHaveLength(1)
-    expect(w[0]).toMatchObject({ tabla: 'compras_clasif_reglas', metodo: 'upsert' })
-    expect(w[0].args[0]).toMatchObject({ tipo: 'categoria_proveedor', alcance: PROV, valor: 'audio', categoria: '11' })
+    expect(w.map(x => `${x.tabla}.${x.metodo}`)).toEqual(['compras_clasif_reglas.upsert', 'compras_clasif_reglas.update'])
+    expect(w[0].args[0]).toEqual([expect.objectContaining({ tipo: 'categoria_proveedor', alcance: PROV, valor: 'audio', categoria: '11', creada_por: 'compras@x.com' })])
+    expect(w[1].args[0]).not.toHaveProperty('creada_por')
   })
 })

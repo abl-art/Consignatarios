@@ -11,7 +11,7 @@
 import {
   etiquetaDestino,
   normalizarCategoriaProveedor,
-  normalizarPatron,
+  validarPatron,
   type CategoriaGomarket,
   type DestinoCorreccion,
   type Grupo,
@@ -92,8 +92,9 @@ export function validarCorreccion(input: unknown, categorias: CategoriaGomarket[
   if (!destino.ok) return destino
   let patron: string | null = null
   if (input.patron !== null && input.patron !== undefined) {
-    patron = typeof input.patron === 'string' ? normalizarPatron(input.patron) : null
-    if (!patron) return { ok: false, error: 'La palabra para la regla tiene que tener entre 3 y 40 letras' }
+    const vp = validarPatron(typeof input.patron === 'string' ? input.patron : null)
+    if (!vp.ok) return { ok: false, error: vp.error }
+    patron = vp.valor
   }
   return {
     ok: true,

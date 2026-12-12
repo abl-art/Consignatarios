@@ -137,11 +137,27 @@ export function normalizarCategoriaProveedor(s: string | null | undefined): stri
   return n === '' ? null : n.slice(0, 200)
 }
 
-/** Valor de una regla por patrón: una palabra o frase corta, normalizada como los tokens. */
+/**
+ * Valor de una regla por patrón (vale para TODOS los proveedores): una palabra
+ * o frase corta, normalizada como los tokens. No sirve si es corta (menos de
+ * 4 caracteres), si tiene un token solo numérico o sin letras, o si no tiene
+ * ninguna palabra de 4+ letras que no sea de relleno, color o marca.
+ */
+export function validarPatron(s: string | null | undefined): { ok: true; valor: string } | { ok: false; error: string } {
+  const error = 'La palabra para la regla tiene que tener al menos 4 letras y no puede ser un número, un color, una marca ni una palabra de relleno («con», «para»…)'
+  if (typeof s !== 'string') return { ok: false, error }
+  const lista = tokens(s)
+  const n = lista.join(' ')
+  if (n.length < 4 || n.length > 40) return { ok: false, error }
+  if (lista.some(t => !/[a-z]/.test(t))) return { ok: false, error }
+  const util = lista.some(t => t.replace(/\d/g, '').length >= 4 && !RELLENO.has(t) && !COLORES.has(t) && !MARCAS.has(t))
+  if (!util) return { ok: false, error }
+  return { ok: true, valor: n }
+}
+
 export function normalizarPatron(s: string | null | undefined): string | null {
-  if (typeof s !== 'string') return null
-  const n = tokens(s).join(' ')
-  return n.length >= 3 && n.length <= 40 ? n : null
+  const v = validarPatron(s)
+  return v.ok ? v.valor : null
 }
 
 /** Texto preparado para buscar palabras (con plurales simples) y frases enteras. */
@@ -159,6 +175,9 @@ function preparar(s: string): Texto {
     palabras.add(t)
     if (t.length > 4 && t.endsWith('es')) palabras.add(t.slice(0, -2))
     if (t.length > 3 && t.endsWith('s')) palabras.add(t.slice(0, -1))
+    // "book4", "pad6": la parte de letras también cuenta como palabra
+    const m = /^([a-z]{3,})\d+$/.exec(t)
+    if (m) palabras.add(m[1])
   }
   return { palabras, frase: ` ${lista.join(' ')} `, lista }
 }
@@ -180,18 +199,37 @@ function coincidencias(t: Texto, entradas: readonly string[]): string[] {
 const ACCESORIO = [
   'funda', 'cargador', 'vidrio', 'templado', 'cable', 'soporte', 'control remoto', 'repuesto', 'adaptador',
   'protector', 'film', 'estuche', 'correa', 'mochila', 'kit de seguridad', 'accesorio', 'hidrogel', 'case',
+  // Almacenamiento: tienen marca de celular y "128GB", pero no son celulares
+  'micro sd', 'microsd', 'sd', 'ssd', 'pendrive', 'memoria', 'hdd', 'disco externo',
 ] as const
 
 const MARCAS = new Set([...MARCAS_CELULARES.map(m => m.toLowerCase()), 'moto', 'redmi'])
 const PALABRAS_CELULAR = ['celular', 'smartphone', '5g', 'dual sim', 'iphone', 'telefonia'] as const
-const MEMORIA = /\b\d{1,4} ?(gb|tb)\b|\b\d{1,2} ?[/+] ?\d{2,4}\b/
+/** Memoria con unidad (128GB, 1TB) o par RAM/almacenamiento plausible (4/64, 8+256, 12/512); "8/10 kg" no */
+const MEMORIA_UNIDAD = /\b\d{1,4} ?(gb|tb)\b/
+const MEMORIA_PAR = /\b(\d{1,2}) ?[/+] ?(\d{2,4})\b(?! ?(kg|kgs|l|lt|lts|w|cm|mm|v|hp)\b)/g
+const RAM = new Set([1, 2, 3, 4, 6, 8, 12, 16, 18, 24, 32])
+const ALMACENAMIENTO = new Set([16, 32, 64, 128, 256, 512, 1024])
+
+function tieneMemoria(texto: string): boolean {
+  if (MEMORIA_UNIDAD.test(texto)) return true
+  for (const m of texto.matchAll(MEMORIA_PAR)) {
+    if (RAM.has(Number(m[1])) && ALMACENAMIENTO.has(Number(m[2]))) return true
+  }
+  return false
+}
+
+/** Modelo típico de celular: A36, G35, S24, X8b, "Note 14", "Edge 50" */
+function tieneModeloCelular(lista: string[]): boolean {
+  return lista.some((t, i) => /^[a-z]{1,2}\d{1,3}[a-z]{0,2}$/.test(t) || ((t === 'note' || t === 'edge') && /^\d{1,3}$/.test(lista[i + 1] ?? '')))
+}
 
 /** Tipos que existen en los dos catálogos (decisión 11) → categoría de GoMarket que les corresponde */
 const SUPERPUESTOS: { tipo: string; palabras: readonly string[]; gomarket: string }[] = [
   { tipo: 'smartwatch', palabras: ['smartwatch', 'watch', 'reloj', 'pulsera', 'band', 'smartband'], gomarket: 'tv sonido y electronicos' },
   { tipo: 'auricular', palabras: ['auricular', 'buds', 'earbuds', 'earphone', 'headphone', 'headset', 'airpods'], gomarket: 'tv sonido y electronicos' },
   { tipo: 'parlante', palabras: ['parlante', 'speaker', 'bocina', 'altavoz', 'jbl'], gomarket: 'tv sonido y electronicos' },
-  { tipo: 'tablet', palabras: ['tablet', 'tab', 'ipad'], gomarket: 'tablets y computadoras' },
+  { tipo: 'tablet', palabras: ['tablet', 'tab', 'ipad', 'pad', 'matepad'], gomarket: 'tablets y computadoras' },
 ]
 
 /** Categorías de GoMarket por su nombre normalizado. Solo se usan las que vienen en la lista. */
@@ -199,11 +237,11 @@ const GOMARKET: Record<string, readonly string[]> = {
   'linea blanca': ['heladera', 'refrigerador', 'freezer', 'lavarropas', 'lavasecarropas', 'secarropas', 'lavavajillas', 'cocina', 'anafe', 'no frost'],
   climatizacion: ['aire', 'acondicionado', 'split', 'estufa', 'ventilador', 'calefactor', 'caloventor', 'climatizador', 'frigorias'],
   movilidad: ['monopatin', 'bicicleta', 'bici', 'scooter', 'patineta', 'rodado'],
-  'tv sonido y electronicos': ['tv', 'televisor', 'smart tv', 'barra de sonido', 'soundbar', 'home theater', 'proyector', 'minicomponente'],
-  'tablets y computadoras': ['notebook', 'laptop', 'computadora', 'pc', 'monitor', 'impresora', 'chromebook', 'all in one'],
+  'tv sonido y electronicos': ['tv', 'televisor', 'smart tv', 'barra de sonido', 'soundbar', 'home theater', 'proyector', 'projector', 'minicomponente'],
+  'tablets y computadoras': ['notebook', 'laptop', 'computadora', 'pc', 'monitor', 'impresora', 'chromebook', 'all in one', 'book', 'magicbook', 'macbook'],
   'pequenos electrodomesticos': [
     'microondas', 'licuadora', 'cafetera', 'pava', 'tostadora', 'batidora', 'aspiradora', 'plancha', 'freidora',
-    'secador', 'procesadora', 'minipimer', 'sandwichera', 'exprimidor', 'horno electrico',
+    'secador', 'procesadora', 'minipimer', 'sandwichera', 'exprimidor', 'horno electrico', 'robot', 'vacuum',
   ],
 }
 
@@ -280,13 +318,18 @@ function resultado(
   motivo: string,
   opciones: OpcionClasificacion[] = [],
 ): ClasificacionFila {
+  const semaforo = semaforoDe(confianza)
+  // Rojo = sin categoría: no se muestra un destino propuesto. La plataforma
+  // queda solo si todas las opciones coinciden en ella.
+  const rojo = semaforo === 'rojo'
+  const plataforma = rojo && opciones.some(o => o.plataforma !== destino.plataforma) ? null : destino.plataforma
   return {
-    plataforma: destino.plataforma,
-    grupo: destino.grupo,
-    categoria: destino.categoria,
-    categoriaId: destino.categoriaId,
+    plataforma,
+    grupo: rojo ? null : destino.grupo,
+    categoria: rojo ? null : destino.categoria,
+    categoriaId: rojo ? null : destino.categoriaId,
     confianza,
-    semaforo: semaforoDe(confianza),
+    semaforo,
     origen,
     capa,
     opciones,
@@ -390,16 +433,32 @@ function destinoCategoriaProveedor(
   return { destino: null, superpuesto: null, porNombre: false }
 }
 
+interface Accesorio {
+  palabras: string[]
+  construccionPara: boolean
+  esKit: boolean
+}
+
+/** Accesorio (palabra de accesorio, "… para <producto>" o kit KS-), o null */
+function detectarAccesorio(f: Pick<FilaParaClasificar, 'descripcion' | 'marca' | 'codigo'>): Accesorio | null {
+  const t = preparar([f.descripcion, f.marca ?? ''].join(' '))
+  const palabras = coincidencias(t, ACCESORIO)
+  const iPara = t.lista.indexOf('para')
+  const construccionPara = iPara >= 0 && PRODUCTOS_PARA.some(p => contiene(preparar(t.lista.slice(iPara + 1).join(' ')), p))
+  const esKit = (f.codigo ?? '').toUpperCase().startsWith('KS-')
+  return palabras.length || construccionPara || esKit ? { palabras, construccionPara, esKit } : null
+}
+
 function capa4(f: FilaParaClasificar, k: Clasificador): ClasificacionFila {
   const t = preparar([f.descripcion, f.marca ?? ''].join(' '))
   const cp = destinoCategoriaProveedor(f.categoriaProveedor, k)
   const motivoCp = f.categoriaProveedor ? ` + categoría del proveedor «${f.categoriaProveedor}»` : ''
 
   // Señales de producto
-  const accesorio = coincidencias(t, ACCESORIO)
-  const iPara = t.lista.indexOf('para')
-  const construccionPara = iPara >= 0 && PRODUCTOS_PARA.some(p => contiene(preparar(t.lista.slice(iPara + 1).join(' ')), p))
-  const esKit = (f.codigo ?? '').toUpperCase().startsWith('KS-')
+  const acc = detectarAccesorio(f)
+  const accesorio = acc?.palabras ?? []
+  const construccionPara = acc?.construccionPara ?? false
+  const esKit = acc?.esKit ?? false
   const superpuesto = SUPERPUESTOS.find(s => coincidencias(t, s.palabras).length > 0) ?? null
   const gm = new Map<string, { cat: CategoriaGomarket | null; palabras: string[] }>()
   for (const [clave, palabras] of Object.entries(GOMARKET)) {
@@ -407,7 +466,8 @@ function capa4(f: FilaParaClasificar, k: Clasificador): ClasificacionFila {
     if (m.length) gm.set(clave, { cat: k.categoriaPorClave.get(clave) ?? null, palabras: m })
   }
   const marca = t.lista.some(x => MARCAS.has(x))
-  const memoria = MEMORIA.test(plano(f.descripcion))
+  const memoria = tieneMemoria(plano(f.descripcion))
+  const modeloCelular = tieneModeloCelular(t.lista)
   const palabrasCelular = coincidencias(t, PALABRAS_CELULAR)
 
   // 1. Accesorios (incluidos los que nombran otro producto): siempre GoCelular / Addons
@@ -475,8 +535,10 @@ function capa4(f: FilaParaClasificar, k: Clasificador): ClasificacionFila {
   if (celSenales > 0 && !(marca && celSenales === 1 && cp.porNombre)) {
     const dest = GOCELULAR('Celulares')
     const coincide = cp.destino !== null && mismoDestino(cp.destino, dest)
-    // Celular = marca + memoria sin palabras de accesorio (orden 4 de la plataforma): 85
-    const conf = marca && memoria ? 85 : puntaje(celSenales, coincide)
+    // Celular = marca + memoria + (modelo de celular o palabra de celular), sin
+    // palabras de accesorio, tablet, notebook ni almacenamiento: 85. Solo marca
+    // + memoria: 75 (una tablet o un pendrive también los tienen).
+    const conf = marca && memoria && (modeloCelular || palabrasCelular.length > 0) ? 85 : Math.min(75, puntaje(celSenales, coincide))
     const senal = [marca && 'marca de celulares', memoria && 'memoria', palabrasCelular.length && 'palabra de celular'].filter(Boolean).join(' + ')
     return resultado(dest, conf, 'palabras_clave', 4, `Parece celular (${senal})${coincide ? motivoCp : ''}`)
   }
@@ -506,11 +568,52 @@ function capa4(f: FilaParaClasificar, k: Clasificador): ClasificacionFila {
   )
 }
 
+/** ¿La descripción contiene el patrón (palabra entera, plural simple, o frase)? */
+export function coincidePatron(descripcion: string, patron: string): boolean {
+  return contiene(preparar(descripcion), patron)
+}
+
+/**
+ * Resultado de una regla de capa 3 (90). Un accesorio, o algo "… para
+ * <producto>", no sale en verde por una regla que lo manda fuera de
+ * GoCelular / Addons: queda en 60 (amarillo) con las dos opciones.
+ */
+export function resultadoDeRegla(
+  f: Pick<FilaParaClasificar, 'descripcion' | 'marca' | 'codigo'>,
+  tipo: 'categoria_proveedor' | 'patron',
+  d: OpcionClasificacion,
+  motivo: string,
+): ClasificacionFila {
+  const origen: OrigenClasificacion = tipo === 'patron' ? 'regla_patron' : 'regla_categoria_proveedor'
+  const esAddons = d.plataforma === 'gocelular' && d.grupo === 'Addons'
+  if (!esAddons && detectarAccesorio(f)) {
+    const addons = GOCELULAR('Addons')
+    return resultado(addons, 60, origen, 3, `${motivo}, pero parece un accesorio: revisalo`, [addons, d])
+  }
+  return resultado(d, 90, origen, 3, motivo)
+}
+
 export function clasificarFila(f: FilaParaClasificar, k: Clasificador): ClasificacionFila {
   // Capa 1: corrección guardada para este proveedor + esta fila
   const exacta = f.clave ? k.exactas.get(f.clave) : undefined
   const dExacta = exacta ? destinoDeRegla(exacta, k) : null
   if (dExacta) return resultado(dExacta, 100, 'correccion', 1, 'Corrección guardada para este proveedor y SKU')
+  if (exacta) {
+    // La corrección apunta a una categoría de GoMarket que ya no está: no se
+    // ignora en silencio (otra capa podría dar otro destino en verde)
+    const resto = clasificarFila({ ...f, clave: '' }, k)
+    const opciones = resto.plataforma && (resto.grupo || resto.categoriaId)
+      ? [{ plataforma: resto.plataforma, grupo: resto.grupo, categoriaId: resto.categoriaId, categoria: resto.categoria }, ...resto.opciones.filter(o => o.plataforma !== resto.plataforma || o.grupo !== resto.grupo || o.categoriaId !== resto.categoriaId)]
+      : resto.opciones
+    return resultado(
+      { plataforma: exacta.plataforma === 'gocelular' || exacta.plataforma === 'gomarket' ? exacta.plataforma : null, grupo: null, categoriaId: null, categoria: null },
+      60,
+      'correccion',
+      1,
+      'Revisala: tu corrección apuntaba a una categoría que ya no existe',
+      opciones,
+    )
+  }
 
   // Capa 2: el producto ya existe en el catálogo
   const prod = f.productoId ? k.productos.get(f.productoId) : undefined
@@ -529,7 +632,8 @@ export function clasificarFila(f: FilaParaClasificar, k: Clasificador): Clasific
       )
     }
     // Tabla fija (5.5): Celulares → Celulares; todo lo demás → Addons (decisión 3)
-    const grupo: Grupo = prod.grupo ?? (prod.categoria === 'Celulares' ? 'Celulares' : 'Addons')
+    const cat = prod.categoria ? claveCategoria(prod.categoria) : ''
+    const grupo: Grupo = prod.grupo ?? (cat === 'celulares' || cat === 'celular' ? 'Celulares' : 'Addons')
     return resultado(GOCELULAR(grupo), 100, 'catalogo', 2, 'Grupo del producto en el catálogo')
   }
 
@@ -537,13 +641,12 @@ export function clasificarFila(f: FilaParaClasificar, k: Clasificador): Clasific
   const cp = normalizarCategoriaProveedor(f.categoriaProveedor)
   const rCp = cp ? k.porCategoriaProveedor.get(cp) : undefined
   const dCp = rCp ? destinoDeRegla(rCp, k) : null
-  if (dCp) return resultado(dCp, 90, 'regla_categoria_proveedor', 3, `Regla: lo que este proveedor llama «${f.categoriaProveedor?.trim()}»`)
+  if (dCp) return resultadoDeRegla(f, 'categoria_proveedor', dCp, `Regla: lo que este proveedor llama «${f.categoriaProveedor?.trim()}»`)
   if (k.patrones.length) {
-    const t = preparar(f.descripcion)
     for (const r of k.patrones) {
-      if (!contiene(t, r.valor)) continue
+      if (!coincidePatron(f.descripcion, r.valor)) continue
       const d = destinoDeRegla(r, k)
-      if (d) return resultado(d, 90, 'regla_patron', 3, `Regla: todo lo que contiene «${r.valor}»`)
+      if (d) return resultadoDeRegla(f, 'patron', d, `Regla: todo lo que contiene «${r.valor}»`)
     }
   }
 
@@ -573,7 +676,7 @@ const DICCIONARIO = [
  */
 export function palabraDistintiva(descripcion: string): string | null {
   const lista = tokens(descripcion)
-  const conocida = lista.find(x => DICCIONARIO.includes(x))
+  const conocida = lista.find(x => DICCIONARIO.includes(x) && validarPatron(x).ok)
   if (conocida) return conocida
   let mejor: string | null = null
   for (const x of lista) {

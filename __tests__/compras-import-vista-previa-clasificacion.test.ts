@@ -168,6 +168,9 @@ describe('validación de la corrección', () => {
     ['clave enorme', { clave: 'x'.repeat(2000) }],
     ['producto que no es uuid', { productoId: 'abc', destino: { plataforma: 'gocelular', grupo: 'Addons', categoriaId: null } }],
     ['patrón de una letra', { patron: 'a', destino: { plataforma: 'gocelular', grupo: 'Addons', categoriaId: null } }],
+    ['patrón de relleno', { patron: 'con', destino: { plataforma: 'gocelular', grupo: 'Addons', categoriaId: null } }],
+    ['patrón numérico', { patron: '128', destino: { plataforma: 'gocelular', grupo: 'Addons', categoriaId: null } }],
+    ['patrón de marca', { patron: 'Samsung', destino: { plataforma: 'gocelular', grupo: 'Addons', categoriaId: null } }],
   ])('rechaza: %s', (_n, p) => {
     expect(validarCorreccion({ ...base, destino: { plataforma: 'gocelular', grupo: 'Addons', categoriaId: null }, ...p }, CATS).ok).toBe(false)
   })
