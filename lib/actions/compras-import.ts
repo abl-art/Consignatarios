@@ -5,8 +5,8 @@
 // perfil de columnas (compras_import_perfiles), las correcciones de
 // clasificación (compras_clasif_reglas y compras_categoria_historial) y
 // Confirmar (paso 3a: importación, filas, equivalencias, altas y productos
-// nuevos de GoCelular). Nunca compras_precios ni compras_precios_historial
-// (paso 3b, detrás de COMPRAS_IMPORT_APLICAR_COSTOS).
+// nuevos). compras_precios y compras_precios_historial solo con el flag
+// COMPRAS_IMPORT_APLICAR_COSTOS encendido (paso 3b; apagado por defecto).
 //
 // Todas las acciones verifican sesión y permiso (compras > importar). El input
 // llega del navegador y sale de un Excel de terceros: se valida con
@@ -17,6 +17,7 @@
 // pueden no existir todavía: la lectura las trata como vacías y devuelve un
 // aviso; guardar el perfil falla con un mensaje claro.
 
+import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getUsuarioActual, requierePermiso } from '@/lib/permisos-server'
 import { fetchCatalogoReplicaCompras, getCategoriasGomarketConId } from '@/lib/gocelular'
@@ -24,6 +25,7 @@ import { ahoraArgentina } from '@/lib/lista-precios'
 import { armarVistaPrevia, type VistaPrevia } from '@/lib/compras-import/vista-previa'
 import { avisoPendientesGomarket, claveSku, huellaVista, planConfirmacion, validarDecisiones, type AltaExistente, type AltaParaPlanilla, type DecisionFila, type ProductoACrear } from '@/lib/compras-import/confirmacion'
 import { claveModelo } from '@/lib/compras-import/cruce'
+import { contadoresCostos, costosHabilitados, planCostos, resumenDeContadores, type CostoAEscribir, type ResumenCostos } from '@/lib/compras-import/costos'
 import {
   contadoresConfirmacion,
   elegirImportacion,
@@ -32,6 +34,8 @@ import {
   filaAlta,
   filaCabecera,
   filaExtra,
+  filaHistorialCosto,
+  filaPrecioCosto,
   filaProductoNuevo,
   filasImportacion,
   decisionesUtiles,
@@ -65,6 +69,8 @@ type Admin = ReturnType<typeof createAdminClient>
 type ErrorDb = { code?: string | null; message?: string | null } | null
 
 const SIN_PERMISO = 'No tenés permiso para importar listas de proveedores'
+const AVISO_SIN_BONOS =
+  'No se pudieron leer las campañas de bono: no se puede avisar qué modelos tienen bono (su costo se aplica igual; el precio de la tienda puede actualizarse solo cuando un bono arranque o venza).'
 const PAGINA = 1000
 /** Tamaño de las listas de un .in() (la URL de PostgREST tiene un largo máximo) */
 const TANDA_IN = 200
@@ -286,7 +292,7 @@ export async function guardarPerfilImport(input: unknown): Promise<{ ok: true; i
 /**
  * Campañas de bono (lista_precios_bonos). Lectura propia y no
  * getBonosRegistros: esa ignora el error de Supabase y devuelve [], y acá un
- * error tiene que notarse (sin datos de bonos, todo va con candado).
+ * error tiene que notarse (sin datos de bonos no se puede avisar cuáles tienen bono; no bloquea nada).
  */
 async function leerBonos(supabase: Admin): Promise<{ productoId: string; hasta: string | null; precioRepuestoAt: string | null }[]> {
   const r = await leerTodo<{ producto_id: string; hasta: string | null; precio_repuesto_at: string | null }>((a, b) =>
@@ -325,6 +331,8 @@ export interface ResultadoPrevisualizar {
   yaImportada: string | null
   /** Hay una confirmación de esta misma lista que quedó a medias */
   sinTerminar: boolean
+  /** Paso 3b: si Confirmar escribe costos (flag) y si las campañas de bono no se pudieron leer (solo cambia el aviso) */
+  costos: { habilitado: boolean; sinBonos: boolean }
 }
 
 export async function previsualizarLista(input: unknown): Promise<ResultadoPrevisualizar | { error: string }> {
@@ -358,7 +366,8 @@ export async function previsualizarLista(input: unknown): Promise<ResultadoPrevi
     const ps = c.previas
     const yaImportada = ps.filter(p => p.estado === 'aplicada' && p.aplicada_at).map(p => p.aplicada_at as string).sort().pop() ?? null
     const sinTerminar = ps.some(p => p.estado === 'previsualizada')
-    return { vista, productos: nombres, avisosCarga, categoriasGomarket, codigosCatalogo, yaImportada, sinTerminar }
+    const costos = { habilitado: costosHabilitados(process.env.COMPRAS_IMPORT_APLICAR_COSTOS), sinBonos: c.sinBonos }
+    return { vista, productos: nombres, avisosCarga, categoriasGomarket, codigosCatalogo, yaImportada, sinTerminar, costos }
   } catch (err) {
     console.error('[compras-import] vista previa:', err instanceof Error ? err.message : 'error')
     return { error: 'No se pudo armar la vista previa. Probá de nuevo en un rato.' }
@@ -380,6 +389,8 @@ interface VistaCargada {
   altasAMedias: AltaExistente[]
   /** Productos que crearon esas confirmaciones a medias */
   propios: Set<string>
+  /** No se pudieron leer las campañas de bono */
+  sinBonos: boolean
 }
 
 const COLUMNAS_PREVIA = 'id, estado, created_at, aplicada_at, contadores'
@@ -498,11 +509,12 @@ async function cargarVistaPrevia(supabase: Admin, e: PrevisualizarInput, previas
     avisosCarga.push('La réplica de GoMarket no está configurada: las filas de GoMarket quedan sin categoría.')
   }
   const categoriasGomarket = categorias ?? []
-  let conBono: string[]
+  // [Cambio del 12/12/2026 a pedido de Emiliano] El bono no bloquea el costo:
+  // solo se avisa. Si no se pueden leer las campañas, no se marca ninguno y se
+  // avisa que no se pudo verificar.
+  let conBono: string[] = []
   if (bonos === undefined) {
-    // Sin datos de bonos no se puede asegurar nada: se marcan todos los productos con precio de este proveedor.
-    conBono = precios.data.filter(p => p.proveedor_id === e.proveedorId).map(p => p.producto_id)
-    avisosCarga.push('No se pudieron leer las campañas de bono: por las dudas, todos los productos cruzados vienen marcados con candado.')
+    avisosCarga.push(AVISO_SIN_BONOS)
   } else {
     conBono = productosConBonoNoTerminado(bonos, ahoraArgentina().toISOString().slice(0, 10))
   }
@@ -558,6 +570,7 @@ async function cargarVistaPrevia(supabase: Admin, e: PrevisualizarInput, previas
     previas,
     altasAMedias,
     propios,
+    sinBonos: bonos === undefined,
   }
 }
 
@@ -576,6 +589,8 @@ export interface ResultadoConfirmacion {
   /** Productos de GoMarket creados en 360 que quedan pendientes de crear en GoMarket */
   pendientesGomarket: { sku: string; nombre: string }[]
   altasPendientes: { sku: string; nombre: string; plataforma: string; tipo: string }[]
+  /** Paso 3b: costos actualizados y salteados; null = flag apagado */
+  costos: ResumenCostos | null
   avisos: string[]
 }
 
@@ -646,8 +661,45 @@ function repetida(imp: ImportacionPrevia): ResultadoConfirmacion {
     productosCreados: [],
     pendientesGomarket: [],
     altasPendientes: [],
+    costos: resumenDeContadores(imp.contadores as Record<string, unknown>),
     avisos: [],
   }
+}
+
+/** Plazo por defecto de un costo nuevo: el del perfil y, si no, el del proveedor (notas.plazos, como Modelos y Precios) */
+function plazoPorDefecto(perfil: string | null | undefined, notas: string | null | undefined): string {
+  if (perfil) return perfil
+  try {
+    const p = notas ? (JSON.parse(notas) as { plazos?: unknown })?.plazos : null
+    return typeof p === 'string' ? p : ''
+  } catch {
+    return ''
+  }
+}
+
+/** Lo que dejó un intento anterior de ESTA importación en el historial (producto → costo escrito) */
+async function historialDe(supabase: Admin, importacionId: string): Promise<{ data: Map<string, number>; error: ErrorDb }> {
+  const r = await leerTodo<{ producto_id: string | null; costo_nuevo: number }>((a, b) =>
+    supabase.from('compras_precios_historial').select('producto_id, costo_nuevo').eq('importacion_id', importacionId).order('id').range(a, b),
+  )
+  const data = new Map<string, number>()
+  for (const h of r.data) if (h.producto_id) data.set(h.producto_id, Number(h.costo_nuevo))
+  return { data, error: r.error }
+}
+
+/** Plazo actual de cada producto de este proveedor en compras_precios, en tandas */
+async function plazosActuales(supabase: Admin, proveedorId: string, productos: string[]): Promise<{ data: Map<string, string | null>; error: ErrorDb }> {
+  const data = new Map<string, string | null>()
+  for (let i = 0; i < productos.length; i += TANDA_IN) {
+    const r = await supabase
+      .from('compras_precios')
+      .select('producto_id, plazo')
+      .eq('proveedor_id', proveedorId)
+      .in('producto_id', productos.slice(i, i + TANDA_IN))
+    if (r.error) return { data, error: r.error }
+    for (const x of (r.data ?? []) as { producto_id: string; plazo: string | null }[]) data.set(x.producto_id, x.plazo)
+  }
+  return { data, error: null }
 }
 
 /** SKU por .in(): un SKU puede tener hasta 60 caracteres (y crecer al ir en la URL) */
@@ -694,8 +746,12 @@ async function enLotes<T>(filas: T[], escribir: (lote: T[]) => PromiseLike<{ err
  * para poder pedirlos y con el alta pendiente de crear en GoMarket: el sync
  * de GoMarket no los oculta mientras esa alta esté pendiente o enviada.
  *   7. compras_importacion_filas (toda la lista)
+ *   7b. Paso 3b, solo con COMPRAS_IMPORT_APLICAR_COSTOS encendido
+ *       (lib/compras-import/costos.ts): compras_precios_historial (id
+ *       determinístico importación + producto, ignoreDuplicates) y DESPUÉS
+ *       compras_precios (mismo upsert que setPrecio). Un modelo por fila.
  *   8. compras_importaciones → aplicada
- * NUNCA compras_precios ni compras_precios_historial: eso es el paso 3b.
+ * Con el flag apagado no toca compras_precios ni compras_precios_historial.
  */
 export async function confirmarImportacion(input: unknown): Promise<ResultadoConfirmacion | ErrorConfirmacion> {
   const sinPermiso = await permiso('operar')
@@ -705,6 +761,7 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
   const { e, decisiones } = v
   if (e.perfil.moneda === 'USD' && e.cotizacion === null) return { error: 'Cargá la cotización del dólar: la lista es en dólares' }
   const supabase = createAdminClient()
+  const conCostos = costosHabilitados(process.env.COMPRAS_IMPORT_APLICAR_COSTOS)
 
   try {
     // Idempotencia primero: un doble clic llega con la vista previa vieja y
@@ -744,16 +801,17 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
       return { error: mensajeAMedias(aMedias), aMedias }
     }
 
-    if (huellaVista(c.vista.filas) !== v.huella) return { error: VISTA_CAMBIO, vistaCambio: true }
+    // Con costos, la huella incluye el costo que se vio por modelo: si cambió en el medio, no se pisa
+    if (huellaVista(c.vista.filas, conCostos ? c.vista.modelos : undefined) !== v.huella) return { error: VISTA_CAMBIO, vistaCambio: true }
     // Cada sí/no tiene que ser sobre el sugerido que calcula el servidor (I3)
     const sugeridos = new Map(c.vista.filas.map(f => [f.fila, f.cruce.sugeridoId]))
     if (decisiones.some(d => d.cruce && sugeridos.get(d.fila) !== d.sugeridoId)) return { error: VISTA_CAMBIO, vistaCambio: true }
 
     const [altasLeidas, prov, perfil] = await Promise.all([
       leerTodo<AltaExistente>((a, b) => supabase.from('compras_altas').select('plataforma, sku, producto_id, importacion_id').order('id').range(a, b)),
-      supabase.from('compras_proveedores').select('nombre').eq('id', e.proveedorId).maybeSingle(),
+      supabase.from('compras_proveedores').select('nombre, notas').eq('id', e.proveedorId).maybeSingle(),
       v.perfilId
-        ? supabase.from('compras_import_perfiles').select('id').eq('id', v.perfilId).eq('proveedor_id', e.proveedorId).maybeSingle()
+        ? supabase.from('compras_import_perfiles').select('id, plazo_default').eq('id', v.perfilId).eq('proveedor_id', e.proveedorId).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
     ])
     if (altasLeidas.error) throw new Error(`compras_altas: ${altasLeidas.error.message ?? 'error'}`)
@@ -780,6 +838,36 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     const productoIds = productoIdsPorSku(plan, importacionId)
     const ctxAlta = { importacionId, proveedorId: e.proveedorId, proveedorNombre, ahora }
     const avisos: string[] = []
+
+    // Paso 3b: qué costos se escriben (sobre la vista y el plan del servidor)
+    let costos: ResumenCostos | null = null
+    let aEscribir: (CostoAEscribir & { productoId: string; plazo: string })[] = []
+    if (conCostos) {
+      const pc = planCostos({ vista: c.vista, plan, sinBonos: c.sinBonos })
+      const nombreDe = new Map<string, string>([
+        ...c.catalogoProductos.map(p => [p.id, p.nombre] as [string, string]),
+        ...plan.productos.map(p => [productoIds.get(claveSku(p.sku)) as string, p.nombre] as [string, string]),
+      ])
+      const conId = pc.escribir.map(x => ({ ...x, productoId: x.productoId ?? (productoIds.get(claveSku(x.sku as string)) as string) }))
+      // Reintento: lo que ya escribió un intento anterior de esta importación
+      const previo = eleccion.tipo === 'reanudar' ? await historialDe(supabase, importacionId) : { data: new Map<string, number>(), error: null }
+      if (previo.error) throw new Error(`compras_precios_historial: ${previo.error.message ?? 'error'}`)
+      const planeados = new Set(conId.map(x => x.productoId))
+      const yaHechos = [...previo.data.keys()].filter(pid => !planeados.has(pid)).length
+      const distintos = conId.filter(x => previo.data.has(x.productoId) && previo.data.get(x.productoId) !== x.costoNuevo)
+      for (const x of distintos) {
+        avisos.push(`${nombreDe.get(x.productoId) ?? 'Un producto'}: un intento anterior de esta importación dejó otro costo; no se pisa con uno distinto. Revisalo en Modelos y Precios.`)
+      }
+      const sinDistintos = conId.filter(x => !distintos.includes(x))
+      const plazos = await plazosActuales(supabase, e.proveedorId, sinDistintos.map(x => x.productoId))
+      if (plazos.error) throw new Error(`compras_precios: ${plazos.error.message ?? 'error'}`)
+      const provData = prov.data as { notas?: string | null } | null
+      const defecto = plazoPorDefecto((perfil.data as { plazo_default?: string | null } | null)?.plazo_default, provData?.notas)
+      aEscribir = sinDistintos.map(x => ({ ...x, plazo: plazos.data.get(x.productoId) || defecto }))
+      costos = { ...pc.resumen, actualizados: aEscribir.length + yaHechos }
+      Object.assign(contadores, contadoresCostos(costos))
+      Object.assign(contadoresDb, contadoresCostos(costos))
+    }
     const aMedias = (paso: string, err: ErrorDb | { message?: string }) => {
       console.error(`[compras-import] confirmar (${paso}):`, err?.message ?? 'error')
       return { error: ERROR_A_MEDIAS }
@@ -901,10 +989,29 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
     )
     if (errFilas) return aMedias('filas', errFilas)
 
-    // Paso 3b (NO implementado): con COMPRAS_IMPORT_APLICAR_COSTOS encendido,
-    // acá se escribiría compras_precios (mismo upsert que setPrecio) y
-    // compras_precios_historial CON importacion_id, un cambio por modelo,
-    // antes de marcar la importación como aplicada.
+    // 7b. Paso 3b (flag encendido): primero el historial (un cambio por
+    // modelo, id determinístico: un reintento no lo duplica) y después el
+    // costo, con el mismo upsert que setPrecio. Si se corta entre los dos, el
+    // reintento ve el costo viejo, recalcula lo mismo y completa.
+    if (aEscribir.length) {
+      const hist = aEscribir.map(x =>
+        filaHistorialCosto({
+          importacionId, productoId: x.productoId, proveedorId: e.proveedorId, costoAnterior: x.costoAnterior, costoNuevo: x.costoNuevo,
+          porcentaje: x.porcentaje, usuario, ahora,
+        }),
+      )
+      const errHist = await enLotes(hist, lote => supabase.from('compras_precios_historial').upsert(lote, { onConflict: 'id', ignoreDuplicates: true }))
+      if (errHist) return aMedias('historial de costos', errHist)
+      const errCostos = await enLotes(aEscribir, lote =>
+        supabase
+          .from('compras_precios')
+          .upsert(lote.map(x => filaPrecioCosto({ productoId: x.productoId, proveedorId: e.proveedorId, precio: x.costoNuevo, plazo: x.plazo, ahora })), {
+            onConflict: 'producto_id,proveedor_id',
+          }),
+      )
+      if (errCostos) return aMedias('costos', errCostos)
+      revalidatePath('/compras')
+    }
 
     // 8. Recién ahora la importación cuenta como "lista anterior"
     const fin = await supabase
@@ -938,6 +1045,7 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
       productosCreados: creados.map(p => ({ sku: p.sku, nombre: p.nombre, plataforma: p.plataforma })),
       pendientesGomarket,
       altasPendientes: nuevas.map(a => ({ sku: a.sku, nombre: a.nombre, plataforma: a.plataforma, tipo: a.tipo })),
+      costos,
       avisos,
     }
   } catch (err) {

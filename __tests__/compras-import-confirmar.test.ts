@@ -239,11 +239,6 @@ describe('confirmarImportacion: qué escribe', () => {
     expect(filasDe('compras_productos').map(p => p.codigo)).toEqual(['CAB-1'])
     expect(filasDe('compras_altas').map(a => a.sku)).toEqual(['CAB-1'])
   })
-
-  it('con el flag de costos prendido tampoco escribe costos (3b no está implementado)', async () => {
-    process.env.COMPRAS_IMPORT_APLICAR_COSTOS = 'on'
-    expect(await confirmar([d(2, { cantidad: 1 })])).toMatchObject({ ok: true })
-  })
 })
 
 describe('listas grandes (revisión I4)', () => {

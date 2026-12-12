@@ -119,14 +119,14 @@ describe('previsualizarLista', () => {
     expect(escrituras()).toHaveLength(0)
   })
 
-  it('4: si falla la lectura de bonos, todos los productos del proveedor vienen con candado y avisa', async () => {
+  it('4: si falla la lectura de bonos no se bloquea nada: sin marca de bono y avisa que no se pudo verificar ([Cambio del 12/12/2026])', async () => {
     estado.respuestas.compras_productos = { data: [{ id: 'p1', codigo: 'A-1', nombre: 'Cable', plataforma: 'gocelular' }], error: null }
     estado.respuestas.compras_precios = { data: [{ producto_id: 'p1', proveedor_id: PROV, precio: 90 }], error: null }
     estado.respuestas.lista_precios_bonos = { data: null, error: { message: 'timeout' } }
     const r = await previsualizarLista(entrada())
     if ('error' in r) throw new Error(r.error)
-    expect(r.vista.filas[0]).toMatchObject({ conBono: true, aplicarPorDefecto: false })
-    expect(r.avisosCarga.join(' ')).toMatch(/campañas de bono/)
+    expect(r.vista.filas[0]).toMatchObject({ conBono: false })
+    expect(r.avisosCarga.join(' ')).toMatch(/No se pudieron leer las campañas de bono: no se puede avisar qué modelos tienen bono/)
   })
 
   it('4: lee los bonos con su vencimiento y si ya se repuso el precio', async () => {
