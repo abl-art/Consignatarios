@@ -4,7 +4,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { agregarProveedor, editarProveedor, eliminarProveedor } from '@/lib/actions/compras'
-import { filtrarProveedores, pesosEnteros } from '@/lib/proveedores-lista'
+import { filtrarProveedores, pesosEnteros, waWebLink } from '@/lib/proveedores-lista'
 
 interface Proveedor {
   id: string
@@ -302,6 +302,7 @@ export default function ProveedoresClient({
                 <th scope="col" className="text-left font-medium px-4 py-2.5">Nombre</th>
                 <th scope="col" className="text-left font-medium px-4 py-2.5">CUIT</th>
                 <th scope="col" className="text-left font-medium px-4 py-2.5">Mail</th>
+                <th scope="col" className="text-left font-medium px-4 py-2.5">WhatsApp</th>
                 <th scope="col" className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Límite otorgado</th>
                 <th scope="col" className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Límite disponible</th>
                 <th scope="col" className="px-2 py-2.5 w-10"><span className="sr-only">Editar</span></th>
@@ -310,11 +311,28 @@ export default function ProveedoresClient({
             <tbody>
               {visibles.map((p) => {
                 const disponible = p.limite_cuenta_corriente ? disponibles[p.id] : undefined
+                const wa = waWebLink(p.whatsapp)
                 return (
                   <tr key={p.id} className={`border-b border-gray-100 last:border-0 hover:bg-gray-50 ${editingId === p.id ? 'bg-indigo-50/60' : ''}`}>
                     <td className="px-4 py-2.5 font-medium text-gray-900">{p.nombre}</td>
                     <td className="px-4 py-2.5 text-gray-600 font-mono text-xs whitespace-nowrap">{p.cuit || '—'}</td>
                     <td className="px-4 py-2.5 text-gray-600">{p.email || '—'}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      {wa ? (
+                        <a
+                          href={wa}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Escribirle a ${p.nombre} por WhatsApp Web`}
+                          className="inline-flex items-center gap-1.5 text-emerald-700 hover:text-emerald-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+                        >
+                          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38a9.9 9.9 0 004.74 1.21h.004c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0012.04 2zm0 1.67c2.2 0 4.27.86 5.82 2.42a8.2 8.2 0 012.42 5.83c0 4.54-3.7 8.23-8.24 8.23-1.48 0-2.93-.4-4.19-1.15l-.3-.17-3.12.82.83-3.04-.2-.32a8.19 8.19 0 01-1.26-4.38c0-4.54 3.7-8.24 8.24-8.24zM8.53 7.33c-.16 0-.43.06-.66.31-.22.25-.87.85-.87 2.07 0 1.22.89 2.4 1.01 2.56.12.17 1.75 2.67 4.23 3.74.59.26 1.05.41 1.41.52.59.19 1.13.16 1.56.1.48-.07 1.47-.6 1.67-1.18.21-.58.21-1.07.15-1.18-.07-.1-.23-.16-.48-.29-.25-.12-1.47-.72-1.69-.81-.23-.08-.39-.12-.56.13-.16.25-.64.81-.78.97-.15.17-.29.19-.54.06-.25-.12-1.05-.39-1.99-1.23-.74-.66-1.23-1.47-1.38-1.72-.14-.25-.02-.38.11-.51.11-.11.25-.29.37-.43.13-.15.17-.25.25-.42.08-.16.04-.31-.02-.43-.06-.13-.56-1.35-.77-1.84-.2-.48-.41-.42-.56-.43h-.48z" /></svg>
+                          <span className="font-mono text-xs">{p.whatsapp}</span>
+                        </a>
+                      ) : (
+                        <span className="text-gray-400 font-mono text-xs">{p.whatsapp || '—'}</span>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5 text-right tabular-nums text-gray-700 whitespace-nowrap">{pesosEnteros(p.limite_cuenta_corriente || null)}</td>
                     <td className={`px-4 py-2.5 text-right tabular-nums whitespace-nowrap ${disponible !== undefined && disponible < 0 ? 'text-red-600 font-semibold' : 'text-gray-900'}`}>
                       {pesosEnteros(disponible ?? null)}

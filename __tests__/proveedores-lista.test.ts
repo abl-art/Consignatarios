@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { filtrarProveedores, pesosEnteros } from '@/lib/proveedores-lista'
+import { filtrarProveedores, pesosEnteros, waWebLink } from '@/lib/proveedores-lista'
 
 const LISTA = [
   { nombre: 'BGH S.A.', cuit: '30-50361289-1' },
@@ -32,5 +32,18 @@ describe('pesosEnteros', () => {
     expect(pesosEnteros(-1250.4)).toBe('−$ 1.250')
     expect(pesosEnteros(0)).toBe('$ 0')
     expect(pesosEnteros(null)).toBe('—')
+  })
+})
+
+describe('waWebLink', () => {
+  it('arma el link de WhatsApp Web con 549 adelante, venga como venga el número', () => {
+    expect(waWebLink('1155551234')).toBe('https://web.whatsapp.com/send?phone=5491155551234')
+    expect(waWebLink('+54 9 11 5555-1234')).toBe('https://web.whatsapp.com/send?phone=5491155551234')
+    expect(waWebLink('+541155551234')).toBe('https://web.whatsapp.com/send?phone=5491155551234')
+  })
+  it('vacío o incompleto: sin link', () => {
+    expect(waWebLink('')).toBeNull()
+    expect(waWebLink(null)).toBeNull()
+    expect(waWebLink('+54911')).toBeNull()
   })
 })
