@@ -1,9 +1,10 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { agregarProveedor, editarProveedor, eliminarProveedor } from '@/lib/actions/compras'
+import { filtrarProveedores, pesosEnteros } from '@/lib/proveedores-lista'
 
 interface Proveedor {
   id: string
@@ -46,8 +47,11 @@ function buildNotas(marcas: string[], plazos: string, observaciones: string): st
 export default function ProveedoresClient({
   proveedores,
   gomarketCategorias,
+  disponibles,
 }: {
   proveedores: Proveedor[]
+  /** Límite disponible por proveedor (id → pesos), solo de los que tienen límite cargado */
+  disponibles: Record<string, number>
   // Categorías activas de GOmarket: se suman como tipos de producto elegibles,
   // así el proveedor queda marcado como proveedor de esa categoría y aparece
   // en la grilla de precios de Modelos para esos productos
@@ -67,6 +71,14 @@ export default function ProveedoresClient({
   const [observaciones, setObservaciones] = useState('')
   const [limiteCta, setLimiteCta] = useState('')
   const [loading, setLoading] = useState(false)
+  const [busqueda, setBusqueda] = useState('')
+  const formRef = useRef<HTMLDivElement>(null)
+  const visibles = useMemo(() => filtrarProveedores(proveedores, busqueda), [proveedores, busqueda])
+  const mostrarForm = () => {
+    setShowForm(true)
+    // El formulario está arriba del listado: con una lista larga hay que llevarlo a la vista
+    setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0)
+  }
 
   // Tipos elegibles: los fijos de GOcelular + las categorías de GOmarket + lo que
   // el proveedor ya tenga marcado (para no esconder selecciones viejas al editar)
@@ -80,7 +92,7 @@ export default function ProveedoresClient({
   function startCreate() {
     setEditingId(null)
     resetForm()
-    setShowForm(true)
+    mostrarForm()
   }
 
   function startEdit(p: Proveedor) {
@@ -102,7 +114,7 @@ export default function ProveedoresClient({
     setPlazos(parsed.plazos)
     setObservaciones(parsed.observaciones)
     setLimiteCta(p.limite_cuenta_corriente ? String(p.limite_cuenta_corriente) : '')
-    setShowForm(true)
+    mostrarForm()
   }
 
   function cancelForm() {
@@ -148,26 +160,39 @@ export default function ProveedoresClient({
     setLoading(true)
     await eliminarProveedor(id)
     setLoading(false)
+    cancelForm()
     router.refresh()
   }
 
   return (
-    <div className="p-4 md:p-6 max-w-4xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-4">
-          <Link href="/compras" className="flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700">
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
-            Compras
-          </Link>
-          <h1 className="text-2xl font-bold text-gray-900">Proveedores</h1>
+    <div className="p-4 md:p-6 max-w-6xl mx-auto">
+      <div className="flex items-center gap-4 mb-5">
+        <Link href="/compras" className="flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700">
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
+          Compras
+        </Link>
+        <h1 className="text-2xl font-bold text-gray-900">Proveedores</h1>
+      </div>
+
+      <div className="flex flex-col sm:flex-row gap-3 mb-5">
+        <div className="relative flex-1">
+          <svg className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" /></svg>
+          <input
+            type="search"
+            value={busqueda}
+            onChange={(e) => setBusqueda(e.target.value)}
+            placeholder="Buscar por nombre o CUIT"
+            aria-label="Buscar proveedor por nombre o CUIT"
+            className="w-full pl-9 pr-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+          />
         </div>
-        <button onClick={startCreate} className="px-5 py-2 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 transition-colors">
-          Nuevo Proveedor
+        <button onClick={startCreate} className="px-5 py-2 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2">
+          + Nuevo
         </button>
       </div>
 
       {showForm && (
-        <div className="bg-white rounded-xl border border-gray-200 p-6 mb-6">
+        <div ref={formRef} className="bg-white rounded-xl border border-gray-200 p-6 mb-6 scroll-mt-4">
           <h3 className="text-lg font-semibold text-gray-900 mb-4">{editingId ? 'Editar Proveedor' : 'Nuevo Proveedor'}</h3>
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -248,7 +273,12 @@ export default function ProveedoresClient({
               </div>
             </div>
 
-            <div className="flex gap-3 justify-end">
+            <div className="flex gap-3 justify-end items-center">
+              {editingId && (
+                <button type="button" onClick={() => handleDelete(editingId)} disabled={loading} className="mr-auto px-3 py-2 text-sm text-red-600 border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-50">
+                  Eliminar proveedor
+                </button>
+              )}
               <button type="button" onClick={cancelForm} className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800">Cancelar</button>
               <button type="submit" disabled={loading} className="px-5 py-2 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 disabled:opacity-50">{loading ? 'Guardando...' : 'Guardar'}</button>
             </div>
@@ -260,54 +290,54 @@ export default function ProveedoresClient({
         <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
           <p className="text-gray-400 text-sm">No hay proveedores registrados</p>
         </div>
+      ) : visibles.length === 0 ? (
+        <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
+          <p className="text-gray-500 text-sm">Ningún proveedor coincide con «{busqueda.trim()}».</p>
+        </div>
       ) : (
-        <div className="space-y-3">
-          {proveedores.map((p) => {
-            const parsed = parseNotas(p.notas)
-            let tipos: string[] = []
-            try {
-              const arr = JSON.parse(p.direccion || '[]')
-              tipos = Array.isArray(arr) ? arr : [p.direccion].filter(Boolean)
-            } catch {
-              tipos = p.direccion ? [p.direccion] : []
-            }
-            return (
-              <div key={p.id} className="bg-white rounded-xl border border-gray-200 p-5">
-                <div className="flex items-start justify-between">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="font-semibold text-gray-900">{p.nombre}</h3>
-                      {tipos.map(t => (
-                        <span key={t} className={`text-xs px-2 py-0.5 rounded-full ${gomarketCategorias.includes(t) ? 'bg-violet-100 text-violet-700' : 'bg-indigo-100 text-indigo-700'}`}>{t}</span>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-sm text-gray-500">
-                      {p.contacto && <span>Contacto: {p.contacto}</span>}
-                      {p.cuit && <span>CUIT: {p.cuit}</span>}
-                      {p.whatsapp && <span>WA: {p.whatsapp}</span>}
-                      {p.email && <span>{p.email}</span>}
-                    </div>
-                    <div className="flex flex-wrap gap-2 mt-2">
-                      {parsed.marcas.length > 0 && parsed.marcas.map(m => (
-                        <span key={m} className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">{m}</span>
-                      ))}
-                      {parsed.plazos && <span className="text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded-full">{parsed.plazos}</span>}
-                      {p.limite_cuenta_corriente && (
-                        <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">
-                          Línea: ${(p.limite_cuenta_corriente / 1_000_000).toFixed(0)}M
-                        </span>
-                      )}
-                    </div>
-                    {parsed.observaciones && <p className="text-xs text-gray-400 mt-1">{parsed.observaciones}</p>}
-                  </div>
-                  <div className="flex gap-2 shrink-0">
-                    <button onClick={() => startEdit(p)} className="px-3 py-1.5 text-xs bg-gray-100 text-gray-600 rounded-lg hover:bg-gray-200">Editar</button>
-                    <button onClick={() => handleDelete(p.id)} disabled={loading} className="px-3 py-1.5 text-xs bg-red-100 text-red-700 rounded-lg hover:bg-red-200 disabled:opacity-50">Eliminar</button>
-                  </div>
-                </div>
-              </div>
-            )
-          })}
+        <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-gray-50 border-b border-gray-200 text-xs text-gray-600">
+                <th scope="col" className="text-left font-medium px-4 py-2.5">Nombre</th>
+                <th scope="col" className="text-left font-medium px-4 py-2.5">CUIT</th>
+                <th scope="col" className="text-left font-medium px-4 py-2.5">Mail</th>
+                <th scope="col" className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Límite otorgado</th>
+                <th scope="col" className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Límite disponible</th>
+                <th scope="col" className="px-2 py-2.5 w-10"><span className="sr-only">Editar</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibles.map((p) => {
+                const disponible = p.limite_cuenta_corriente ? disponibles[p.id] : undefined
+                return (
+                  <tr key={p.id} className={`border-b border-gray-100 last:border-0 hover:bg-gray-50 ${editingId === p.id ? 'bg-indigo-50/60' : ''}`}>
+                    <td className="px-4 py-2.5 font-medium text-gray-900">{p.nombre}</td>
+                    <td className="px-4 py-2.5 text-gray-600 font-mono text-xs whitespace-nowrap">{p.cuit || '—'}</td>
+                    <td className="px-4 py-2.5 text-gray-600">{p.email || '—'}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-gray-700 whitespace-nowrap">{pesosEnteros(p.limite_cuenta_corriente || null)}</td>
+                    <td className={`px-4 py-2.5 text-right tabular-nums whitespace-nowrap ${disponible !== undefined && disponible < 0 ? 'text-red-600 font-semibold' : 'text-gray-900'}`}>
+                      {pesosEnteros(disponible ?? null)}
+                    </td>
+                    <td className="px-2 py-1.5 text-center">
+                      <button
+                        onClick={() => startEdit(p)}
+                        title={`Editar ${p.nombre}`}
+                        aria-label={`Editar ${p.nombre}`}
+                        className="p-1.5 rounded-lg text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536M4 20h4l10.5-10.5a2.5 2.5 0 00-3.536-3.536L4.5 16.5 4 20z" /></svg>
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+          <p className="px-4 py-2 text-xs text-gray-400 border-t border-gray-100">
+            {visibles.length === proveedores.length ? `${proveedores.length} proveedores` : `${visibles.length} de ${proveedores.length} proveedores`}
+            {' · '}Límite disponible = límite otorgado menos los cheques pendientes de pago, igual que en Compras.
+          </p>
         </div>
       )}
     </div>
