@@ -48,10 +48,13 @@ export default function ProveedoresClient({
   proveedores,
   gomarketCategorias,
   disponibles,
+  tomados,
 }: {
   proveedores: Proveedor[]
   /** Límite disponible por proveedor (id → pesos), solo de los que tienen límite cargado */
   disponibles: Record<string, number>
+  /** Límite tomado por proveedor (id → pesos): los cheques pendientes de pago */
+  tomados: Record<string, number>
   // Categorías activas de GOmarket: se suman como tipos de producto elegibles,
   // así el proveedor queda marcado como proveedor de esa categoría y aparece
   // en la grilla de precios de Modelos para esos productos
@@ -304,6 +307,7 @@ export default function ProveedoresClient({
                 <th scope="col" className="text-left font-medium px-4 py-2.5">Mail</th>
                 <th scope="col" className="text-left font-medium px-4 py-2.5">WhatsApp</th>
                 <th scope="col" className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Límite otorgado</th>
+                <th scope="col" className="text-right font-semibold px-4 py-2.5 whitespace-nowrap text-red-700">Límite tomado</th>
                 <th scope="col" className="text-right font-medium px-4 py-2.5 whitespace-nowrap">Límite disponible</th>
                 <th scope="col" className="px-2 py-2.5 w-10"><span className="sr-only">Editar</span></th>
               </tr>
@@ -312,6 +316,7 @@ export default function ProveedoresClient({
               {visibles.map((p) => {
                 const disponible = p.limite_cuenta_corriente ? disponibles[p.id] : undefined
                 const wa = waWebLink(p.whatsapp)
+                const tomado = p.limite_cuenta_corriente ? tomados[p.id] : undefined
                 return (
                   <tr key={p.id} className={`border-b border-gray-100 last:border-0 hover:bg-gray-50 ${editingId === p.id ? 'bg-indigo-50/60' : ''}`}>
                     <td className="px-4 py-2.5 font-medium text-gray-900">{p.nombre}</td>
@@ -334,6 +339,7 @@ export default function ProveedoresClient({
                       )}
                     </td>
                     <td className="px-4 py-2.5 text-right tabular-nums text-gray-700 whitespace-nowrap">{pesosEnteros(p.limite_cuenta_corriente || null)}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums whitespace-nowrap font-semibold text-red-600">{pesosEnteros(tomado ?? null)}</td>
                     <td className={`px-4 py-2.5 text-right tabular-nums whitespace-nowrap ${disponible !== undefined && disponible < 0 ? 'text-red-600 font-semibold' : 'text-gray-900'}`}>
                       {pesosEnteros(disponible ?? null)}
                     </td>
@@ -354,7 +360,7 @@ export default function ProveedoresClient({
           </table>
           <p className="px-4 py-2 text-xs text-gray-400 border-t border-gray-100">
             {visibles.length === proveedores.length ? `${proveedores.length} proveedores` : `${visibles.length} de ${proveedores.length} proveedores`}
-            {' · '}Límite disponible = límite otorgado menos los cheques pendientes de pago, igual que en Compras.
+            {' · '}Límite tomado = cheques pendientes de pago; disponible = otorgado menos tomado, igual que en Compras.
           </p>
         </div>
       )}
