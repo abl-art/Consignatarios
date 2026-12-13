@@ -106,10 +106,12 @@ describe('sumarImportacionANota: reemplazo por lista (revisión C1, C2, I1)', ()
 
   it('C1: la misma lista reconfirmada con otra cantidad deja la nueva (6, no 5 + 6)', async () => {
     await sumar({ decisiones: [{ fila: 4, cantidad: 5 }] })
-    const r = await sumar({ importacionId: IMP2, decisiones: [{ fila: 4, cantidad: 6 }] })
+    const r = await sumar({ importacionId: IMP2, decisiones: [{ fila: 4, cantidad: 6 }], ahora: '2026-12-12T12:00:00.000Z' })
     expect(r.data?.notas).toEqual([expect.objectContaining({ items: 1, unidades: 6 })])
     expect(cantidades()).toEqual({ PNE040285: 6 })
     expect(filasDe('compras_nota_eventos')).toHaveLength(1)
+    // El aporte reescrito conserva su fecha: no se mueve en el orden del libro
+    expect(filasDe('compras_nota_eventos')[0].created_at).toBe(AHORA)
   })
 
   it('una fila de la misma lista que dejó de tener cantidad pasa a 0 (y la pantalla la oculta)', async () => {

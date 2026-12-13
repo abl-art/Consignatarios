@@ -216,7 +216,8 @@ export function proyectarItems(eventos: EventoNota[]): { items: ItemProyectado[]
     const previo = items.get(clave)
     if (e.tipo === 'item_agregado') {
       const cantidad = Math.max(0, numeroONull(det.cantidad) ?? 0)
-      const total = Math.max(0, (previo?.cantidad ?? 0) + cantidad)
+      // Sin recortar acá: el piso en 0 se aplica una sola vez, al final (el orden no cambia el total)
+      const total = (previo?.cantidad ?? 0) + cantidad
       // Un aporte en 0 no define los datos del ítem si ya hay uno con cantidad
       if (previo && previo.conCantidad && cantidad === 0) {
         items.set(clave, { ...previo, cantidad: total })
@@ -247,11 +248,11 @@ export function proyectarItems(eventos: EventoNota[]): { items: ItemProyectado[]
         clave_item: clave, producto_id: null, importacion_id: null, fila_numero: null, codigo: null, nombre: null, color: null, cantidad: 0, precio: null,
         conCantidad: false, huella: null,
       }
-      items.set(clave, { ...base, cantidad: Math.max(0, base.cantidad + (numeroONull(det.delta) ?? 0)) })
+      items.set(clave, { ...base, cantidad: base.cantidad + (numeroONull(det.delta) ?? 0) })
     }
   }
   return {
-    items: [...items.values()].map(({ conCantidad: _c, huella: _h, ...i }) => i),
+    items: [...items.values()].map(({ conCantidad: _c, huella: _h, ...i }) => ({ ...i, cantidad: Math.max(0, i.cantidad) })),
     avisos: avisosDetalle.map(a => a.aviso),
     avisosDetalle,
   }

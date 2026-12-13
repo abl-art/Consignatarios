@@ -188,7 +188,8 @@ async function aplicarEnNota(
       // Si la fila ahora es otro producto, la clave vieja también se reproyecta
       if (ex && typeof ex.detalle.clave_item === 'string') claves.add(ex.detalle.clave_item)
       if (!ex || ex.tipo !== 'item_agregado' || estable(ex.detalle) !== estable(n.detalle)) {
-        aEscribir.push({ id: n.id, nota_id: nota.id, tipo: 'item_agregado', detalle: n.detalle, usuario: x.usuario, created_at: x.ahora })
+        // Un aporte que ya existía conserva su fecha: reescribirlo no lo mueve en el orden del libro
+        aEscribir.push({ id: n.id, nota_id: nota.id, tipo: 'item_agregado', detalle: n.detalle, usuario: x.usuario, created_at: ex?.created_at ?? x.ahora })
       }
     }
     // Filas de esta misma lista que dejaron de tener cantidad
@@ -197,7 +198,7 @@ async function aplicarEnNota(
       if (!(Number(ex.detalle.cantidad) > 0)) continue
       if (typeof ex.detalle.clave_item === 'string') claves.add(ex.detalle.clave_item)
       quitadas.add(ex.id)
-      aEscribir.push({ id: ex.id, nota_id: nota.id, tipo: 'item_agregado', detalle: { ...ex.detalle, cantidad: 0, importacion_id: x.importacionId }, usuario: x.usuario, created_at: x.ahora })
+      aEscribir.push({ id: ex.id, nota_id: nota.id, tipo: 'item_agregado', detalle: { ...ex.detalle, cantidad: 0, importacion_id: x.importacionId }, usuario: x.usuario, created_at: ex.created_at })
     }
 
     for (const lote of tandas(aEscribir, LOTE)) {

@@ -516,6 +516,14 @@ describe('a medias con decisiones distintas (revisión C1, I1, I2)', () => {
 describe('confirmarImportacion: nota de pedido (paso 5a)', () => {
   const todasLasNotas = () => ['compras_notas', 'compras_nota_items', 'compras_nota_eventos'].flatMap(t => filasDe(t))
   const cantidadesNota = () => Object.fromEntries(filasDe('compras_nota_items').map(i => [i.codigo, i.cantidad]))
+  /** Como una importación aplicada antes de que existiera la nota: sin tablas de nota y sin la marca nota_ok */
+  const sinNota = () => {
+    for (const t of ['compras_notas', 'compras_nota_items', 'compras_nota_eventos']) sb().db[t] = []
+    for (const i of filasDe('compras_importaciones')) {
+      const { nota_ok: _n, ...resto } = i.contadores as Record<string, unknown>
+      i.contadores = resto
+    }
+  }
 
   it('con cantidades: devuelve la nota con los ítems y deja la importación aplicada', async () => {
     const r = await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 }), d(5, { cantidad: 3 }), d(3, { tildada: true })])
@@ -597,7 +605,7 @@ describe('confirmarImportacion: nota de pedido (paso 5a)', () => {
     const r1 = await confirmar(dec)
     expect(r1).toMatchObject({ ok: true })
     // Como quedó la importación de BGH: aplicada, sin nota
-    for (const t of ['compras_notas', 'compras_nota_items', 'compras_nota_eventos']) sb().db[t] = []
+    sinNota()
     const r2 = await confirmar(dec)
     expect(r2).toMatchObject({ ok: true, repetida: true })
     if (!('ok' in r2)) return
@@ -615,7 +623,7 @@ describe('confirmarImportacion: nota de pedido (paso 5a)', () => {
   it('«repetida» con la nota que falla: devuelve igual la repetida, sin nota y con aviso', async () => {
     const dec = [d(4, { cantidad: 2 })]
     await confirmar(dec)
-    for (const t of ['compras_notas', 'compras_nota_items', 'compras_nota_eventos']) sb().db[t] = []
+    sinNota()
     sb().fallarUnaVez('compras_notas', 'insert')
     const r = await confirmar(dec)
     expect(r).toMatchObject({ ok: true, repetida: true, nota: null })
@@ -636,6 +644,42 @@ describe('confirmarImportacion: nota de pedido (paso 5a)', () => {
     const r = await confirmar(dec)
     expect(r).toMatchObject({ ok: true, repetida: true, nota: null, avisos: [] })
     expect(sb().llamadas.slice(antes).filter(l => l.tabla.startsWith('compras_nota'))).toEqual([])
+  })
+
+  it('revisión 13/12 (1): con la nota ya enviada, la «repetida» no vuelve a poner la lista en una nota nueva', async () => {
+    const dec = [d(4, { cantidad: 50 })]
+    await confirmar(dec)
+    expect(filasDe('compras_importaciones')[0].contadores).toMatchObject({ nota_ok: true })
+    filasDe('compras_notas')[0].estado = 'enviada'
+    const antes = escrituras().length
+    expect(await confirmar(dec)).toMatchObject({ ok: true, repetida: true, nota: null, avisos: [] })
+    expect(escrituras().length).toBe(antes)
+    expect(filasDe('compras_notas')).toHaveLength(1)
+  })
+
+  it('revisión 13/12 (2): confirmación sin cantidades cuya nota falla: la «repetida» termina de quitar lo que la lista había dejado', async () => {
+    await confirmar([d(4, { cantidad: 50 })])
+    sb().fallarUnaVez('compras_nota_eventos', 'upsert')
+    const sin = [d(4, { tildada: true })]
+    const r1 = await confirmar(sin)
+    expect(r1).toMatchObject({ ok: true, repetida: false, nota: null })
+    expect(cantidadesNota()).toEqual({ 'PH-HL300': 50 })
+    const r2 = await confirmar(sin)
+    expect(r2).toMatchObject({ ok: true, repetida: true })
+    expect(cantidadesNota()).toEqual({ 'PH-HL300': 0 })
+    if ('ok' in r2) expect(r2.avisos).toContain('Se quitó de la nota 1 ítem de esta misma lista que ahora no tiene cantidad.')
+  })
+
+  it('revisión 13/12 (3): la «repetida» de una confirmación vieja no pisa a una más nueva de la misma lista', async () => {
+    await confirmar([d(4, { cantidad: 50 })])
+    await confirmar([d(4, { cantidad: 80 })])
+    // Aunque la vieja no tuviera la marca (aplicada antes del 5a), la nota es de la última
+    const vieja = filasDe('compras_importaciones')[0]
+    const { nota_ok: _n, ...resto } = vieja.contadores as Record<string, unknown>
+    vieja.contadores = resto
+    vieja.aplicada_at = '2026-01-01T00:00:00.000Z'
+    expect(await confirmar([d(4, { cantidad: 50 })])).toMatchObject({ ok: true, repetida: true, nota: null, avisos: [] })
+    expect(cantidadesNota()).toEqual({ 'PH-HL300': 80 })
   })
 
   it('sin cantidades: nota null y no se crea ninguna nota', async () => {

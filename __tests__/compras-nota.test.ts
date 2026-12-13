@@ -196,4 +196,13 @@ describe('proyectarItems', () => {
     ])
     expect(r.items.map(i => [i.clave_item, i.cantidad]).sort()).toEqual([['OTRO', 3], ['PNE040288', 50]])
   })
+
+  it('revisión 13/12 (4): el piso en 0 se aplica al final: el orden entre una edición manual y un aporte no cambia el total', () => {
+    const ag = (created_at: string) => ({ id: 'a', tipo: 'item_agregado', created_at, detalle: { clave_item: 'X', cantidad: 6, huella_lista: 'h' } })
+    const mod = { id: 'm', tipo: 'item_modificado', created_at: '2026-12-12T11:00:00.000Z', detalle: { clave_item: 'X', delta: -2 } }
+    expect(proyectarItems([ag('2026-12-12T10:00:00.000Z'), mod]).items[0].cantidad).toBe(4)
+    expect(proyectarItems([mod, ag('2026-12-12T12:00:00.000Z')]).items[0].cantidad).toBe(4)
+    expect(proyectarItems([mod]).items[0].cantidad).toBe(0)
+  })
+
 })
