@@ -119,6 +119,15 @@ export default async function ComprasPage() {
       color: 'teal',
       iconPath: 'M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12',
     },
+    {
+      href: '/compras/notas',
+      title: 'Notas de pedido',
+      description: 'Lo que se va sumando a cada proveedor al confirmar importaciones con cantidades',
+      count: '' as const,
+      countLabel: 'notas abiertas · solo lectura',
+      color: 'cyan',
+      iconPath: 'M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z',
+    },
   ]
 
   const colorClasses: Record<string, { bg: string; text: string; border: string; badge: string }> = {
@@ -129,6 +138,7 @@ export default async function ComprasPage() {
     violet: { bg: 'bg-violet-600', text: 'text-violet-600', border: 'border-violet-200', badge: 'bg-violet-100 text-violet-700' },
     rose: { bg: 'bg-rose-600', text: 'text-rose-600', border: 'border-rose-200', badge: 'bg-rose-100 text-rose-700' },
     teal: { bg: 'bg-teal-600', text: 'text-teal-600', border: 'border-teal-200', badge: 'bg-teal-100 text-teal-700' },
+    cyan: { bg: 'bg-cyan-700', text: 'text-cyan-700', border: 'border-cyan-200', badge: 'bg-cyan-100 text-cyan-800' },
   }
 
   return (
