@@ -11,16 +11,21 @@ import { uuidDe } from './escritura'
 
 export type PlataformaNota = 'gocelular' | 'gomarket'
 
-/** Forma mínima de una fila de compras_importacion_filas */
+/**
+ * Forma mínima de una fila de compras_importacion_filas (mismos nombres que la
+ * tabla y que filasImportacion). fila_original y clasificacion son jsonb: se
+ * leen sin suponer el tipo.
+ */
 export interface FilaParaNota {
   fila_numero: number
   /** Código del proveedor */
   codigo: string | null
   descripcion: string | null
-  costo_pesos: number | null
+  /** numeric: puede llegar como texto desde la base */
+  costo_pesos: number | string | null
   producto_id: string | null
-  fila_original: { color?: string | null } | null
-  clasificacion: { plataforma?: string | null } | null
+  fila_original: { color?: unknown } | null
+  clasificacion: { plataforma?: unknown } | null
 }
 
 export interface ProductoParaNota {
@@ -79,7 +84,7 @@ export function claveItem(x: {
   return color ? `${base}|${color}` : base
 }
 
-function plataformaDe(p: string | null | undefined): PlataformaNota | null {
+function plataformaDe(p: unknown): PlataformaNota | null {
   return p === 'gocelular' || p === 'gomarket' ? p : null
 }
 
@@ -108,7 +113,8 @@ export function aportesDeImportacion(x: {
     const f = porFila.get(d.fila)
     if (!f) continue
     const p = f.producto_id ? productos.get(f.producto_id) : undefined
-    const color = (f.fila_original?.color ?? '').trim() || null
+    const crudo = f.fila_original?.color
+    const color = typeof crudo === 'string' ? crudo.trim() || null : null
     const codigo = p ? p.codigo : f.codigo
     out.push({
       id: idAporte(x.importacionId, f.fila_numero),
