@@ -1,27 +1,32 @@
-// Compras > Nota de pedido, paso 5a: suma una importación confirmada a la nota
+// Compras > Nota de pedido, paso 5a: suma una importación aplicada a la nota
 // abierta del proveedor (diseño 4.4 y 5.7). De SERVIDOR: la llaman
-// confirmarImportacion (paso 7c) y su camino «repetida".
+// confirmarImportacion (paso 9, después de aplicar) y su camino «repetida».
 //
-// Sin transacciones (PostgREST no las da entre tablas). Idempotencia:
-//   - compras_nota_eventos es el libro: un `item_agregado` por importación +
-//     fila con id determinístico (idAporte); se inserta con ignoreDuplicates,
-//     así un reintento o un doble clic no lo duplican. Un aporte ya registrado
-//     queda en la nota donde entró (aunque esa nota se haya cerrado).
-//   - compras_nota_items es la proyección: después de insertar, se recalculan
-//     desde TODOS los eventos de la nota los ítems que tocó esta importación,
-//     y solo se escriben los que difieren. Un corte entre el evento y el ítem
-//     se arregla solo en el reintento.
-//   - Una nota abierta por proveedor + plataforma (compras_notas_abierta_uidx):
-//     si el insert choca (23505), otra petición la creó y se relee.
-//   - Dos importaciones a la vez sobre el mismo ítem: la que proyectó con
-//     eventos viejos podría pisar a la otra. Después de escribir se releen los
-//     ids de eventos de la nota; si aparecieron otros, se vuelve a proyectar.
+// Sin transacciones (PostgREST no las da entre tablas). Reglas (revisión 13/12):
+//   - Siempre contra la nota ABIERTA del proveedor + plataforma (una sola, por
+//     compras_notas_abierta_uidx; si el insert choca con 23505, otra petición
+//     la creó y se relee). Nunca se escribe ni se proyecta en una nota
+//     cerrada o enviada.
+//   - compras_nota_eventos es el libro: un `item_agregado` por fila de una
+//     LISTA dentro de la nota (idAporte = nota + proveedor + huella de la lista
+//     + fila), con upsert que PISA: queda la última cantidad, precio e
+//     importación confirmados para esa fila de esa lista. Reconfirmar la misma
+//     lista no suma; listas distintas del mismo producto sí. Las filas de esa
+//     lista que ya no tienen cantidad pasan a 0.
+//   - compras_nota_items es la proyección: se recalculan desde TODOS los
+//     eventos de la nota las claves tocadas y se escriben solo las que
+//     difieren (sin cambios = sin escrituras). Un corte entre el evento y el
+//     ítem se arregla en el reintento.
+//   - Otra petición puede escribir la misma nota en el medio: después de
+//     escribir se releen los eventos; si cambiaron, se vuelve a proyectar
+//     (hasta MAX_VUELTAS; si se agotan, error).
 
 import type { createAdminClient } from '@/lib/supabase/admin'
 import { leerTodo, type ErrorDb } from './leer-todo'
 import {
   aportesDeImportacion,
   detalleDeAporte,
+  idAporte,
   proyectarItems,
   type AporteNota,
   type EventoNota,
@@ -37,9 +42,9 @@ export interface NotaTocada {
   notaId: string
   numero: number
   plataforma: PlataformaNota
-  /** Ítems (claves distintas) que aportó ESTA importación a la nota */
+  /** Ítems (claves distintas) que aporta ESTA importación a la nota */
   items: number
-  /** Unidades que aportó ESTA importación a la nota */
+  /** Unidades que aporta ESTA importación a la nota */
   unidades: number
 }
 
@@ -56,7 +61,7 @@ const TANDA_IN = 100
 /** clave_item: SKU + color, puede ser más larga que un uuid */
 const TANDA_CLAVES = 100
 const LOTE = 500
-/** Vueltas de reproyección si otra petición agrega eventos a la misma nota mientras tanto */
+/** Vueltas de reproyección si otra petición escribe eventos en la misma nota mientras tanto */
 const MAX_VUELTAS = 3
 
 function tandas<T>(xs: T[], n: number): T[][] {
@@ -66,6 +71,17 @@ function tandas<T>(xs: T[], n: number): T[][] {
 }
 
 const falla = (paso: string, e: ErrorDb | { message?: string | null }) => ({ data: null, error: { message: `${paso}: ${e?.message ?? 'error desconocido'}` } })
+
+/** JSON con las claves ordenadas: jsonb devuelve las claves en otro orden que el que se mandó */
+function estable(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v ?? null)
+  if (Array.isArray(v)) return `[${v.map(estable).join(',')}]`
+  const o = v as Record<string, unknown>
+  return `{${Object.keys(o).sort().map(k => `${JSON.stringify(k)}:${estable(o[k])}`).join(',')}}`
+}
+
+const firmaEventos = (evs: EventoNota[]) =>
+  evs.map(e => `${e.id}|${e.tipo}|${estable(e.detalle)}`).sort().join('\n')
 
 async function leerProductos(supabase: SupabaseAdmin, ids: string[]): Promise<Resultado<ProductoParaNota[]>> {
   const out: ProductoParaNota[] = []
@@ -77,38 +93,41 @@ async function leerProductos(supabase: SupabaseAdmin, ids: string[]): Promise<Re
   return { data: out, error: null }
 }
 
-/** id del evento → nota donde está */
-async function notaDeEventos(supabase: SupabaseAdmin, ids: string[]): Promise<Resultado<Map<string, string>>> {
-  const out = new Map<string, string>()
-  for (const t of tandas(ids, TANDA_IN)) {
-    const r = await supabase.from('compras_nota_eventos').select('id, nota_id').in('id', t)
-    if (r.error) return falla('compras_nota_eventos', r.error)
-    for (const e of (r.data ?? []) as { id: string; nota_id: string }[]) out.set(e.id, e.nota_id)
-  }
-  return { data: out, error: null }
+interface NotaRow {
+  id: string
+  numero: number | string
+  plataforma: PlataformaNota
 }
 
-/** La nota abierta del proveedor en la plataforma; si no hay, la crea. */
-async function notaAbierta(
+const COLUMNAS_NOTA = 'id, numero, plataforma'
+
+async function notasAbiertas(supabase: SupabaseAdmin, proveedorId: string): Promise<Resultado<NotaRow[]>> {
+  const r = await supabase.from('compras_notas').select(COLUMNAS_NOTA).eq('proveedor_id', proveedorId).eq('estado', 'abierta')
+  if (r.error) return falla('compras_notas', r.error)
+  return { data: (r.data ?? []) as NotaRow[], error: null }
+}
+
+/** Crea la nota abierta del proveedor en la plataforma; si otra petición la creó en el medio (23505), la relee. */
+async function crearNotaAbierta(
   supabase: SupabaseAdmin,
   x: { proveedorId: string; plataforma: PlataformaNota; usuario: string | null; ahora: string },
-): Promise<Resultado<string>> {
-  const leer = () =>
-    supabase.from('compras_notas').select('id').eq('proveedor_id', x.proveedorId).eq('plataforma', x.plataforma).eq('estado', 'abierta').maybeSingle()
-  const r = await leer()
-  if (r.error) return falla('compras_notas', r.error)
-  if (r.data) return { data: (r.data as { id: string }).id, error: null }
+): Promise<Resultado<NotaRow>> {
   const ins = await supabase
     .from('compras_notas')
     .insert({ proveedor_id: x.proveedorId, plataforma: x.plataforma, estado: 'abierta', created_by: x.usuario, created_at: x.ahora, updated_at: x.ahora })
-    .select('id')
+    .select(COLUMNAS_NOTA)
     .single()
-  if (!ins.error) return { data: (ins.data as { id: string }).id, error: null }
+  if (!ins.error) return { data: ins.data as NotaRow, error: null }
   if (ins.error.code !== '23505') return falla('compras_notas', ins.error)
-  // Otra petición la creó entre la lectura y el insert
-  const otra = await leer()
+  const otra = await supabase
+    .from('compras_notas')
+    .select(COLUMNAS_NOTA)
+    .eq('proveedor_id', x.proveedorId)
+    .eq('plataforma', x.plataforma)
+    .eq('estado', 'abierta')
+    .maybeSingle()
   if (otra.error || !otra.data) return falla('compras_notas', otra.error ?? { message: 'la nota abierta no aparece después del choque' })
-  return { data: (otra.data as { id: string }).id, error: null }
+  return { data: otra.data as NotaRow, error: null }
 }
 
 interface ItemGuardado {
@@ -119,7 +138,7 @@ interface ItemGuardado {
   codigo: string | null
   nombre: string | null
   color: string | null
-  cantidad: number
+  cantidad: number | string
   precio: number | string | null
 }
 
@@ -132,147 +151,169 @@ function igual(a: ItemProyectado, b: ItemGuardado | undefined): boolean {
   )
 }
 
-async function idsDeEventos(supabase: SupabaseAdmin, notaId: string): Promise<Resultado<string[]>> {
-  const r = await leerTodo<{ id: string }>((a, b) => supabase.from('compras_nota_eventos').select('id').eq('nota_id', notaId).order('id').range(a, b))
+async function leerEventos(supabase: SupabaseAdmin, notaId: string): Promise<Resultado<EventoNota[]>> {
+  const r = await leerTodo<EventoNota>((a, b) =>
+    supabase.from('compras_nota_eventos').select('id, tipo, detalle, created_at').eq('nota_id', notaId).order('created_at').order('id').range(a, b),
+  )
   if (r.error) return falla('compras_nota_eventos', r.error)
-  return { data: r.data.map(e => e.id), error: null }
+  return { data: r.data.map(e => ({ ...e, detalle: (e.detalle ?? {}) as Record<string, unknown> })), error: null }
 }
 
 /**
- * Recalcula desde los eventos los ítems de `claves` en la nota y escribe los
- * que difieren. Devuelve los avisos de precio de los eventos de `aportesIds`.
+ * Deja en la nota (abierta) los aportes de esta lista: escribe los eventos
+ * que cambian, pone en 0 los de la lista que ya no vienen, y proyecta los
+ * ítems de las claves tocadas. Devuelve los avisos de precio de sus aportes.
  */
-async function proyectarNota(
+async function aplicarEnNota(
   supabase: SupabaseAdmin,
-  notaId: string,
-  claves: Set<string>,
-  aportesIds: Set<string>,
-  ahora: string,
-): Promise<Resultado<string[]>> {
-  let avisos: string[] = []
+  nota: NotaRow,
+  suyos: AporteNota[],
+  x: { importacionId: string; proveedorId: string; huellaLista: string; usuario: string | null; ahora: string },
+): Promise<Resultado<{ avisos: string[]; quitadas: number }>> {
+  const nuevos = suyos.map(a => ({ id: idAporte(nota.id, x.proveedorId, x.huellaLista, a.fila_numero), detalle: detalleDeAporte(a) }))
+  const idsNuevos = new Set(nuevos.map(n => n.id))
+  /** Filas de esta lista que tenían cantidad en la nota y esta confirmación dejó en 0 */
+  const quitadas = new Set<string>()
+
   for (let vuelta = 0; vuelta < MAX_VUELTAS; vuelta++) {
-    const ev = await leerTodo<EventoNota>((a, b) =>
-      supabase.from('compras_nota_eventos').select('id, tipo, detalle, created_at').eq('nota_id', notaId).order('created_at').order('id').range(a, b),
-    )
-    if (ev.error) return falla('compras_nota_eventos', ev.error)
-    const proy = proyectarItems(ev.data)
-    avisos = proy.avisosDetalle.filter(x => aportesIds.has(x.eventoId) && claves.has(x.clave_item)).map(x => x.aviso)
-    const objetivo = proy.items.filter(i => claves.has(i.clave_item))
+    const leidos = await leerEventos(supabase, nota.id)
+    if (leidos.error) return leidos
+    const porId = new Map(leidos.data.map(e => [e.id, e]))
+    const claves = new Set<string>()
+    const aEscribir: { id: string; nota_id: string; tipo: string; detalle: Record<string, unknown>; usuario: string | null; created_at: string }[] = []
+
+    for (const n of nuevos) {
+      claves.add(n.detalle.clave_item as string)
+      const ex = porId.get(n.id)
+      // Si la fila ahora es otro producto, la clave vieja también se reproyecta
+      if (ex && typeof ex.detalle.clave_item === 'string') claves.add(ex.detalle.clave_item)
+      if (!ex || ex.tipo !== 'item_agregado' || estable(ex.detalle) !== estable(n.detalle)) {
+        aEscribir.push({ id: n.id, nota_id: nota.id, tipo: 'item_agregado', detalle: n.detalle, usuario: x.usuario, created_at: x.ahora })
+      }
+    }
+    // Filas de esta misma lista que dejaron de tener cantidad
+    for (const ex of leidos.data) {
+      if (ex.tipo !== 'item_agregado' || ex.detalle.huella_lista !== x.huellaLista || idsNuevos.has(ex.id)) continue
+      if (!(Number(ex.detalle.cantidad) > 0)) continue
+      if (typeof ex.detalle.clave_item === 'string') claves.add(ex.detalle.clave_item)
+      quitadas.add(ex.id)
+      aEscribir.push({ id: ex.id, nota_id: nota.id, tipo: 'item_agregado', detalle: { ...ex.detalle, cantidad: 0, importacion_id: x.importacionId }, usuario: x.usuario, created_at: x.ahora })
+    }
+
+    for (const lote of tandas(aEscribir, LOTE)) {
+      const r = await supabase.from('compras_nota_eventos').upsert(lote, { onConflict: 'id' })
+      if (r.error) return falla('compras_nota_eventos', r.error)
+    }
+    // Lo que quedó en la base después de escribir (sin releer: se verifica al final)
+    const vigentes = new Map(leidos.data.map(e => [e.id, e]))
+    for (const e of aEscribir) vigentes.set(e.id, { id: e.id, tipo: e.tipo, detalle: e.detalle, created_at: e.created_at })
+    const eventos = [...vigentes.values()]
+
+    const proy = proyectarItems(eventos)
+    const avisos = proy.avisosDetalle.filter(a => idsNuevos.has(a.eventoId)).map(a => a.aviso)
+    const objetivo = new Map(proy.items.filter(i => claves.has(i.clave_item)).map(i => [i.clave_item, i]))
 
     const actuales = new Map<string, ItemGuardado>()
     for (const t of tandas([...claves], TANDA_CLAVES)) {
       const r = await supabase
         .from('compras_nota_items')
         .select('clave_item, producto_id, importacion_id, fila_numero, codigo, nombre, color, cantidad, precio')
-        .eq('nota_id', notaId)
+        .eq('nota_id', nota.id)
         .in('clave_item', t)
       if (r.error) return falla('compras_nota_items', r.error)
       for (const i of (r.data ?? []) as ItemGuardado[]) actuales.set(i.clave_item, i)
     }
-    const cambios = objetivo.filter(i => !igual(i, actuales.get(i.clave_item)))
-    if (!cambios.length) return { data: avisos, error: null }
+    const cambios: ItemProyectado[] = []
+    for (const clave of claves) {
+      const obj = objetivo.get(clave)
+      const act = actuales.get(clave)
+      if (obj) {
+        if (!igual(obj, act)) cambios.push(obj)
+      } else if (act && Number(act.cantidad) !== 0) {
+        // Ningún evento lleva ya esa clave: el ítem queda en 0
+        cambios.push({ ...act, cantidad: 0, precio: num(act.precio) })
+      }
+    }
+
+    if (!aEscribir.length && !cambios.length) return { data: { avisos, quitadas: quitadas.size }, error: null }
 
     for (const lote of tandas(cambios, LOTE)) {
       const r = await supabase
         .from('compras_nota_items')
-        .upsert(lote.map(i => ({ nota_id: notaId, ...i, updated_at: ahora })), { onConflict: 'nota_id,clave_item' })
+        .upsert(lote.map(i => ({ nota_id: nota.id, ...i, updated_at: x.ahora })), { onConflict: 'nota_id,clave_item' })
       if (r.error) return falla('compras_nota_items', r.error)
     }
-    const upd = await supabase.from('compras_notas').update({ updated_at: ahora }).eq('id', notaId)
+    const upd = await supabase.from('compras_notas').update({ updated_at: x.ahora }).eq('id', nota.id)
     if (upd.error) return falla('compras_notas', upd.error)
 
-    // ¿Otra petición agregó eventos a esta nota mientras proyectábamos?
-    const despues = await idsDeEventos(supabase, notaId)
+    // ¿Otra petición escribió eventos en esta nota mientras proyectábamos?
+    const despues = await leerEventos(supabase, nota.id)
     if (despues.error) return despues
-    const vistos = new Set(ev.data.map(e => e.id))
-    if (despues.data.length === vistos.size && despues.data.every(id => vistos.has(id))) return { data: avisos, error: null }
+    if (firmaEventos(despues.data) === firmaEventos(eventos)) return { data: { avisos, quitadas: quitadas.size }, error: null }
   }
-  return { data: avisos, error: null }
+  return falla('compras_nota_eventos', { message: `los eventos de la nota ${nota.numero} siguen cambiando (otra confirmación en curso); volvé a confirmar` })
 }
 
 /**
- * Suma a la nota abierta del proveedor (una por plataforma) las filas con
- * cantidad > 0 de una importación. data null = no hay filas con cantidad.
- * Llamarla de nuevo con lo mismo no cambia nada (ni escribe).
+ * Deja en las notas abiertas del proveedor (una por plataforma) las filas con
+ * cantidad > 0 de esta importación como aporte vigente de su lista (huella).
+ * data null = no hay filas con cantidad (igual pone en 0 lo que esa lista
+ * había dejado en una nota abierta). `quitadas` = cuántas filas de esta
+ * lista tenían cantidad en la nota y quedaron en 0. Llamarla de nuevo con lo
+ * mismo no cambia nada (ni escribe).
  */
 export async function sumarImportacionANota(
   supabase: SupabaseAdmin,
   x: {
     importacionId: string
     proveedorId: string
+    /** compras_importaciones.archivo_huella (huellaLista): igual para todas las importaciones de una misma lista */
+    huellaLista: string
     usuario: string | null
     ahora: string
     filas: FilaParaNota[]
     decisiones: { fila: number; cantidad: number | null }[]
   },
-): Promise<{ data: ResultadoNota | null; error: { message?: string } | null }> {
-  const conCantidad = new Set(x.decisiones.filter(d => (d.cantidad ?? 0) > 0).map(d => d.fila))
-  if (!conCantidad.size) return { data: null, error: null }
-
+): Promise<{ data: ResultadoNota | null; error: { message?: string } | null; quitadas?: number }> {
   // 1. Productos de las filas con cantidad y aportes
-  const pids = [...new Set(x.filas.filter(f => conCantidad.has(f.fila_numero) && f.producto_id).map(f => f.producto_id as string))]
-  const productos = await leerProductos(supabase, pids)
-  if (productos.error) return productos
-  const aportes = aportesDeImportacion({ importacionId: x.importacionId, filas: x.filas, decisiones: x.decisiones, productos: productos.data })
-  if (!aportes.length) return { data: null, error: null }
+  const conCantidad = new Set(x.decisiones.filter(d => (d.cantidad ?? 0) > 0).map(d => d.fila))
+  let aportes: AporteNota[] = []
+  if (conCantidad.size) {
+    const pids = [...new Set(x.filas.filter(f => conCantidad.has(f.fila_numero) && f.producto_id).map(f => f.producto_id as string))]
+    const productos = await leerProductos(supabase, pids)
+    if (productos.error) return productos
+    aportes = aportesDeImportacion({ importacionId: x.importacionId, huellaLista: x.huellaLista, filas: x.filas, decisiones: x.decisiones, productos: productos.data })
+  }
 
-  // 2. Los que ya están registrados (en la nota donde entraron)
-  const dueno = await notaDeEventos(supabase, aportes.map(a => a.id))
-  if (dueno.error) return dueno
-  const faltan = aportes.filter(a => !dueno.data.has(a.id))
+  // 2. Las notas abiertas del proveedor (todas: una fila pudo cambiar de plataforma)
+  const abiertas = await notasAbiertas(supabase, x.proveedorId)
+  if (abiertas.error) return abiertas
+  const notas = new Map(abiertas.data.map(n => [n.plataforma, n]))
+  // 3. La nota abierta de cada plataforma que recibe aportes; si no hay, se crea
+  for (const plataforma of new Set(aportes.map(a => a.plataforma))) {
+    if (notas.has(plataforma)) continue
+    const nueva = await crearNotaAbierta(supabase, { proveedorId: x.proveedorId, plataforma, usuario: x.usuario, ahora: x.ahora })
+    if (nueva.error) return nueva
+    notas.set(plataforma, nueva.data)
+  }
 
-  // 3 y 4. Los que faltan, a la nota abierta de su plataforma
-  for (const plataforma of [...new Set(faltan.map(a => a.plataforma))]) {
-    const nota = await notaAbierta(supabase, { proveedorId: x.proveedorId, plataforma, usuario: x.usuario, ahora: x.ahora })
-    if (nota.error) return nota
-    const eventos = faltan
-      .filter(a => a.plataforma === plataforma)
-      .map(a => ({ id: a.id, nota_id: nota.data, tipo: 'item_agregado', detalle: detalleDeAporte(a), usuario: x.usuario, created_at: x.ahora }))
-    for (const lote of tandas(eventos, LOTE)) {
-      // ignoreDuplicates + select: devuelve solo los que insertó ESTA petición
-      const r = await supabase.from('compras_nota_eventos').upsert(lote, { onConflict: 'id', ignoreDuplicates: true }).select('id, nota_id')
-      if (r.error) return falla('compras_nota_eventos', r.error)
-      for (const e of (r.data ?? []) as { id: string; nota_id: string }[]) dueno.data.set(e.id, e.nota_id)
+  // 4 y 5. Eventos y proyección, nota por nota (solo abiertas)
+  const avisos: string[] = []
+  const tocadas: NotaTocada[] = []
+  let quitadas = 0
+  for (const nota of [...notas.values()].sort((a, b) => Number(a.numero) - Number(b.numero))) {
+    const suyos = aportes.filter(a => a.plataforma === nota.plataforma)
+    const r = await aplicarEnNota(supabase, nota, suyos, x)
+    if (r.error) return r
+    avisos.push(...r.data.avisos)
+    quitadas += r.data.quitadas
+    if (suyos.length) {
+      tocadas.push({
+        notaId: nota.id, numero: Number(nota.numero), plataforma: nota.plataforma,
+        items: new Set(suyos.map(a => a.clave_item)).size, unidades: suyos.reduce((s, a) => s + a.cantidad, 0),
+      })
     }
   }
-
-  // 5. Los que ganó otra petición en el medio: se relee a qué nota fueron
-  const sinDueno = aportes.filter(a => !dueno.data.has(a.id)).map(a => a.id)
-  if (sinDueno.length) {
-    const r = await notaDeEventos(supabase, sinDueno)
-    if (r.error) return r
-    for (const [id, nota] of r.data) dueno.data.set(id, nota)
-    if (aportes.some(a => !dueno.data.has(a.id))) return falla('compras_nota_eventos', { message: 'un aporte no quedó registrado' })
-  }
-
-  const porNota = new Map<string, AporteNota[]>()
-  for (const a of aportes) {
-    const n = dueno.data.get(a.id) as string
-    porNota.set(n, [...(porNota.get(n) ?? []), a])
-  }
-
-  const avisos: string[] = []
-  for (const [notaId, suyos] of porNota) {
-    const r = await proyectarNota(supabase, notaId, new Set(suyos.map(a => a.clave_item)), new Set(suyos.map(a => a.id)), x.ahora)
-    if (r.error) return r
-    avisos.push(...r.data)
-  }
-
-  // 6. Qué aportó esta importación a cada nota
-  const ids = [...porNota.keys()]
-  const notas = await supabase.from('compras_notas').select('id, numero, plataforma, created_at').in('id', ids)
-  if (notas.error) return falla('compras_notas', notas.error)
-  const filasNota = ((notas.data ?? []) as { id: string; numero: number; plataforma: PlataformaNota; created_at: string }[]).sort(
-    (a, b) => Number(a.numero) - Number(b.numero),
-  )
-  return {
-    data: {
-      notas: filasNota.map(n => {
-        const suyos = porNota.get(n.id) ?? []
-        return { notaId: n.id, numero: Number(n.numero), plataforma: n.plataforma, items: new Set(suyos.map(a => a.clave_item)).size, unidades: suyos.reduce((s, a) => s + a.cantidad, 0) }
-      }),
-      avisos,
-    },
-    error: null,
-  }
+  if (!aportes.length) return { data: null, error: null, ...(quitadas ? { quitadas } : {}) }
+  return { data: { notas: tocadas, avisos }, error: null, ...(quitadas ? { quitadas } : {}) }
 }

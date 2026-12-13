@@ -1,10 +1,16 @@
 // Compras > Nota de pedido, paso 5a: lógica pura (diseño 4.4 y 5.7). De
 // SERVIDOR (usa uuidDe, que es node:crypto): la pantalla solo importa tipos.
 //
-// compras_nota_eventos es el libro de aportes: un evento `item_agregado` por
-// importación + fila, con id determinístico (idAporte). compras_nota_items es
-// su proyección: se recalcula desde los eventos (proyectarItems), así un
-// reintento o un doble clic no duplican cantidades.
+// compras_nota_eventos es el libro de aportes y compras_nota_items su
+// proyección (proyectarItems). Desde la revisión del 13/12: un aporte es «una
+// fila de una LISTA dentro de una NOTA» (idAporte = nota + proveedor + huella
+// de la lista + fila) y su evento `item_agregado` se REEMPLAZA con la última
+// confirmación de esa lista: reconfirmar la misma lista (otra importación,
+// otras decisiones, el flag de costos) deja la última cantidad, no la suma.
+// Listas distintas del mismo producto sí suman en el ítem.
+//
+// Límites conocidos (revisión, sin resolver en 5a): M2, M3 y M6 del informe
+// del revisor quedan para 5b.
 
 import { claveSku } from './confirmacion'
 import { uuidDe } from './escritura'
@@ -35,11 +41,13 @@ export interface ProductoParaNota {
   plataforma: string | null
 }
 
+/** Lo que aporta una fila con cantidad. El id del evento sale de la nota donde entra (idAporte). */
 export interface AporteNota {
-  /** idAporte(importacionId, fila) */
-  id: string
   plataforma: PlataformaNota
   clave_item: string
+  /** compras_importaciones.archivo_huella: igual para todas las importaciones de una misma lista */
+  huella_lista: string
+  /** La importación que confirmó este aporte por última vez */
   importacion_id: string
   fila_numero: number
   producto_id: string | null
@@ -51,9 +59,9 @@ export interface AporteNota {
   precio: number | null
 }
 
-/** Id del evento `item_agregado` de una fila de una importación: la clave primaria es el candado del reintento. */
-export function idAporte(importacionId: string, fila: number): string {
-  return uuidDe(`nota_aporte|${importacionId}|${fila}`)
+/** Id del evento de una fila de una lista dentro de una nota: la clave primaria hace que se reemplace, no se sume. */
+export function idAporte(notaId: string, proveedorId: string, huellaLista: string, fila: number): string {
+  return uuidDe(`nota_aporte|${notaId}|${proveedorId}|${huellaLista}|${fila}`)
 }
 
 function colorNormalizado(color: string | null | undefined): string | null {
@@ -64,8 +72,8 @@ function colorNormalizado(color: string | null | undefined): string | null {
 /**
  * Clave del ítem dentro de la nota (compras_nota_items.clave_item): mismo
  * producto + mismo color = mismo ítem (se suma). Con producto: su SKU (o el
- * id si no tiene código); sin producto: `prov:` + código del proveedor, o la
- * fila si no hay código.
+ * id si no tiene código); sin producto: `prov:` + código del proveedor; sin
+ * código, la fila de ESA lista (M1: la fila 7 de dos listas no es lo mismo).
  */
 export function claveItem(x: {
   productoCodigo: string | null
@@ -73,12 +81,13 @@ export function claveItem(x: {
   codigoProveedor: string | null
   fila: number
   color: string | null
+  huellaLista: string
 }): string {
   let base: string
   if (x.productoId) base = claveSku(x.productoCodigo ?? x.productoId)
   else {
     const prov = x.codigoProveedor ? claveSku(x.codigoProveedor.trim()) : ''
-    base = prov ? `prov:${prov}` : `prov:fila-${x.fila}`
+    base = prov ? `prov:${prov}` : `prov:${x.huellaLista.slice(0, 12)}:fila-${x.fila}`
   }
   const color = colorNormalizado(x.color)
   return color ? `${base}|${color}` : base
@@ -101,6 +110,7 @@ function numeroONull(n: unknown): number | null {
  */
 export function aportesDeImportacion(x: {
   importacionId: string
+  huellaLista: string
   filas: FilaParaNota[]
   decisiones: { fila: number; cantidad: number | null }[]
   productos: ProductoParaNota[]
@@ -115,15 +125,14 @@ export function aportesDeImportacion(x: {
     const p = f.producto_id ? productos.get(f.producto_id) : undefined
     const crudo = f.fila_original?.color
     const color = typeof crudo === 'string' ? crudo.trim() || null : null
-    const codigo = p ? p.codigo : f.codigo
     out.push({
-      id: idAporte(x.importacionId, f.fila_numero),
       plataforma: plataformaDe(p?.plataforma) ?? plataformaDe(f.clasificacion?.plataforma) ?? 'gocelular',
-      clave_item: claveItem({ productoCodigo: p?.codigo ?? null, productoId: p?.id ?? null, codigoProveedor: f.codigo, fila: f.fila_numero, color }),
+      clave_item: claveItem({ productoCodigo: p?.codigo ?? null, productoId: p?.id ?? null, codigoProveedor: f.codigo, fila: f.fila_numero, color, huellaLista: x.huellaLista }),
+      huella_lista: x.huellaLista,
       importacion_id: x.importacionId,
       fila_numero: f.fila_numero,
       producto_id: p?.id ?? null,
-      codigo,
+      codigo: p ? p.codigo : f.codigo,
       nombre: p ? p.nombre : f.descripcion,
       color,
       cantidad: d.cantidad,
@@ -169,6 +178,7 @@ export function detalleDeAporte(a: AporteNota): Record<string, unknown> {
   return {
     clave_item: a.clave_item,
     plataforma: a.plataforma,
+    huella_lista: a.huella_lista,
     importacion_id: a.importacion_id,
     fila_numero: a.fila_numero,
     producto_id: a.producto_id,
@@ -184,29 +194,38 @@ const texto = (v: unknown): string | null => (typeof v === 'string' ? v : null)
 const pesos = (n: number) => `$${n.toLocaleString('es-AR')}`
 
 /**
- * Ítems de una nota desde TODOS sus eventos. Orden: created_at y después id
- * (estable). Cantidad = suma de los `item_agregado` + los `delta` de los
- * `item_modificado` (paso 5b), nunca menor a 0. Código, nombre, color,
- * precio, importación y fila: los del último `item_agregado`. Un evento
- * repetido en la entrada (mismo id) cuenta una vez. Otros tipos (estado, …)
- * no tocan ítems.
+ * Ítems de una nota desde TODOS sus eventos. Cada `item_agregado` es el aporte
+ * vigente de una fila de una lista: la cantidad del ítem es su suma más los
+ * `delta` de los `item_modificado` (paso 5b), nunca menor a 0. Código, nombre,
+ * color, precio, importación y fila: los del último aporte con cantidad (orden
+ * created_at y después id); un aporte en 0 solo los define si no hay otro. El
+ * aviso de precio compara aportes de listas distintas. Un evento repetido en
+ * la entrada (mismo id) cuenta una vez. Otros tipos no tocan ítems.
  */
 export function proyectarItems(eventos: EventoNota[]): { items: ItemProyectado[]; avisos: string[]; avisosDetalle: AvisoPrecio[] } {
   const unicos = new Map<string, EventoNota>()
   for (const e of eventos) if (!unicos.has(e.id)) unicos.set(e.id, e)
   const orden = [...unicos.values()].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
 
-  const items = new Map<string, ItemProyectado>()
+  const items = new Map<string, ItemProyectado & { conCantidad: boolean; huella: string | null }>()
   const avisosDetalle: AvisoPrecio[] = []
   for (const e of orden) {
     const det = e.detalle ?? {}
     const clave = texto(det.clave_item)
     if (!clave) continue
+    const previo = items.get(clave)
     if (e.tipo === 'item_agregado') {
+      const cantidad = Math.max(0, numeroONull(det.cantidad) ?? 0)
+      const total = Math.max(0, (previo?.cantidad ?? 0) + cantidad)
+      // Un aporte en 0 no define los datos del ítem si ya hay uno con cantidad
+      if (previo && previo.conCantidad && cantidad === 0) {
+        items.set(clave, { ...previo, cantidad: total })
+        continue
+      }
       const precio = numeroONull(det.precio)
-      const previo = items.get(clave)
       const nombre = texto(det.nombre)
-      if (previo && previo.precio !== null && precio !== null && previo.precio !== precio) {
+      const huella = texto(det.huella_lista)
+      if (cantidad > 0 && previo?.conCantidad && previo.huella !== huella && previo.precio !== null && precio !== null && previo.precio !== precio) {
         avisosDetalle.push({ clave_item: clave, eventoId: e.id, aviso: `${nombre ?? texto(det.codigo) ?? clave}: precio actualizado de ${pesos(previo.precio)} a ${pesos(precio)}` })
       }
       items.set(clave, {
@@ -217,16 +236,23 @@ export function proyectarItems(eventos: EventoNota[]): { items: ItemProyectado[]
         codigo: texto(det.codigo),
         nombre,
         color: texto(det.color),
-        cantidad: Math.max(0, (previo?.cantidad ?? 0) + (numeroONull(det.cantidad) ?? 0)),
+        cantidad: total,
         // Un aporte sin precio no borra el que había
         precio: precio ?? previo?.precio ?? null,
+        conCantidad: cantidad > 0 || !!previo?.conCantidad,
+        huella,
       })
     } else if (e.tipo === 'item_modificado') {
-      const previo = items.get(clave) ?? {
+      const base = previo ?? {
         clave_item: clave, producto_id: null, importacion_id: null, fila_numero: null, codigo: null, nombre: null, color: null, cantidad: 0, precio: null,
+        conCantidad: false, huella: null,
       }
-      items.set(clave, { ...previo, cantidad: Math.max(0, previo.cantidad + (numeroONull(det.delta) ?? 0)) })
+      items.set(clave, { ...base, cantidad: Math.max(0, base.cantidad + (numeroONull(det.delta) ?? 0)) })
     }
   }
-  return { items: [...items.values()], avisos: avisosDetalle.map(a => a.aviso), avisosDetalle }
+  return {
+    items: [...items.values()].map(({ conCantidad: _c, huella: _h, ...i }) => i),
+    avisos: avisosDetalle.map(a => a.aviso),
+    avisosDetalle,
+  }
 }

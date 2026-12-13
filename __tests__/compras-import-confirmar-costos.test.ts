@@ -7,7 +7,7 @@
 // Emiliano]); freno de ±30%; dólar; cotización; reintento,
 // doble clic y falla a mitad sin duplicar historial ni pisar con otro valor.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { crearSupabaseFalso, UNICAS_IMPORTAR } from './helpers/supabase-falso'
+import { crearSupabaseFalso, PARCIALES_IMPORTAR, UNICAS_IMPORTAR } from './helpers/supabase-falso'
 
 const { falso, requierePermiso, getUsuarioActual } = vi.hoisted(() => ({
   falso: { actual: null as unknown as ReturnType<typeof crearSupabaseFalso> },
@@ -25,7 +25,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (f: unkn
 
 // compras_precios no está en la migración del importador (su DDL no está versionado), pero setPrecio
 // ya hace upsert por producto_id,proveedor_id: esa clave única existe en la base
-falso.actual = crearSupabaseFalso({ ...UNICAS_IMPORTAR, compras_precios: [['producto_id', 'proveedor_id']] })
+falso.actual = crearSupabaseFalso({ ...UNICAS_IMPORTAR, compras_precios: [['producto_id', 'proveedor_id']] }, PARCIALES_IMPORTAR)
 
 import { confirmarImportacion, previsualizarLista } from '@/lib/actions/compras-import'
 import { setPrecio } from '@/lib/actions/compras'
@@ -374,5 +374,20 @@ describe('idempotencia y fallas a mitad de camino', () => {
     expect('ok' in r && r.avisos.join(' ')).toMatch(/Cable USB-C 1m.*no se pisa/)
     expect(precioDe('p-cab')).toMatchObject({ precio: 3000 })
     expect(filasDe('compras_precios_historial')).toHaveLength(1)
+  })
+})
+
+describe('nota de pedido (paso 5a) y el flag de costos (revisión C2)', () => {
+  it('C2: la misma lista confirmada con el flag apagado (nota = 10) y otra vez igual con el flag encendido (id nuevo «|costos»): la nota sigue en 10', async () => {
+    delete process.env.COMPRAS_IMPORT_APLICAR_COSTOS
+    const r1 = await confirmar([d(2, { cantidad: 10 })])
+    expect(r1).toMatchObject({ ok: true, costos: null })
+    process.env.COMPRAS_IMPORT_APLICAR_COSTOS = 'on'
+    const r2 = await confirmar([d(2, { cantidad: 10 })])
+    expect(r2).toMatchObject({ ok: true, repetida: false })
+    if (!('ok' in r1) || !('ok' in r2)) return
+    expect(r2.importacionId).not.toBe(r1.importacionId)
+    expect(filasDe('compras_nota_items').map(i => [i.codigo, i.cantidad])).toEqual([['CAB-1', 10]])
+    expect(filasDe('compras_nota_eventos')).toHaveLength(1)
   })
 })

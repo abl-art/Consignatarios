@@ -514,6 +514,9 @@ describe('a medias con decisiones distintas (revisión C1, I1, I2)', () => {
 })
 
 describe('confirmarImportacion: nota de pedido (paso 5a)', () => {
+  const todasLasNotas = () => ['compras_notas', 'compras_nota_items', 'compras_nota_eventos'].flatMap(t => filasDe(t))
+  const cantidadesNota = () => Object.fromEntries(filasDe('compras_nota_items').map(i => [i.codigo, i.cantidad]))
+
   it('con cantidades: devuelve la nota con los ítems y deja la importación aplicada', async () => {
     const r = await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 }), d(5, { cantidad: 3 }), d(3, { tildada: true })])
     expect(r).toMatchObject({ ok: true, repetida: false })
@@ -533,19 +536,60 @@ describe('confirmarImportacion: nota de pedido (paso 5a)', () => {
     // La fila tildada sin cantidad no va a la nota
     expect(items.some(i => i.codigo === 'FUN-1')).toBe(false)
     expect(filasDe('compras_nota_eventos')).toHaveLength(3)
+    // Los eventos llevan la huella de la lista que se guarda en la importación
+    const huella = filasDe('compras_importaciones')[0].archivo_huella
+    expect(filasDe('compras_nota_eventos').every(e => (e.detalle as Record<string, unknown>).huella_lista === huella)).toBe(true)
   })
 
-  it('si falla la escritura de la nota: la importación NO queda aplicada y el reintento la completa sin duplicar', async () => {
+  it('la nota se escribe DESPUÉS de aplicar: si falla, la importación queda aplicada, sin nota y con aviso; la «repetida» la completa', async () => {
     const dec = [d(4, { cantidad: 2 })]
     sb().fallarUnaVez('compras_nota_eventos', 'upsert')
     const r1 = await confirmar(dec)
-    expect(r1).toMatchObject({ error: expect.stringMatching(/quedó sin terminar/) })
-    expect(filasDe('compras_importaciones')[0].estado).toBe('previsualizada')
-    const r2 = await confirmar(dec)
-    expect(r2).toMatchObject({ ok: true, repetida: false })
+    expect(r1).toMatchObject({ ok: true, repetida: false, nota: null })
+    if (!('ok' in r1)) return
+    expect(r1.avisos).toContain('No se pudieron sumar las cantidades a la nota: volvé a confirmar.')
     expect(filasDe('compras_importaciones')[0].estado).toBe('aplicada')
+    const r2 = await confirmar(dec)
+    expect(r2).toMatchObject({ ok: true, repetida: true })
     expect(filasDe('compras_notas')).toHaveLength(1)
     expect(filasDe('compras_nota_items').map(i => i.cantidad)).toEqual([2])
+  })
+
+  it('C1: una confirmación que falla al aplicar no deja nada en la nota; la corregida (otra cantidad) queda sola (6, no 5 + 6)', async () => {
+    // El producto ya está en el catálogo (lo dio de alta una confirmación anterior, sin cantidad):
+    // así el intento que falla no deja altas propias y nada frena a la confirmación corregida
+    expect(await confirmar([d(4, { tildada: true })])).toMatchObject({ ok: true, nota: null })
+    sb().fallarUnaVez('compras_importaciones', 'update')
+    expect(await confirmar([d(4, { cantidad: 5 })])).toHaveProperty('error')
+    expect(filasDe('compras_importaciones').map(i => i.estado)).toEqual(['aplicada', 'previsualizada'])
+    expect(todasLasNotas()).toEqual([])
+    // El usuario corrige a 6: es otra importación (otras decisiones) de la misma lista
+    const r = await confirmar([d(4, { cantidad: 6 })])
+    expect(r).toMatchObject({ ok: true, repetida: false })
+    expect(cantidadesNota()).toEqual({ 'PH-HL300': 6 })
+  })
+
+  it('C1 bis: la misma lista ya aplicada con 5 y reconfirmada con 6: queda 6', async () => {
+    await confirmar([d(4, { cantidad: 5 })])
+    expect(await confirmar([d(4, { cantidad: 6 })])).toMatchObject({ ok: true, repetida: false })
+    expect(filasDe('compras_importaciones')).toHaveLength(2)
+    expect(cantidadesNota()).toEqual({ 'PH-HL300': 6 })
+  })
+
+  it('la misma lista reconfirmada sin la cantidad de una fila: esa fila sale de la nota y se avisa', async () => {
+    await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 })])
+    const r = await confirmar([d(2, { cantidad: 10 })])
+    expect(r).toMatchObject({ ok: true, repetida: false })
+    if (!('ok' in r)) return
+    expect(cantidadesNota()).toEqual({ 'CAB-1': 10, 'PH-HL300': 0 })
+    expect(r.avisos).toContain('Se quitó de la nota 1 ítem de esta misma lista que ahora no tiene cantidad.')
+  })
+
+  it('I1: la misma lista ya aplicada, reconfirmada con una tilde más: las cantidades no se suman otra vez', async () => {
+    await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 })])
+    const r = await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 }), d(6, { tildada: true })])
+    expect(r).toMatchObject({ ok: true, repetida: false })
+    expect(cantidadesNota()).toEqual({ 'CAB-1': 10, 'PH-HL300': 2 })
   })
 
   it('«repetida» (BGH: aplicada antes de que existiera la nota): la completa una sola vez; la tercera no cambia nada', async () => {
@@ -580,6 +624,18 @@ describe('confirmarImportacion: nota de pedido (paso 5a)', () => {
     const r2 = await confirmar(dec)
     expect(r2).toMatchObject({ ok: true, repetida: true, avisos: [] })
     expect(filasDe('compras_nota_items').map(i => i.cantidad)).toEqual([2])
+  })
+
+  it('M4: «repetida» sin ninguna cantidad no valida ni toca nada (aunque las decisiones guardadas ya no validen): sin aviso', async () => {
+    const dec = [d(2, { tildada: true })]
+    await confirmar(dec)
+    // Decisiones guardadas que hoy no pasan la validación (p. ej. una categoría que ya no existe)
+    const imp = filasDe('compras_importaciones')[0]
+    imp.contadores = { ...(imp.contadores as object), decisiones: [{ ...d(2, { tildada: true }), categoria: 'Categoría vieja' }] }
+    const antes = sb().llamadas.length
+    const r = await confirmar(dec)
+    expect(r).toMatchObject({ ok: true, repetida: true, nota: null, avisos: [] })
+    expect(sb().llamadas.slice(antes).filter(l => l.tabla.startsWith('compras_nota'))).toEqual([])
   })
 
   it('sin cantidades: nota null y no se crea ninguna nota', async () => {

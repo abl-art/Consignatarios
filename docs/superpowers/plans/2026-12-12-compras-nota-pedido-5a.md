@@ -4,6 +4,15 @@
 
 **Goal:** Al confirmar una importación, las filas con cantidad quedan guardadas como ítems de la nota abierta del proveedor (una por plataforma), y Compras → Notas de pedido las muestra en solo lectura.
 
+> **Corrección del 13/12/2026 (revisión independiente, hallazgos C1, C2, I1, I2, M1, M4, M5).** Lo que sigue en este plan quedó reemplazado en estos puntos; el código y sus tests mandan:
+> - Un aporte es **una fila de una lista dentro de una nota**: `idAporte(notaId, proveedorId, huellaLista, fila)`, con `huellaLista` = `compras_importaciones.archivo_huella`. El evento se escribe con upsert que **pisa** (sin `ignoreDuplicates`): reconfirmar la misma lista (otra importación, otras decisiones, el flag de costos) deja la última cantidad, no la suma. Listas distintas del mismo producto sí suman.
+> - Las filas de esa misma lista que tenían cantidad en la nota y ahora no la tienen pasan a 0, y la respuesta lo avisa («Se quitaron de la nota N ítems…»).
+> - Siempre contra la nota **abierta**; nunca se escribe ni se proyecta en una cerrada o enviada. Si se agotan las 3 vueltas de reproyección, es error.
+> - En `confirmarImportacion` la nota es el **paso 9, después de aplicar** (paso 8). Si falla no es «a medias»: la importación queda aplicada, se avisa y la «repetida» la completa. Un intento que no llegó a aplicarse no deja nada en la nota.
+> - «Repetida» sin ninguna cantidad guardada: no valida ni toca la nota.
+> - Sin producto ni código de proveedor, la clave es `prov:<12 de la huella>:fila-N`.
+> - Sin resolver (para 5b): M2 (color crudo parte un producto en dos ítems), M3 (`claveSku` junta códigos parecidos en kits), M6 (largo de URL con colores largos).
+
 **Architecture:** `compras_nota_eventos` es el libro de aportes (un evento `item_agregado` por importación + fila, con id determinístico) y `compras_nota_items` es su proyección: cada escritura inserta eventos con `ignoreDuplicates` y después recalcula los ítems afectados desde los eventos. Así un reintento, un doble clic o un corte a mitad no duplican ni pierden cantidades, sin transacciones ni funciones en la base. El paso se engancha en `confirmarImportacion` después de guardar las filas (paso 7) y antes de marcar la importación como aplicada (paso 8), y también en el camino "repetida".
 
 **Tech Stack:** Next.js (app router, server actions), Supabase (`createAdminClient`), vitest con `__tests__/helpers/supabase-falso.ts`.
