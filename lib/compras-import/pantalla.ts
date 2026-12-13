@@ -13,8 +13,10 @@ import {
   type OpcionClasificacion,
 } from './clasificacion'
 
-import { MAX_CANTIDAD, type DecisionFila, type PlanConfirmacion } from './confirmacion'
+import { MAX_CANTIDAD, type DecisionFila, type PlanConfirmacion, type PlanFila } from './confirmacion'
 import type { ResumenCostos } from './costos'
+// Solo tipos: nota-escritura es de servidor
+import type { NotaTocada, ResultadoNota } from './nota-escritura'
 
 /** Hasta 500 filas se muestran todas; por encima, de a páginas (5.10). */
 export const FILAS_POR_PAGINA = 500
@@ -303,8 +305,11 @@ export function bloqueosDeFila(bloqueos: string[]): { porFila: Map<number, strin
 const listaNumeros = (ns: number[]) => (ns.length === 1 ? String(ns[0]) : `${ns.slice(0, -1).join(', ')} y ${ns[ns.length - 1]}`)
 const plural = (n: number, uno: string, varios: string) => `${n.toLocaleString('es-AR')} ${n === 1 ? uno : varios}`
 
-/** "Vas a: …" (4.3). Sin `costos` (flag apagado): los costos no cambian. */
-export function lineasResumen(plan: Pick<PlanConfirmacion, 'resumen'>, costos?: ResumenCostos | null): string[] {
+/**
+ * "Vas a: …" (4.3). Sin `costos` (flag apagado): los costos no cambian. Con
+ * las `filas` del plan, agrega la línea de la nota de pedido (paso 5a).
+ */
+export function lineasResumen(plan: Pick<PlanConfirmacion, 'resumen'> & { filas?: Pick<PlanFila, 'elegida' | 'cantidad'>[] }, costos?: ResumenCostos | null): string[] {
   const r = plan.resumen
   const out: string[] = []
   out.push(
@@ -336,9 +341,11 @@ export function lineasResumen(plan: Pick<PlanConfirmacion, 'resumen'>, costos?: 
     out.push(
       `${plural(r.elegidas, 'fila elegida', 'filas elegidas')} (${plural(r.unidades, 'unidad', 'unidades')})` +
         (r.existentes ? `; ${plural(r.existentes, 'ya estaba', 'ya estaban')} en el catálogo` : '') +
-        '. La nota de pedido llega en un paso siguiente.',
+        '.',
     )
   }
+  const nota = plan.filas ? lineaNotaResumen(plan.filas) : null
+  if (nota) out.push(nota)
   if (r.noElegidas) out.push(`${plural(r.noElegidas, 'fila no se compra', 'filas no se compran')}: solo quedan registradas como lista del proveedor.`)
   if (costos) out.push(...lineasCostos(costos, 'antes'))
   else out.push('Los costos no cambian en este paso.')
@@ -408,4 +415,38 @@ export function lineasCostos(r: ResumenCostos, cuando: 'antes' | 'despues'): str
     )
   }
   return out
+}
+
+// ---------------------------------------------------------------------------
+// Nota de pedido (paso 5a)
+// ---------------------------------------------------------------------------
+
+const NOMBRE_PLATAFORMA: Record<NotaTocada['plataforma'], string> = { gocelular: 'GoCelular', gomarket: 'GoMarket' }
+
+/** "GoCelular" / "GoMarket" */
+export function nombrePlataformaNota(p: NotaTocada['plataforma']): string {
+  return NOMBRE_PLATAFORMA[p] ?? p
+}
+
+/**
+ * Línea de «Vas a:» para la nota: una fila con cantidad > 0 = un ítem (una
+ * tildada sin cantidad no va a la nota). null si ninguna tiene cantidad.
+ * (Dos filas del mismo producto y color quedan en un solo ítem de la nota.)
+ */
+export function lineaNotaResumen(filas: Pick<PlanFila, 'elegida' | 'cantidad'>[]): string | null {
+  const con = filas.filter(f => f.elegida && (f.cantidad ?? 0) > 0)
+  if (!con.length) return null
+  const unidades = con.reduce((s, f) => s + (f.cantidad ?? 0), 0)
+  return `Agregar ${plural(con.length, 'ítem', 'ítems')} (${plural(unidades, 'unidad', 'unidades')}) a la nota abierta del proveedor.`
+}
+
+/** Resultado de Confirmar, por nota tocada: "Se sumaron 4 ítems (190 u.) a la nota N° 1 de GoMarket." */
+export function lineaNotaTocada(n: Pick<NotaTocada, 'numero' | 'plataforma' | 'items' | 'unidades'>): string {
+  const verbo = n.items === 1 ? 'Se sumó' : 'Se sumaron'
+  return `${verbo} ${plural(n.items, 'ítem', 'ítems')} (${n.unidades.toLocaleString('es-AR')} u.) a la nota N° ${n.numero} de ${nombrePlataformaNota(n.plataforma)}.`
+}
+
+/** Todas las líneas del resultado de la nota (ResultadoConfirmacion.nota); [] si no hay nota. Los avisos de precio vienen en ResultadoConfirmacion.avisos. */
+export function lineasResultadoNota(nota: ResultadoNota | null | undefined): string[] {
+  return nota ? nota.notas.map(lineaNotaTocada) : []
 }

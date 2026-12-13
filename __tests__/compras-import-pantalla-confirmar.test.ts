@@ -1,7 +1,7 @@
 // Paso 3a: lógica pura de la pantalla para Confirmar (cantidad, tilde,
 // decisiones que viajan al servidor y el resumen antes de confirmar).
 import { describe, it, expect } from 'vitest'
-import { bloqueosDeFila, decisionesDeUI, leerCantidad, lineasResumen, type DecisionUI } from '@/lib/compras-import/pantalla'
+import { bloqueosDeFila, decisionesDeUI, leerCantidad, lineaNotaResumen, lineaNotaTocada, lineasResultadoNota, lineasResumen, type DecisionUI } from '@/lib/compras-import/pantalla'
 import type { PlanConfirmacion } from '@/lib/compras-import/confirmacion'
 
 const ui = (p: Partial<DecisionUI> = {}): DecisionUI => ({ cantidad: '', tildada: false, cruce: null, sugeridoId: null, sku: null, nombre: null, categoria: null, ...p })
@@ -51,7 +51,7 @@ describe('lineasResumen', () => {
       'Dar de alta 3 productos nuevos en el catálogo (GoCelular).',
       'Dejar 2 altas pendientes de Kits de Seguridad: se crean en el catálogo cuando existan en GoCelular (1 ya estaba pendiente).',
       'Guardar 4 cruces confirmados: la próxima lista los cruza sola.',
-      '10 filas elegidas (86 unidades); 5 ya estaban en el catálogo. La nota de pedido llega en un paso siguiente.',
+      '10 filas elegidas (86 unidades); 5 ya estaban en el catálogo.',
       '60 filas no se compran: solo quedan registradas como lista del proveedor.',
       'Los costos no cambian en este paso.',
     ])
@@ -68,8 +68,47 @@ describe('lineasResumen', () => {
     expect(lineasResumen(plan({ filas: 1, elegidas: 1, unidades: 1, productosNuevos: 1, altasPendientes: 0, altasYaPendientes: 0, equivalencias: 0, existentes: 0, noElegidas: 0 }))).toEqual([
       'Registrar la fila de la lista: la próxima lista de este proveedor se compara contra esta.',
       'Dar de alta 1 producto nuevo en el catálogo (GoCelular).',
-      '1 fila elegida (1 unidad). La nota de pedido llega en un paso siguiente.',
+      '1 fila elegida (1 unidad).',
       'Los costos no cambian en este paso.',
     ])
+  })
+})
+
+describe('nota de pedido (paso 5a): «Vas a:»', () => {
+  const pf = (fila: number, cantidad: number | null, elegida = true) => ({ fila, elegida, cantidad, accion: 'existente' as const, productoId: null, sku: null })
+  const resumen = { filas: 5, elegidas: 3, unidades: 13, productosNuevos: 0, productosGomarket: 0, altasPendientes: 0, altasYaPendientes: 0, equivalencias: 0, existentes: 3, noElegidas: 2 }
+
+  it('con filas con cantidad: agrega la línea de la nota después de las filas elegidas (las tildadas sin cantidad no cuentan)', () => {
+    const l = lineasResumen({ resumen, filas: [pf(2, 10), pf(3, 3), pf(4, null), pf(5, 0, false)] })
+    const i = l.indexOf('3 filas elegidas (13 unidades); 3 ya estaban en el catálogo.')
+    expect(i).toBeGreaterThanOrEqual(0)
+    expect(l[i + 1]).toBe('Agregar 2 ítems (13 unidades) a la nota abierta del proveedor.')
+  })
+  it('sin cantidades (o sin las filas del plan): no hay línea de nota', () => {
+    expect(lineasResumen({ resumen: { ...resumen, unidades: 0 }, filas: [pf(4, null)] }).join(' ')).not.toMatch(/nota/)
+    expect(lineasResumen({ resumen }).join(' ')).not.toMatch(/nota/)
+  })
+  it('lineaNotaResumen: singular y miles', () => {
+    expect(lineaNotaResumen([pf(2, 1)])).toBe('Agregar 1 ítem (1 unidad) a la nota abierta del proveedor.')
+    expect(lineaNotaResumen([pf(2, 1000), pf(3, 200)])).toBe('Agregar 2 ítems (1.200 unidades) a la nota abierta del proveedor.')
+    expect(lineaNotaResumen([pf(2, null), pf(3, 0)])).toBeNull()
+  })
+})
+
+describe('nota de pedido (paso 5a): resultado de Confirmar', () => {
+  const nota = (p: Partial<{ numero: number; plataforma: 'gocelular' | 'gomarket'; items: number; unidades: number }> = {}) => ({
+    notaId: 'n-1', numero: 1, plataforma: 'gomarket' as const, items: 4, unidades: 190, ...p,
+  })
+  it('una línea por nota tocada, con la plataforma', () => {
+    expect(lineaNotaTocada(nota())).toBe('Se sumaron 4 ítems (190 u.) a la nota N° 1 de GoMarket.')
+    expect(lineaNotaTocada(nota({ numero: 12, plataforma: 'gocelular', items: 1, unidades: 3 }))).toBe('Se sumó 1 ítem (3 u.) a la nota N° 12 de GoCelular.')
+    expect(lineaNotaTocada(nota({ unidades: 1500 }))).toBe('Se sumaron 4 ítems (1.500 u.) a la nota N° 1 de GoMarket.')
+  })
+  it('lineasResultadoNota: todas las notas; sin nota, nada', () => {
+    expect(lineasResultadoNota({ notas: [nota({ plataforma: 'gocelular', numero: 2, items: 2, unidades: 13 }), nota()], avisos: [] })).toEqual([
+      'Se sumaron 2 ítems (13 u.) a la nota N° 2 de GoCelular.',
+      'Se sumaron 4 ítems (190 u.) a la nota N° 1 de GoMarket.',
+    ])
+    expect(lineasResultadoNota(null)).toEqual([])
   })
 })

@@ -137,6 +137,7 @@ export const CATALOGO: SeccionCatalogo[] = [
       { id: 'cta-cte-ns', label: 'Cta Cte Prov NS', ruta: '/compras/cta-cte-ns', operar: true },
       { id: 'forecast', label: 'Forecast de Compras', ruta: '/compras/forecast', operar: true },
       { id: 'importar', label: 'Importar lista', ruta: '/compras/importar', operar: true },
+      { id: 'notas', label: 'Notas de pedido', ruta: '/compras/notas', operar: true },
       { id: 'manual', label: 'Manual operativo', ruta: '/compras/manual', operar: false },
     ],
   },

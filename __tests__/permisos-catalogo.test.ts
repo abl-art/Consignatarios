@@ -42,3 +42,12 @@ test('compras tiene el subitem "Importar lista" (operar) en /compras/importar', 
     id: 'importar', label: 'Importar lista', ruta: '/compras/importar', operar: true,
   })
 })
+
+test('compras tiene el subitem "Notas de pedido" (operar) en /compras/notas, después de Importar lista', () => {
+  const compras = CATALOGO.find(s => s.id === 'compras')!
+  expect(compras.subitems.find(i => i.id === 'notas')).toEqual({
+    id: 'notas', label: 'Notas de pedido', ruta: '/compras/notas', operar: true,
+  })
+  const ids = compras.subitems.map(i => i.id)
+  expect(ids.indexOf('notas')).toBe(ids.indexOf('importar') + 1)
+})
