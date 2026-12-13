@@ -1,7 +1,7 @@
 // Paso 3a: lógica pura de la pantalla para Confirmar (cantidad, tilde,
 // decisiones que viajan al servidor y el resumen antes de confirmar).
 import { describe, it, expect } from 'vitest'
-import { bloqueosDeFila, decisionesDeUI, leerCantidad, lineaNotaResumen, lineaNotaTocada, lineasResultadoNota, lineasResumen, type DecisionUI } from '@/lib/compras-import/pantalla'
+import { bloqueosDeFila, decisionesDeUI, leerCantidad, lineaNotaResumen, lineaBorrador, lineasBorradores, lineasResumen, type DecisionUI } from '@/lib/compras-import/pantalla'
 import type { PlanConfirmacion } from '@/lib/compras-import/confirmacion'
 
 const ui = (p: Partial<DecisionUI> = {}): DecisionUI => ({ cantidad: '', tildada: false, cruce: null, sugeridoId: null, sku: null, nombre: null, categoria: null, ...p })
@@ -82,33 +82,33 @@ describe('nota de pedido (paso 5a): «Vas a:»', () => {
     const l = lineasResumen({ resumen, filas: [pf(2, 10), pf(3, 3), pf(4, null), pf(5, 0, false)] })
     const i = l.indexOf('3 filas elegidas (13 unidades); 3 ya estaban en el catálogo.')
     expect(i).toBeGreaterThanOrEqual(0)
-    expect(l[i + 1]).toBe('Agregar 2 ítems (13 unidades) a la nota abierta del proveedor.')
+    expect(l[i + 1]).toBe('Dejar 2 ítems (13 unidades) en una nota de pedido en borrador del Gestor.')
   })
   it('sin cantidades (o sin las filas del plan): no hay línea de nota', () => {
     expect(lineasResumen({ resumen: { ...resumen, unidades: 0 }, filas: [pf(4, null)] }).join(' ')).not.toMatch(/nota/)
     expect(lineasResumen({ resumen }).join(' ')).not.toMatch(/nota/)
   })
   it('lineaNotaResumen: singular y miles', () => {
-    expect(lineaNotaResumen([pf(2, 1)])).toBe('Agregar 1 ítem (1 unidad) a la nota abierta del proveedor.')
-    expect(lineaNotaResumen([pf(2, 1000), pf(3, 200)])).toBe('Agregar 2 ítems (1.200 unidades) a la nota abierta del proveedor.')
+    expect(lineaNotaResumen([pf(2, 1)])).toBe('Dejar 1 ítem (1 unidad) en una nota de pedido en borrador del Gestor.')
+    expect(lineaNotaResumen([pf(2, 1000), pf(3, 200)])).toBe('Dejar 2 ítems (1.200 unidades) en una nota de pedido en borrador del Gestor.')
     expect(lineaNotaResumen([pf(2, null), pf(3, 0)])).toBeNull()
   })
 })
 
-describe('nota de pedido (paso 5a): resultado de Confirmar', () => {
-  const nota = (p: Partial<{ numero: number; plataforma: 'gocelular' | 'gomarket'; items: number; unidades: number }> = {}) => ({
-    notaId: 'n-1', numero: 1, plataforma: 'gomarket' as const, items: 4, unidades: 190, ...p,
+describe('nota en borrador del Gestor: resultado de Confirmar', () => {
+  const b = (p: Partial<{ pedidoId: string; plataforma: 'gocelular' | 'gomarket'; items: number; unidades: number; accion: 'creado' | 'reemplazado' | 'sin_cambios' | 'eliminado' }> = {}) => ({
+    pedidoId: 'NP-1-N360-abc-gm', plataforma: 'gomarket' as const, items: 4, unidades: 1500, accion: 'creado' as const, ...p,
   })
-  it('una línea por nota tocada, con la plataforma', () => {
-    expect(lineaNotaTocada(nota())).toBe('Se sumaron 4 ítems (190 u.) a la nota N° 1 de GoMarket.')
-    expect(lineaNotaTocada(nota({ numero: 12, plataforma: 'gocelular', items: 1, unidades: 3 }))).toBe('Se sumó 1 ítem (3 u.) a la nota N° 12 de GoCelular.')
-    expect(lineaNotaTocada(nota({ unidades: 1500 }))).toBe('Se sumaron 4 ítems (1.500 u.) a la nota N° 1 de GoMarket.')
+  it('una línea por borrador, según lo que pasó', () => {
+    expect(lineaBorrador(b())).toBe('Se creó en el Gestor la nota en borrador NP-1-N360-abc-gm de GoMarket: 4 productos (1.500 u.).')
+    expect(lineaBorrador(b({ pedidoId: 'NP-1-N360-abc', plataforma: 'gocelular', items: 1, unidades: 3, accion: 'reemplazado' }))).toBe(
+      'Se actualizó en el Gestor la nota en borrador NP-1-N360-abc de GoCelular: 1 producto (3 u.).',
+    )
+    expect(lineaBorrador(b({ accion: 'sin_cambios' }))).toBe('Ya estaba al día en el Gestor la nota en borrador NP-1-N360-abc-gm de GoMarket: 4 productos (1.500 u.).')
+    expect(lineaBorrador(b({ accion: 'eliminado' }))).toBeNull()
   })
-  it('lineasResultadoNota: todas las notas; sin nota, nada', () => {
-    expect(lineasResultadoNota({ notas: [nota({ plataforma: 'gocelular', numero: 2, items: 2, unidades: 13 }), nota()], avisos: [] })).toEqual([
-      'Se sumaron 2 ítems (13 u.) a la nota N° 2 de GoCelular.',
-      'Se sumaron 4 ítems (190 u.) a la nota N° 1 de GoMarket.',
-    ])
-    expect(lineasResultadoNota(null)).toEqual([])
+  it('lineasBorradores: todas menos las eliminadas; sin resultado, nada', () => {
+    expect(lineasBorradores({ borradores: [b(), b({ accion: 'eliminado' })], avisos: [] })).toHaveLength(1)
+    expect(lineasBorradores(null)).toEqual([])
   })
 })

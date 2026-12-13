@@ -64,8 +64,7 @@ import type { MapeoColumnas } from '@/lib/compras-import/lectura'
 import type { FilaAnterior, ImportPerfilRow } from '@/lib/compras-import/tipos'
 import type { CategoriaGomarket, Grupo, ReglaClasif } from '@/lib/compras-import/clasificacion'
 import { leerTodo, type ErrorDb } from '@/lib/compras-import/leer-todo'
-import { sumarImportacionANota, type ResultadoNota } from '@/lib/compras-import/nota-escritura'
-import type { FilaParaNota } from '@/lib/compras-import/nota'
+import { escribirBorradores, plazoPorDefecto, type FilaParaNota, type ResultadoBorradores } from '@/lib/compras-import/borrador-gestor'
 import { filasDeCorreccion, filaReglaCategoria, validarCorreccion, validarReglaCategoria, type FilaRegla } from '@/lib/compras-import/correccion'
 
 type Admin = ReturnType<typeof createAdminClient>
@@ -579,8 +578,8 @@ export interface ResultadoConfirmacion {
   altasPendientes: { sku: string; nombre: string; plataforma: string; tipo: string }[]
   /** Paso 3b: costos actualizados y salteados; null = flag apagado */
   costos: ResumenCostos | null
-  /** Paso 5a: notas de pedido a las que se sumaron las filas con cantidad; null = ninguna fila con cantidad (o, en «repetida», no se pudo sumar: ver avisos) */
-  nota: ResultadoNota | null
+  /** Paso 5: notas en borrador del Gestor que dejó esta confirmación; null = nada que dejar (o no se pudo: ver avisos) */
+  borradores: ResultadoBorradores | null
   avisos: string[]
 }
 
@@ -641,7 +640,7 @@ function mensajeAMedias(a: ConfirmacionAMedias): string {
   )
 }
 
-function repetida(imp: ImportacionPrevia, nota: { nota: ResultadoNota | null; avisos: string[] }): ResultadoConfirmacion {
+function repetida(imp: ImportacionPrevia, b: { borradores: ResultadoBorradores | null; avisos: string[] }): ResultadoConfirmacion {
   return {
     ok: true,
     importacionId: imp.id,
@@ -652,98 +651,83 @@ function repetida(imp: ImportacionPrevia, nota: { nota: ResultadoNota | null; av
     pendientesGomarket: [],
     altasPendientes: [],
     costos: resumenDeContadores(imp.contadores as Record<string, unknown>),
-    nota: nota.nota,
-    avisos: nota.avisos,
+    borradores: b.borradores,
+    avisos: b.avisos,
   }
 }
 
-const AVISO_NOTA_REPETIDA = 'No se pudieron sumar las cantidades a la nota: volvé a confirmar.'
-/** Reconfirmar una lista deja en la nota solo lo que tiene cantidad AHORA: lo que se saca, se avisa */
-const avisoQuitadas = (n: number) =>
-  n === 1
-    ? 'Se quitó de la nota 1 ítem de esta misma lista que ahora no tiene cantidad.'
-    : `Se quitaron de la nota ${n} ítems de esta misma lista que ahora no tienen cantidad.`
-const COLUMNAS_FILA_NOTA = 'fila_numero, codigo, descripcion, costo_pesos, producto_id, fila_original, clasificacion'
+const AVISO_NOTA_REPETIDA = 'No se pudo dejar la nota de pedido en el Gestor: volvé a confirmar.'
+const COLUMNAS_FILA_NOTA = 'fila_numero, codigo, descripcion, costo_pesos, producto_id, clasificacion'
 
 /**
- * Camino «repetida» (paso 5a): la importación ya está aplicada, pero puede
- * haberse aplicado antes de que existiera la nota (o cortarse justo antes de
- * sumarla). Se suma con sus filas y decisiones guardadas; si ya estaba, no
- * cambia nada. Nunca hace fallar la respuesta: sin nota, avisa.
+ * Camino «repetida» (paso 5): la importación ya está aplicada, pero puede
+ * haberse aplicado antes de que existiera el envío al Gestor (o cortarse justo
+ * antes). Se completa con sus filas y decisiones guardadas. Nunca hace fallar
+ * la respuesta: si no puede, avisa.
  */
-async function notaDeRepetida(
+async function borradoresDeRepetida(
   supabase: Admin,
   imp: ImportacionPrevia,
   previas: ImportacionPrevia[],
   proveedorId: string,
   huella: string,
   maxFilas: number,
-): Promise<{ nota: ResultadoNota | null; avisos: string[] }> {
+): Promise<{ borradores: ResultadoBorradores | null; avisos: string[] }> {
   const contadores = (imp.contadores ?? {}) as Record<string, unknown>
-  // Ya dejó su nota (marca del paso 9): no se vuelve a escribir. Si esa nota se
-  // cerró o se envió, reconfirmar NO la repite en una nota nueva (revisión 13/12, 1).
-  if (contadores.nota_ok === true) return { nota: null, avisos: [] }
-  // Otra confirmación de esta misma lista se aplicó después: la nota es de
-  // esa, una «repetida» vieja no la pisa (revisión 13/12, 3).
+  // Ya dejó su borrador (marca del paso 9): no se vuelve a escribir. Si esa nota
+  // se confirmó, se envió o se editó en el Gestor, reconfirmar lo mismo no la repite ni la pisa.
+  if (contadores.nota_ok === true) return { borradores: null, avisos: [] }
+  // Otra confirmación de esta misma lista se aplicó después: el borrador es de
+  // esa, una «repetida» vieja no lo pisa.
   const masNueva = previas.some(p => p.id !== imp.id && p.estado === 'aplicada' && (p.aplicada_at ?? '') > (imp.aplicada_at ?? ''))
-  if (masNueva) return { nota: null, avisos: [] }
+  if (masNueva) return { borradores: null, avisos: [] }
   try {
     const guardadas = contadores.decisiones
     const hayCantidad = Array.isArray(guardadas) && guardadas.some(d => Number((d as { cantidad?: unknown } | null)?.cantidad) > 0)
     let decisiones: DecisionFila[] = []
     let filas: FilaParaNota[] = []
-    // Sin cantidades no hace falta validar ni leer filas (M4), pero sí pasar
-    // por la nota: puede faltar poner en 0 lo que esta lista había dejado (2).
+    // Sin cantidades no hace falta validar ni leer filas, pero sí pasar por el
+    // Gestor: puede faltar sacar el borrador que esta lista había dejado.
     if (hayCantidad) {
       const dec = validarDecisiones(guardadas, maxFilas)
       if (!dec.ok) {
-        console.error('[compras-import] nota (repetida): decisiones guardadas inválidas')
-        return { nota: null, avisos: [AVISO_NOTA_REPETIDA] }
+        console.error('[compras-import] borrador (repetida): decisiones guardadas inválidas')
+        return { borradores: null, avisos: [AVISO_NOTA_REPETIDA] }
       }
       const leidas = await leerTodo<FilaParaNota>((a, b) =>
         supabase.from('compras_importacion_filas').select(COLUMNAS_FILA_NOTA).eq('importacion_id', imp.id).order('fila_numero').range(a, b),
       )
       if (leidas.error) {
-        console.error('[compras-import] nota (repetida, filas):', leidas.error.message ?? 'error')
-        return { nota: null, avisos: [AVISO_NOTA_REPETIDA] }
+        console.error('[compras-import] borrador (repetida, filas):', leidas.error.message ?? 'error')
+        return { borradores: null, avisos: [AVISO_NOTA_REPETIDA] }
       }
       decisiones = dec.valor
       filas = leidas.data
     }
-    const r = await sumarImportacionANota(supabase, {
-      importacionId: imp.id, proveedorId, huellaLista: huella, usuario: await usuarioActual(), ahora: new Date().toISOString(), filas, decisiones,
+    const r = await escribirBorradores(supabase, {
+      proveedorId, huellaLista: huella, creadaAt: imp.created_at, ahora: new Date().toISOString(), plazoPerfil: null, filas, decisiones,
     })
     if (r.error) {
-      console.error('[compras-import] nota (repetida):', r.error.message ?? 'error')
-      return { nota: null, avisos: [AVISO_NOTA_REPETIDA] }
+      console.error('[compras-import] borrador (repetida):', r.error.message ?? 'error')
+      return { borradores: null, avisos: [AVISO_NOTA_REPETIDA] }
     }
     await marcarNotaHecha(supabase, imp.id, contadores)
-    return { nota: r.data, avisos: [...(r.data?.avisos ?? []), ...(r.quitadas ? [avisoQuitadas(r.quitadas)] : [])] }
+    if (r.data) revalidatePath('/compras')
+    return { borradores: r.data, avisos: r.data?.avisos ?? [] }
   } catch (err) {
-    console.error('[compras-import] nota (repetida):', err instanceof Error ? err.message : 'error')
-    return { nota: null, avisos: [AVISO_NOTA_REPETIDA] }
+    console.error('[compras-import] borrador (repetida):', err instanceof Error ? err.message : 'error')
+    return { borradores: null, avisos: [AVISO_NOTA_REPETIDA] }
   }
 }
 
 /**
- * Marca en la importación que su nota ya quedó escrita (contadores.nota_ok):
- * desde ahí la «repetida» no la toca más. Si la marca falla solo se registra:
- * la próxima «repetida» vuelve a pasar por la nota, que con lo mismo no cambia nada.
+ * Marca en la importación que su borrador del Gestor ya quedó escrito
+ * (contadores.nota_ok): desde ahí la «repetida» no lo toca más. Si la marca falla solo se registra:
+ * la próxima «repetida» vuelve a pasar por el Gestor (con lo mismo no cambia nada).
  */
 async function marcarNotaHecha(supabase: Admin, importacionId: string, contadores: Record<string, unknown>): Promise<void> {
   const r = await supabase.from('compras_importaciones').update({ contadores: { ...contadores, nota_ok: true } }).eq('id', importacionId).eq('estado', 'aplicada')
   if (r.error) console.error('[compras-import] nota (marca):', r.error.message ?? 'error')
-}
-
-/** Plazo por defecto de un costo nuevo: el del perfil y, si no, el del proveedor (notas.plazos, como Modelos y Precios) */
-function plazoPorDefecto(perfil: string | null | undefined, notas: string | null | undefined): string {
-  if (perfil) return perfil
-  try {
-    const p = notas ? (JSON.parse(notas) as { plazos?: unknown })?.plazos : null
-    return typeof p === 'string' ? p : ''
-  } catch {
-    return ''
-  }
 }
 
 /** Lo que dejó un intento anterior de ESTA importación en el historial (producto → costo escrito) */
@@ -820,16 +804,16 @@ async function enLotes<T>(filas: T[], escribir: (lote: T[]) => PromiseLike<{ err
  *       determinístico importación + producto, ignoreDuplicates) y DESPUÉS
  *       compras_precios (mismo upsert que setPrecio). Un modelo por fila.
  *   8. compras_importaciones → aplicada
- *   9. Paso 5a, DESPUÉS de aplicar: las filas con cantidad quedan en la nota
- *      abierta del proveedor, una por plataforma (lib/compras-import/
- *      nota-escritura.ts: compras_notas, compras_nota_eventos y
- *      compras_nota_items). Cada aporte es una fila de la LISTA (huella) en
- *      la nota y REEMPLAZA: reconfirmar la misma lista no suma. Si falla, la
- *      importación queda aplicada, se avisa y la «repetida» la completa.
- *      Al terminar bien se marca contadores.nota_ok.
+ *   9. Paso 5, DESPUÉS de aplicar: las filas con cantidad van al Gestor de
+ *      pedidos como nota en borrador, una por plataforma
+ *      (lib/compras-import/borrador-gestor.ts: flujo_config `pedido_<id>`).
+ *      Un borrador por lista; manda la última confirmación; una nota
+ *      confirmada o enviada no se toca. Si falla, la importación queda
+ *      aplicada, se avisa y la «repetida» lo completa. Al terminar bien se
+ *      marca contadores.nota_ok.
  * En «repetida» (ya aplicada) no se escribe nada más que el paso 9, y solo
- * si esa importación nunca terminó su nota (sin nota_ok) y es la última
- * aplicada de su lista.
+ * si esa importación nunca lo terminó (sin nota_ok) y es la última aplicada
+ * de su lista.
  * Con el flag apagado no toca compras_precios ni compras_precios_historial.
  */
 export async function confirmarImportacion(input: unknown): Promise<ResultadoConfirmacion | ErrorConfirmacion> {
@@ -864,7 +848,7 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
       }
     }
     const eleccion = elegirImportacion(previas.data, idExacto)
-    if (eleccion.tipo === 'repetida') return repetida(eleccion.importacion, await notaDeRepetida(supabase, eleccion.importacion, previas.data, e.proveedorId, huella, e.filas.length))
+    if (eleccion.tipo === 'repetida') return repetida(eleccion.importacion, await borradoresDeRepetida(supabase, eleccion.importacion, previas.data, e.proveedorId, huella, e.filas.length))
     if (eleccion.tipo === 'anulada') return { error: 'Esta importación fue anulada: no se puede volver a confirmar.' }
     const importacionId = eleccion.id
 
@@ -1127,24 +1111,30 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
       aplicadaAt = hecha.aplicada_at ?? ahora
     }
 
-    // 9. Paso 5a: recién con la importación aplicada, sus filas con cantidad
-    // quedan en la nota abierta del proveedor (reemplazan lo que esta misma
-    // lista había dejado; un intento que no llegó a aplicarse no deja nada).
-    // Si falla no es «a medias»: se avisa y la «repetida» la completa.
-    let nota: ResultadoNota | null = null
+    // 9. Paso 5: recién con la importación aplicada, sus filas con cantidad
+    // van al Gestor como nota en borrador (reemplazan el borrador que esta
+    // misma lista había dejado; un intento que no llegó a aplicarse no deja
+    // nada). Si falla no es «a medias»: se avisa y la «repetida» lo completa.
+    let borradores: ResultadoBorradores | null = null
     try {
-      const r = await sumarImportacionANota(supabase, { importacionId, proveedorId: e.proveedorId, huellaLista: huella, usuario, ahora, filas, decisiones })
+      const creada = await supabase.from('compras_importaciones').select('created_at').eq('id', importacionId).maybeSingle()
+      const r = await escribirBorradores(supabase, {
+        proveedorId: e.proveedorId, huellaLista: huella, creadaAt: (creada.data as { created_at?: string } | null)?.created_at ?? ahora, ahora,
+        plazoPerfil: (perfil.data as { plazo_default?: string | null } | null)?.plazo_default ?? null, filas, decisiones,
+      })
       if (r.error) {
-        console.error('[compras-import] nota:', r.error.message ?? 'error')
+        console.error('[compras-import] borrador:', r.error.message ?? 'error')
         avisos.push(AVISO_NOTA_REPETIDA)
       } else {
-        nota = r.data
-        if (r.data) avisos.push(...r.data.avisos)
-        if (r.quitadas) avisos.push(avisoQuitadas(r.quitadas))
+        borradores = r.data
+        if (r.data) {
+          avisos.push(...r.data.avisos)
+          revalidatePath('/compras')
+        }
         await marcarNotaHecha(supabase, importacionId, contadoresDb as Record<string, unknown>)
       }
     } catch (err) {
-      console.error('[compras-import] nota:', err instanceof Error ? err.message : 'error')
+      console.error('[compras-import] borrador:', err instanceof Error ? err.message : 'error')
       avisos.push(AVISO_NOTA_REPETIDA)
     }
 
@@ -1161,7 +1151,7 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
       pendientesGomarket,
       altasPendientes: nuevas.map(a => ({ sku: a.sku, nombre: a.nombre, plataforma: a.plataforma, tipo: a.tipo })),
       costos,
-      nota,
+      borradores,
       avisos,
     }
   } catch (err) {

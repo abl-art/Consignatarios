@@ -55,7 +55,7 @@ export interface UnicaParcial {
 }
 
 /** Columnas "generated always as identity" (fuera de id) */
-const IDENTIDADES: Record<string, string> = { compras_notas: 'numero' }
+const IDENTIDADES: Record<string, string> = {}
 
 export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}, parciales: Record<string, UnicaParcial[]> = {}) {
   const db: Record<string, Fila[]> = {}
@@ -112,6 +112,11 @@ export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}, parc
       update: (p: unknown) => { st.op = 'update'; st.payload = p; return b },
       delete: () => { st.op = 'delete'; return b },
       eq: (c: string, v: unknown) => { st.filtros.push(r => r[c] === v); return b },
+      like: (c: string, patron: string) => {
+        const re = new RegExp(`^${patron.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.')}$`)
+        st.filtros.push(r => typeof r[c] === 'string' && re.test(r[c] as string))
+        return b
+      },
       neq: (c: string, v: unknown) => { st.filtros.push(r => r[c] !== v); return b },
       in: (c: string, v: unknown[]) => { st.inMax = Math.max(st.inMax, v.length); st.filtros.push(r => v.includes(r[c])); return b },
       is: (c: string, v: unknown) => { st.filtros.push(r => (r[c] ?? null) === v); return b },
@@ -233,10 +238,6 @@ export const UNICAS_IMPORTAR = {
   compras_altas: [['plataforma', 'sku']],
   compras_import_perfiles: [['proveedor_id', 'firma_encabezados']],
   compras_clasif_reglas: [['tipo', 'alcance', 'valor']],
-  compras_nota_items: [['nota_id', 'clave_item']],
-}
-
-/** Únicas parciales de la misma migración: una nota abierta por proveedor + plataforma (compras_notas_abierta_uidx) */
-export const PARCIALES_IMPORTAR: Record<string, UnicaParcial[]> = {
-  compras_notas: [{ columnas: ['proveedor_id', 'plataforma'], donde: f => f.estado === 'abierta' }],
+  // Clave primaria de flujo_config (los pedidos del Gestor: pedido_<id>)
+  flujo_config: [['key']],
 }

@@ -112,6 +112,7 @@ export default function GestorClient({
   forecastApiUrl,
   forecastEvents,
   forecastDias,
+  tabInicial = 'catalogo',
 }: {
   productos: Producto[]
   proveedores: Proveedor[]
@@ -120,9 +121,11 @@ export default function GestorClient({
   forecastApiUrl: string
   forecastEvents: Record<string, number>
   forecastDias: number
+  /** Pestaña con la que abre (Importar lista enlaza a ?tab=notas) */
+  tabInicial?: 'catalogo' | 'notas'
 }) {
   const router = useRouter()
-  const [tab, setTab] = useState<Tab>('catalogo')
+  const [tab, setTab] = useState<Tab>(tabInicial)
   const [busqueda, setBusqueda] = useState('')
   const [filtroCategoria, setFiltroCategoria] = useState('Celulares')
   const [filtroMarca, setFiltroMarca] = useState('')

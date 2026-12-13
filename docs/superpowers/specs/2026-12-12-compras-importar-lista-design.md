@@ -164,6 +164,9 @@ No hay otro nivel de aprobación. Hasta que apretás Confirmar no se escribe nad
 
 ### 4.4 La nota
 
+> **Cambio del 13/12/2026 (decisión de Emiliano): no hay pantalla intermedia de notas.** Al confirmar, las filas con cantidad van directo al Gestor de pedidos como nota en **borrador** (`flujo_config`, `pedido_NP-<ms>-N360-<clave de la lista>[-gm]`), y desde ahí se editan, se descarga el PDF, se confirman y se envían como siempre. Reglas: un borrador por lista (proveedor + archivo) y plataforma, puede haber varios del mismo proveedor; manda siempre la última confirmación de esa lista (reemplaza el borrador, también lo editado a mano; lo que queda sin cantidad sale); una nota confirmada o enviada no se toca y se crea un borrador nuevo; las filas sin producto (Kits esperando alta) no van y se avisan; los colores de un mismo producto se suman en un ítem. Código: `lib/compras-import/borrador-gestor.ts` y el paso 9 de `confirmarImportacion`. Se eliminaron `/compras/notas` y la escritura en `compras_notas`, `compras_nota_items` y `compras_nota_eventos` (las tablas quedan en la base, sin uso). Todo lo que este documento dice sobre la nota acumulada, sus estados y el botón «Enviar al Gestor» quedó reemplazado por esto.
+
+
 **Compras → Notas abiertas** muestra una nota por proveedor y plataforma, con sus ítems, de qué importación vino cada uno, cantidades editables y total. Botones: Exportar Excel, Exportar PDF, Cerrar, Enviar. Al enviar pasa al Gestor de siempre.
 
 ---

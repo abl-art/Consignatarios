@@ -15,8 +15,8 @@ import {
 
 import { MAX_CANTIDAD, type DecisionFila, type PlanConfirmacion, type PlanFila } from './confirmacion'
 import type { ResumenCostos } from './costos'
-// Solo tipos: nota-escritura es de servidor
-import type { NotaTocada, ResultadoNota } from './nota-escritura'
+// Solo tipos: borrador-gestor es de servidor
+import type { BorradorTocado, ResultadoBorradores } from './borrador-gestor'
 
 /** Hasta 500 filas se muestran todas; por encima, de a páginas (5.10). */
 export const FILAS_POR_PAGINA = 500
@@ -421,32 +421,35 @@ export function lineasCostos(r: ResumenCostos, cuando: 'antes' | 'despues'): str
 // Nota de pedido (paso 5a)
 // ---------------------------------------------------------------------------
 
-const NOMBRE_PLATAFORMA: Record<NotaTocada['plataforma'], string> = { gocelular: 'GoCelular', gomarket: 'GoMarket' }
+const NOMBRE_PLATAFORMA: Record<BorradorTocado['plataforma'], string> = { gocelular: 'GoCelular', gomarket: 'GoMarket' }
 
 /** "GoCelular" / "GoMarket" */
-export function nombrePlataformaNota(p: NotaTocada['plataforma']): string {
+export function nombrePlataformaNota(p: BorradorTocado['plataforma']): string {
   return NOMBRE_PLATAFORMA[p] ?? p
 }
 
 /**
- * Línea de «Vas a:» para la nota: una fila con cantidad > 0 = un ítem (una
- * tildada sin cantidad no va a la nota). null si ninguna tiene cantidad.
- * (Dos filas del mismo producto y color quedan en un solo ítem de la nota.)
+ * Línea de «Vas a:» para la nota de pedido: una fila con cantidad > 0 = un
+ * ítem (una tildada sin cantidad no va). null si ninguna tiene cantidad.
  */
 export function lineaNotaResumen(filas: Pick<PlanFila, 'elegida' | 'cantidad'>[]): string | null {
   const con = filas.filter(f => f.elegida && (f.cantidad ?? 0) > 0)
   if (!con.length) return null
   const unidades = con.reduce((s, f) => s + (f.cantidad ?? 0), 0)
-  return `Agregar ${plural(con.length, 'ítem', 'ítems')} (${plural(unidades, 'unidad', 'unidades')}) a la nota abierta del proveedor.`
+  return `Dejar ${plural(con.length, 'ítem', 'ítems')} (${plural(unidades, 'unidad', 'unidades')}) en una nota de pedido en borrador del Gestor.`
 }
 
-/** Resultado de Confirmar, por nota tocada: "Se sumaron 4 ítems (190 u.) a la nota N° 1 de GoMarket." */
-export function lineaNotaTocada(n: Pick<NotaTocada, 'numero' | 'plataforma' | 'items' | 'unidades'>): string {
-  const verbo = n.items === 1 ? 'Se sumó' : 'Se sumaron'
-  return `${verbo} ${plural(n.items, 'ítem', 'ítems')} (${n.unidades.toLocaleString('es-AR')} u.) a la nota N° ${n.numero} de ${nombrePlataformaNota(n.plataforma)}.`
+/** Resultado de Confirmar, por borrador: "Se creó en el Gestor la nota en borrador NP-… de GoMarket: 4 productos (190 u.)." */
+export function lineaBorrador(b: Pick<BorradorTocado, 'pedidoId' | 'plataforma' | 'items' | 'unidades' | 'accion'>): string | null {
+  if (b.accion === 'eliminado') return null
+  const que = `${plural(b.items, 'producto', 'productos')} (${b.unidades.toLocaleString('es-AR')} u.)`
+  const nota = `la nota en borrador ${b.pedidoId} de ${nombrePlataformaNota(b.plataforma)}`
+  if (b.accion === 'creado') return `Se creó en el Gestor ${nota}: ${que}.`
+  if (b.accion === 'reemplazado') return `Se actualizó en el Gestor ${nota}: ${que}.`
+  return `Ya estaba al día en el Gestor ${nota}: ${que}.`
 }
 
-/** Todas las líneas del resultado de la nota (ResultadoConfirmacion.nota); [] si no hay nota. Los avisos de precio vienen en ResultadoConfirmacion.avisos. */
-export function lineasResultadoNota(nota: ResultadoNota | null | undefined): string[] {
-  return nota ? nota.notas.map(lineaNotaTocada) : []
+/** Todas las líneas de los borradores (ResultadoConfirmacion.borradores); [] si no hay. Los avisos vienen en ResultadoConfirmacion.avisos. */
+export function lineasBorradores(r: ResultadoBorradores | null | undefined): string[] {
+  return r ? r.borradores.map(lineaBorrador).filter((l): l is string => l !== null) : []
 }

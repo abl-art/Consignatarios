@@ -4,7 +4,7 @@ import { useId } from 'react'
 import Link from 'next/link'
 import type { ErrorConfirmacion, ResultadoConfirmacion } from '@/lib/actions/compras-import'
 import type { PlanConfirmacion } from '@/lib/compras-import/confirmacion'
-import { lineasCostos, lineasResultadoNota, lineasResumen } from '@/lib/compras-import/pantalla'
+import { lineasBorradores, lineasCostos, lineasResumen } from '@/lib/compras-import/pantalla'
 import type { ResumenCostos } from '@/lib/compras-import/costos'
 
 function fechaHora(iso: string | null): string {
@@ -47,7 +47,7 @@ export default function PanelConfirmar({
 
   if (resultado) {
     const c = resultado.contadores
-    const lineasNota = lineasResultadoNota(resultado.nota)
+    const lineasNota = lineasBorradores(resultado.borradores)
     return (
       <section aria-labelledby={`${id}-titulo`} className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 md:p-6 text-sm text-emerald-900" role="status">
         <h2 id={`${id}-titulo`} className="text-base font-semibold mb-2">
@@ -70,10 +70,10 @@ export default function PanelConfirmar({
               {lineasNota.map(l => <li key={l}>{l}</li>)}
             </ul>
             <Link
-              href="/compras/notas"
+              href="/compras/gestor?tab=notas"
               className="mt-2 inline-block px-3 py-1.5 text-xs font-semibold rounded-lg bg-gray-900 text-white hover:bg-gray-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-900 focus-visible:ring-offset-2"
             >
-              Ver nota
+              Ver en el Gestor
             </Link>
           </div>
         )}

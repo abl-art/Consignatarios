@@ -4,7 +4,7 @@
 // comprado crea producto (desde el 12/12/2026) y kits sin compras_productos, doble confirmación, falla a mitad, nunca
 // compras_precios, y la segunda lista comparada contra la primera.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { crearSupabaseFalso, PARCIALES_IMPORTAR, UNICAS_IMPORTAR } from './helpers/supabase-falso'
+import { crearSupabaseFalso, UNICAS_IMPORTAR } from './helpers/supabase-falso'
 
 const { falso, requierePermiso, getUsuarioActual } = vi.hoisted(() => ({
   falso: { actual: null as unknown as ReturnType<typeof crearSupabaseFalso> },
@@ -20,7 +20,7 @@ vi.mock('@/lib/gocelular', () => ({
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (f: unknown) => f }))
 
-falso.actual = crearSupabaseFalso(UNICAS_IMPORTAR, PARCIALES_IMPORTAR)
+falso.actual = crearSupabaseFalso(UNICAS_IMPORTAR)
 
 import { confirmarImportacion, previsualizarLista, getHistorialImportaciones, getAltasPendientes } from '@/lib/actions/compras-import'
 import { huellaVista, type DecisionFila } from '@/lib/compras-import/confirmacion'
@@ -64,7 +64,7 @@ async function confirmar(decisiones: DecisionFila[], p: Record<string, unknown> 
 
 beforeEach(() => {
   sb().reiniciar()
-  sb().db.compras_proveedores = [{ id: PROV, nombre: 'SYNA' }]
+  sb().db.compras_proveedores = [{ id: PROV, nombre: 'SYNA', whatsapp: '5491100000000', email: 'ventas@syna.com', notas: JSON.stringify({ plazos: '30 días' }) }]
   requierePermiso.mockReset().mockResolvedValue(undefined)
   getUsuarioActual.mockReset().mockResolvedValue({ email: 'compras@x.com' })
 })
@@ -255,9 +255,9 @@ describe('listas grandes (revisión I4)', () => {
     expect(escrituras('compras_producto_extra')).toHaveLength(1)
     // candado + ligar
     expect(escrituras('compras_altas').length).toBeLessThanOrEqual(2)
-    // Paso 5a: la nota (7c) suma unas 11 consultas fijas, no por producto
-    expect(sb().llamadas.filter(l => !l.tabla.startsWith('compras_nota')).length).toBeLessThan(40)
-    expect(sb().llamadas.filter(l => l.tabla.startsWith('compras_nota')).length).toBeLessThan(15)
+    // El paso 5 (borrador del Gestor) suma unas pocas consultas fijas, no por producto
+    expect(sb().llamadas.length).toBeLessThan(50)
+    expect(sb().llamadas.filter(l => l.tabla === 'flujo_config').length).toBeLessThanOrEqual(3)
   })
 
   it('ningún .in() manda la lista entera de SKU (tandas): con 250 productos nuevos, de a 100 como máximo', async () => {
@@ -513,183 +513,211 @@ describe('a medias con decisiones distintas (revisión C1, I1, I2)', () => {
   })
 })
 
-describe('confirmarImportacion: nota de pedido (paso 5a)', () => {
-  const todasLasNotas = () => ['compras_notas', 'compras_nota_items', 'compras_nota_eventos'].flatMap(t => filasDe(t))
-  const cantidadesNota = () => Object.fromEntries(filasDe('compras_nota_items').map(i => [i.codigo, i.cantidad]))
-  /** Como una importación aplicada antes de que existiera la nota: sin tablas de nota y sin la marca nota_ok */
-  const sinNota = () => {
-    for (const t of ['compras_notas', 'compras_nota_items', 'compras_nota_eventos']) sb().db[t] = []
+describe('confirmarImportacion: nota en borrador en el Gestor (paso 5)', () => {
+  type P = { id: string; estado: string; plataforma: string; proveedorId: string; proveedorNombre: string; items: { productoCodigo: string; cantidad: number; precio: number }[] } & Record<string, unknown>
+  const pedidos = () => filasDe('flujo_config').map(f => JSON.parse(f.value as string) as P)
+  const cantidades = () => Object.fromEntries(pedidos().flatMap(p => p.items.map(i => [i.productoCodigo, i.cantidad])))
+  const AVISO_FALLA = 'No se pudo dejar la nota de pedido en el Gestor: volvé a confirmar.'
+  /** Como una importación aplicada antes de que existiera este paso: sin pedidos y sin la marca nota_ok */
+  const sinBorradores = () => {
+    sb().db.flujo_config = []
     for (const i of filasDe('compras_importaciones')) {
       const { nota_ok: _n, ...resto } = i.contadores as Record<string, unknown>
       i.contadores = resto
     }
   }
+  const cambiarPedido = (id: string, cambio: (p: P) => void) => {
+    const f = filasDe('flujo_config').find(x => x.key === `pedido_${id}`)!
+    const p = JSON.parse(f.value as string) as P
+    cambio(p)
+    f.value = JSON.stringify(p)
+    f.updated_at = '2026-12-13T05:00:00.000Z'
+  }
 
-  it('con cantidades: devuelve la nota con los ítems y deja la importación aplicada', async () => {
+  it('con cantidades: un borrador por plataforma con la forma del Gestor; el kit sin producto queda afuera y se avisa', async () => {
     const r = await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 }), d(5, { cantidad: 3 }), d(3, { tildada: true })])
     expect(r).toMatchObject({ ok: true, repetida: false })
     if (!('ok' in r)) return
-    expect(filasDe('compras_importaciones')[0].estado).toBe('aplicada')
-    const notas = filasDe('compras_notas')
-    expect(notas.map(n => [n.plataforma, n.estado, n.proveedor_id]).sort()).toEqual([['gocelular', 'abierta', PROV], ['gomarket', 'abierta', PROV]])
-    const gc = notas.find(n => n.plataforma === 'gocelular')!
-    const gm = notas.find(n => n.plataforma === 'gomarket')!
-    // El cable (producto nuevo) y el kit (alta pendiente, sin producto) van a GoCelular; la heladera a GoMarket
-    expect(r.nota?.notas.map(n => [n.plataforma, n.items, n.unidades]).sort()).toEqual([['gocelular', 2, 13], ['gomarket', 1, 2]])
-    const items = filasDe('compras_nota_items')
+    expect(filasDe('compras_importaciones')[0]).toMatchObject({ estado: 'aplicada', contadores: { nota_ok: true } })
+    const gc = pedidos().find(p => p.plataforma === 'gocelular')!
+    const gm = pedidos().find(p => p.plataforma === 'gomarket')!
+    expect(pedidos()).toHaveLength(2)
+    expect(gc.id).toMatch(/^NP-\d{13}-N360-[0-9a-f]{10}$/)
+    expect(gm.id).toBe(`${gc.id}-gm`)
+    expect(filasDe('flujo_config').map(f => f.key).sort()).toEqual([`pedido_${gc.id}`, `pedido_${gm.id}`])
     const cable = filasDe('compras_productos').find(p => p.codigo === 'CAB-1')!
-    expect(items.find(i => i.codigo === 'CAB-1')).toMatchObject({ nota_id: gc.id, producto_id: cable.id, cantidad: 10, precio: 3500, importacion_id: r.importacionId, fila_numero: 2 })
-    expect(items.find(i => i.codigo === 'KS-MOTO-G06')).toMatchObject({ nota_id: gc.id, producto_id: null, cantidad: 3, nombre: 'Kit de Seguridad Moto G06' })
-    expect(items.find(i => i.codigo === 'PH-HL300')).toMatchObject({ nota_id: gm.id, cantidad: 2, precio: 650000 })
-    // La fila tildada sin cantidad no va a la nota
-    expect(items.some(i => i.codigo === 'FUN-1')).toBe(false)
-    expect(filasDe('compras_nota_eventos')).toHaveLength(3)
-    // Los eventos llevan la huella de la lista que se guarda en la importación
-    const huella = filasDe('compras_importaciones')[0].archivo_huella
-    expect(filasDe('compras_nota_eventos').every(e => (e.detalle as Record<string, unknown>).huella_lista === huella)).toBe(true)
+    // Las mismas claves que guarda generarNotas del Gestor
+    expect(Object.keys(gc).sort()).toEqual(['categoria', 'destino', 'estado', 'fecha', 'id', 'items', 'plataforma', 'proveedorEmail', 'proveedorId', 'proveedorNombre', 'proveedorWhatsapp'])
+    expect(gc).toMatchObject({ estado: 'borrador', destino: 'andreani_wh', proveedorId: PROV, proveedorNombre: 'SYNA', proveedorWhatsapp: '5491100000000', proveedorEmail: 'ventas@syna.com' })
+    expect(gc.fecha).toMatch(/^\d{1,2}\/\d{1,2}\/\d{4}$/)
+    expect(gc.items).toEqual([{
+      productoId: cable.id, productoNombre: cable.nombre, productoCodigo: 'CAB-1',
+      proveedorId: PROV, proveedorNombre: 'SYNA', proveedorWhatsapp: '5491100000000', proveedorEmail: 'ventas@syna.com',
+      precio: 3500, plazo: '30 días', cantidad: 10,
+    }])
+    expect(gm.items).toMatchObject([{ productoCodigo: 'PH-HL300', cantidad: 2, precio: 650000 }])
+    expect(r.borradores?.borradores).toEqual([
+      { pedidoId: gc.id, plataforma: 'gocelular', items: 1, unidades: 10, accion: 'creado' },
+      { pedidoId: gm.id, plataforma: 'gomarket', items: 1, unidades: 2, accion: 'creado' },
+    ])
+    // El kit (sin producto todavía) y la fila tildada sin cantidad no van al Gestor
+    expect(r.avisos).toContain('1 ítem con cantidad no fue al Gestor porque todavía no existe como producto: KS-MOTO-G06.')
+    expect(cantidades()).toEqual({ 'CAB-1': 10, 'PH-HL300': 2 })
   })
 
-  it('la nota se escribe DESPUÉS de aplicar: si falla, la importación queda aplicada, sin nota y con aviso; la «repetida» la completa', async () => {
+  it('se escribe DESPUÉS de aplicar: si falla, la importación queda aplicada, sin borrador y con aviso; la «repetida» lo completa', async () => {
     const dec = [d(4, { cantidad: 2 })]
-    sb().fallarUnaVez('compras_nota_eventos', 'upsert')
+    sb().fallarUnaVez('flujo_config', 'insert')
     const r1 = await confirmar(dec)
-    expect(r1).toMatchObject({ ok: true, repetida: false, nota: null })
+    expect(r1).toMatchObject({ ok: true, repetida: false, borradores: null })
     if (!('ok' in r1)) return
-    expect(r1.avisos).toContain('No se pudieron sumar las cantidades a la nota: volvé a confirmar.')
+    expect(r1.avisos).toContain(AVISO_FALLA)
     expect(filasDe('compras_importaciones')[0].estado).toBe('aplicada')
+    expect(pedidos()).toEqual([])
     const r2 = await confirmar(dec)
-    expect(r2).toMatchObject({ ok: true, repetida: true })
-    expect(filasDe('compras_notas')).toHaveLength(1)
-    expect(filasDe('compras_nota_items').map(i => i.cantidad)).toEqual([2])
+    expect(r2).toMatchObject({ ok: true, repetida: true, borradores: { borradores: [{ accion: 'creado', unidades: 2 }] } })
+    expect(cantidades()).toEqual({ 'PH-HL300': 2 })
+    // Y la tercera ya no toca nada
+    const antes = escrituras().length
+    expect(await confirmar(dec)).toMatchObject({ ok: true, repetida: true, borradores: null, avisos: [] })
+    expect(escrituras().length).toBe(antes)
   })
 
-  it('C1: una confirmación que falla al aplicar no deja nada en la nota; la corregida (otra cantidad) queda sola (6, no 5 + 6)', async () => {
-    // El producto ya está en el catálogo (lo dio de alta una confirmación anterior, sin cantidad):
-    // así el intento que falla no deja altas propias y nada frena a la confirmación corregida
-    expect(await confirmar([d(4, { tildada: true })])).toMatchObject({ ok: true, nota: null })
+  it('una confirmación que falla al aplicar no deja nada en el Gestor; la corregida queda sola (6, no 5 + 6)', async () => {
+    // El producto ya está en el catálogo: así el intento que falla no deja altas propias
+    expect(await confirmar([d(4, { tildada: true })])).toMatchObject({ ok: true, borradores: null })
     sb().fallarUnaVez('compras_importaciones', 'update')
     expect(await confirmar([d(4, { cantidad: 5 })])).toHaveProperty('error')
-    expect(filasDe('compras_importaciones').map(i => i.estado)).toEqual(['aplicada', 'previsualizada'])
-    expect(todasLasNotas()).toEqual([])
-    // El usuario corrige a 6: es otra importación (otras decisiones) de la misma lista
-    const r = await confirmar([d(4, { cantidad: 6 })])
-    expect(r).toMatchObject({ ok: true, repetida: false })
-    expect(cantidadesNota()).toEqual({ 'PH-HL300': 6 })
-  })
-
-  it('C1 bis: la misma lista ya aplicada con 5 y reconfirmada con 6: queda 6', async () => {
-    await confirmar([d(4, { cantidad: 5 })])
+    expect(pedidos()).toEqual([])
     expect(await confirmar([d(4, { cantidad: 6 })])).toMatchObject({ ok: true, repetida: false })
-    expect(filasDe('compras_importaciones')).toHaveLength(2)
-    expect(cantidadesNota()).toEqual({ 'PH-HL300': 6 })
+    expect(cantidades()).toEqual({ 'PH-HL300': 6 })
   })
 
-  it('la misma lista reconfirmada sin la cantidad de una fila: esa fila sale de la nota y se avisa', async () => {
+  it('la misma lista reconfirmada con otra cantidad: el MISMO borrador queda con la nueva (6, no 11) y se avisa', async () => {
+    await confirmar([d(4, { cantidad: 5 })])
+    const id = pedidos()[0].id
+    const r = await confirmar([d(4, { cantidad: 6 })])
+    expect(r).toMatchObject({ ok: true, repetida: false, borradores: { borradores: [{ pedidoId: id, accion: 'reemplazado', unidades: 6 }] } })
+    expect(pedidos()).toHaveLength(1)
+    expect(cantidades()).toEqual({ 'PH-HL300': 6 })
+    if ('ok' in r) expect(r.avisos).toContain(`Se reemplazó en el Gestor el borrador ${id} con las cantidades de esta confirmación.`)
+  })
+
+  it('lo que queda sin cantidad sale: el borrador que se queda sin ítems se elimina y se avisa', async () => {
     await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 })])
+    const gm = pedidos().find(p => p.plataforma === 'gomarket')!
     const r = await confirmar([d(2, { cantidad: 10 })])
     expect(r).toMatchObject({ ok: true, repetida: false })
-    if (!('ok' in r)) return
-    expect(cantidadesNota()).toEqual({ 'CAB-1': 10, 'PH-HL300': 0 })
-    expect(r.avisos).toContain('Se quitó de la nota 1 ítem de esta misma lista que ahora no tiene cantidad.')
+    expect(cantidades()).toEqual({ 'CAB-1': 10 })
+    if ('ok' in r) expect(r.avisos).toContain(`Se eliminó del Gestor el borrador ${gm.id}: esta lista ya no tiene cantidades.`)
   })
 
-  it('I1: la misma lista ya aplicada, reconfirmada con una tilde más: las cantidades no se suman otra vez', async () => {
+  it('reconfirmada con una tilde más y las mismas cantidades: el borrador no se reescribe', async () => {
     await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 })])
+    const antes = escrituras('flujo_config').length
     const r = await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 }), d(6, { tildada: true })])
-    expect(r).toMatchObject({ ok: true, repetida: false })
-    expect(cantidadesNota()).toEqual({ 'CAB-1': 10, 'PH-HL300': 2 })
+    expect(r).toMatchObject({ ok: true, repetida: false, borradores: { borradores: [{ accion: 'sin_cambios' }, { accion: 'sin_cambios' }] } })
+    expect(escrituras('flujo_config').length).toBe(antes)
+    expect(cantidades()).toEqual({ 'CAB-1': 10, 'PH-HL300': 2 })
   })
 
-  it('«repetida» (BGH: aplicada antes de que existiera la nota): la completa una sola vez; la tercera no cambia nada', async () => {
+  it('editado a mano en el Gestor y vuelto a confirmar en Importar: manda la última importación', async () => {
+    await confirmar([d(2, { cantidad: 10 }), d(6, { cantidad: 4 })])
+    const id = pedidos()[0].id
+    // En el Gestor: cambia una cantidad, saca un ítem y cambia la fecha
+    cambiarPedido(id, p => { p.items = [{ ...p.items[0], cantidad: 99 }]; p.fecha = '1/1/2027' })
+    const r = await confirmar([d(2, { cantidad: 12 }), d(6, { cantidad: 4 })])
+    expect(r).toMatchObject({ ok: true, borradores: { borradores: [{ pedidoId: id, accion: 'reemplazado' }] } })
+    expect(cantidades()).toEqual({ 'CAB-1': 12, 'CAR-1': 4 })
+    // La fecha que se eligió en el Gestor se conserva
+    expect(pedidos()[0].fecha).toBe('1/1/2027')
+  })
+
+  it('una nota confirmada (o enviada) no se toca nunca: la nueva confirmación crea otro borrador', async () => {
+    await confirmar([d(4, { cantidad: 5 })])
+    const id = pedidos()[0].id
+    cambiarPedido(id, p => { p.estado = 'confirmado'; p.confirmadoAt = '2026-12-13T05:00:00.000Z' })
+    const congelado = filasDe('flujo_config')[0].value
+    const r = await confirmar([d(4, { cantidad: 8 })])
+    expect(r).toMatchObject({ ok: true, repetida: false, borradores: { borradores: [{ accion: 'creado', unidades: 8 }] } })
+    expect(filasDe('flujo_config').find(f => f.key === `pedido_${id}`)!.value).toBe(congelado)
+    expect(pedidos().map(p => [p.estado, p.items[0].cantidad]).sort()).toEqual([['borrador', 8], ['confirmado', 5]])
+    if ('ok' in r) expect(r.avisos.some(a => a.startsWith('La nota anterior de esta lista ya está confirmada o enviada y no se toca'))).toBe(true)
+    // Sin cantidades: el confirmado sigue; solo sale el borrador
+    await confirmar([d(4, { tildada: true }), d(6, { tildada: true })])
+    expect(pedidos().map(p => p.estado)).toEqual(['confirmado'])
+  })
+
+  it('la «repetida» de una confirmación que ya dejó su borrador no toca el Gestor (aunque la nota se haya confirmado o editado)', async () => {
+    const dec = [d(4, { cantidad: 50 })]
+    await confirmar(dec)
+    cambiarPedido(pedidos()[0].id, p => { p.estado = 'enviado' })
+    const antes = escrituras().length
+    expect(await confirmar(dec)).toMatchObject({ ok: true, repetida: true, borradores: null, avisos: [] })
+    expect(escrituras().length).toBe(antes)
+    expect(pedidos()).toHaveLength(1)
+  })
+
+  it('«repetida» de una importación aplicada antes de que existiera este paso: lo completa una sola vez', async () => {
     const dec = [d(2, { cantidad: 50 }), d(4, { cantidad: 100 }), d(6, { cantidad: 20 })]
-    const r1 = await confirmar(dec)
-    expect(r1).toMatchObject({ ok: true })
-    // Como quedó la importación de BGH: aplicada, sin nota
-    sinNota()
+    await confirmar(dec)
+    sinBorradores()
     const r2 = await confirmar(dec)
     expect(r2).toMatchObject({ ok: true, repetida: true })
-    if (!('ok' in r2)) return
-    expect(r2.nota?.notas.map(n => [n.plataforma, n.items, n.unidades]).sort()).toEqual([['gocelular', 2, 70], ['gomarket', 1, 100]])
-    expect(filasDe('compras_nota_items').map(i => i.cantidad).sort((a, b) => Number(a) - Number(b))).toEqual([20, 50, 100])
+    expect(cantidades()).toEqual({ 'CAB-1': 50, 'CAR-1': 20, 'PH-HL300': 100 })
     const antes = escrituras().length
-    const r3 = await confirmar(dec)
-    expect(r3).toMatchObject({ ok: true, repetida: true })
+    expect(await confirmar(dec)).toMatchObject({ ok: true, repetida: true, borradores: null })
     expect(escrituras().length).toBe(antes)
-    expect(filasDe('compras_nota_items').map(i => i.cantidad).sort((a, b) => Number(a) - Number(b))).toEqual([20, 50, 100])
-    expect(filasDe('compras_nota_eventos')).toHaveLength(3)
     expect(filasDe('compras_importaciones')).toHaveLength(1)
   })
 
-  it('«repetida» con la nota que falla: devuelve igual la repetida, sin nota y con aviso', async () => {
-    const dec = [d(4, { cantidad: 2 })]
-    await confirmar(dec)
-    sinNota()
-    sb().fallarUnaVez('compras_notas', 'insert')
-    const r = await confirmar(dec)
-    expect(r).toMatchObject({ ok: true, repetida: true, nota: null })
-    if (!('ok' in r)) return
-    expect(r.avisos).toContain('No se pudieron sumar las cantidades a la nota: volvé a confirmar.')
-    const r2 = await confirmar(dec)
-    expect(r2).toMatchObject({ ok: true, repetida: true, avisos: [] })
-    expect(filasDe('compras_nota_items').map(i => i.cantidad)).toEqual([2])
-  })
-
-  it('M4: «repetida» sin ninguna cantidad no valida ni toca nada (aunque las decisiones guardadas ya no validen): sin aviso', async () => {
-    const dec = [d(2, { tildada: true })]
-    await confirmar(dec)
-    // Decisiones guardadas que hoy no pasan la validación (p. ej. una categoría que ya no existe)
-    const imp = filasDe('compras_importaciones')[0]
-    imp.contadores = { ...(imp.contadores as object), decisiones: [{ ...d(2, { tildada: true }), categoria: 'Categoría vieja' }] }
-    const antes = sb().llamadas.length
-    const r = await confirmar(dec)
-    expect(r).toMatchObject({ ok: true, repetida: true, nota: null, avisos: [] })
-    expect(sb().llamadas.slice(antes).filter(l => l.tabla.startsWith('compras_nota'))).toEqual([])
-  })
-
-  it('revisión 13/12 (1): con la nota ya enviada, la «repetida» no vuelve a poner la lista en una nota nueva', async () => {
-    const dec = [d(4, { cantidad: 50 })]
-    await confirmar(dec)
-    expect(filasDe('compras_importaciones')[0].contadores).toMatchObject({ nota_ok: true })
-    filasDe('compras_notas')[0].estado = 'enviada'
-    const antes = escrituras().length
-    expect(await confirmar(dec)).toMatchObject({ ok: true, repetida: true, nota: null, avisos: [] })
-    expect(escrituras().length).toBe(antes)
-    expect(filasDe('compras_notas')).toHaveLength(1)
-  })
-
-  it('revisión 13/12 (2): confirmación sin cantidades cuya nota falla: la «repetida» termina de quitar lo que la lista había dejado', async () => {
-    await confirmar([d(4, { cantidad: 50 })])
-    sb().fallarUnaVez('compras_nota_eventos', 'upsert')
-    const sin = [d(4, { tildada: true })]
-    const r1 = await confirmar(sin)
-    expect(r1).toMatchObject({ ok: true, repetida: false, nota: null })
-    expect(cantidadesNota()).toEqual({ 'PH-HL300': 50 })
-    const r2 = await confirmar(sin)
-    expect(r2).toMatchObject({ ok: true, repetida: true })
-    expect(cantidadesNota()).toEqual({ 'PH-HL300': 0 })
-    if ('ok' in r2) expect(r2.avisos).toContain('Se quitó de la nota 1 ítem de esta misma lista que ahora no tiene cantidad.')
-  })
-
-  it('revisión 13/12 (3): la «repetida» de una confirmación vieja no pisa a una más nueva de la misma lista', async () => {
+  it('la «repetida» de una confirmación vieja no pisa a una más nueva de la misma lista', async () => {
     await confirmar([d(4, { cantidad: 50 })])
     await confirmar([d(4, { cantidad: 80 })])
-    // Aunque la vieja no tuviera la marca (aplicada antes del 5a), la nota es de la última
     const vieja = filasDe('compras_importaciones')[0]
     const { nota_ok: _n, ...resto } = vieja.contadores as Record<string, unknown>
     vieja.contadores = resto
     vieja.aplicada_at = '2026-01-01T00:00:00.000Z'
-    expect(await confirmar([d(4, { cantidad: 50 })])).toMatchObject({ ok: true, repetida: true, nota: null, avisos: [] })
-    expect(cantidadesNota()).toEqual({ 'PH-HL300': 80 })
+    expect(await confirmar([d(4, { cantidad: 50 })])).toMatchObject({ ok: true, repetida: true, borradores: null, avisos: [] })
+    expect(cantidades()).toEqual({ 'PH-HL300': 80 })
   })
 
-  it('sin cantidades: nota null y no se crea ninguna nota', async () => {
+  it('confirmación sin cantidades cuyo paso por el Gestor falla: la «repetida» termina de sacar el borrador', async () => {
+    await confirmar([d(4, { cantidad: 50 })])
+    sb().fallarUnaVez('flujo_config', 'delete')
+    const sin = [d(4, { tildada: true })]
+    const r1 = await confirmar(sin)
+    expect(r1).toMatchObject({ ok: true, repetida: false, borradores: null })
+    if ('ok' in r1) expect(r1.avisos).toContain(AVISO_FALLA)
+    expect(cantidades()).toEqual({ 'PH-HL300': 50 })
+    expect(await confirmar(sin)).toMatchObject({ ok: true, repetida: true })
+    expect(pedidos()).toEqual([])
+  })
+
+  it('«repetida» sin cantidades y con decisiones guardadas que ya no validan: no falla ni avisa', async () => {
+    const dec = [d(2, { tildada: true })]
+    await confirmar(dec)
+    const imp = filasDe('compras_importaciones')[0]
+    const { nota_ok: _n, ...resto } = imp.contadores as Record<string, unknown>
+    imp.contadores = { ...resto, decisiones: [{ ...d(2, { tildada: true }), categoria: 'Categoría vieja' }] }
+    expect(await confirmar(dec)).toMatchObject({ ok: true, repetida: true, borradores: null, avisos: [] })
+  })
+
+  it('sin cantidades: no se crea ningún pedido', async () => {
     const r = await confirmar([d(2, { tildada: true }), d(3, { cantidad: 0, tildada: true })])
-    expect(r).toMatchObject({ ok: true, nota: null })
-    expect(filasDe('compras_notas')).toEqual([])
-    expect(escrituras('compras_nota_eventos')).toEqual([])
-    // Y la repetida tampoco
-    expect(await confirmar([d(2, { tildada: true }), d(3, { cantidad: 0, tildada: true })])).toMatchObject({ ok: true, repetida: true, nota: null })
-    expect(filasDe('compras_notas')).toEqual([])
+    expect(r).toMatchObject({ ok: true, borradores: null })
+    expect(filasDe('flujo_config')).toEqual([])
+    expect(escrituras('flujo_config')).toEqual([])
+  })
+
+  it('no toca los pedidos armados a mano en el Gestor ni los de otra lista del mismo proveedor', async () => {
+    const manual = { key: `pedido_NP-1765000000000-${PROV}`, value: JSON.stringify({ id: `NP-1765000000000-${PROV}`, proveedorId: PROV, estado: 'borrador', items: [{ productoCodigo: 'X', cantidad: 1 }] }), updated_at: null }
+    sb().db.flujo_config = [manual]
+    await confirmar([d(2, { cantidad: 10 })])
+    // Otra lista (otro archivo: cambia un precio) del mismo proveedor
+    await confirmar([d(2, { cantidad: 7 })], { filas: LISTA.map(f => (f.fila === 6 ? { ...f, precio: 5500 } : f)) })
+    expect(filasDe('flujo_config').find(f => f.key === manual.key)).toMatchObject(manual)
+    expect(pedidos().filter(p => p.id.includes('-N360-')).map(p => p.items[0].cantidad).sort()).toEqual([10, 7])
   })
 })
 
