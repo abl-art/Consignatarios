@@ -30,7 +30,7 @@ const verde = (p: Partial<ClasificacionFila> = {}): ClasificacionFila => ({
 function fila(n: number, p: Partial<FilaVistaPrevia> = {}): FilaVistaPrevia {
   return {
     fila: n, filasFusionadas: [], codigo: `C-${n}`, codigoProvisorio: null, clave: `C${n}`, descripcion: `Producto ${n}`,
-    marca: null, color: null, categoriaProveedor: null, ean: null,
+    marca: 'Acme', color: null, categoriaProveedor: null, ean: null,
     precio: { original: 100, neto: 100, moneda: 'ARS', incluyeIva: false, alicuotaIva: 21, cotizacion: null, costoPesos: 100 },
     cruce: { nivel: 'nuevo', paso: null, productoId: null, sugeridoId: null, candidatos: [], skuColor: null, nombresNoSeParecen: false, motivo: '' },
     estado: 'nuevo', motivos: [], avisos: [], comparadoContra: null, precioAnterior: null, variacionPct: null, costoActual: null,
@@ -186,6 +186,23 @@ describe('planConfirmacion: solo se crea lo que se compra', () => {
       ['kit', 'gocelular', 'X-77'],
     ])
     expect(p.resumen).toMatchObject({ productosNuevos: 1, productosGomarket: 1, altasPendientes: 2 })
+  })
+
+  it('GoMarket comprado sin marca en el Excel: se frena esa fila; sin comprar o de GoCelular, no', () => {
+    const gm = verde({ plataforma: 'gomarket', grupo: null, categoria: 'Línea blanca', categoriaId: '13' })
+    const v = vista([
+      fila(1, { codigo: 'PH-1', marca: null, clasificacion: gm }),
+      fila(2, { codigo: 'PH-2', marca: '  ', clasificacion: gm }),
+      fila(3, { codigo: 'PH-3', marca: null, clasificacion: gm }),
+      fila(4, { descripcion: 'Parlante JBL Go 4', codigo: 'JBL-GO4', marca: null }),
+    ])
+    const p = planConfirmacion({ vista: v, decisiones: [d(1, { cantidad: 1 }), d(2, { cantidad: 1 }), d(4, { cantidad: 1 })], codigosCatalogo: [] })
+    expect(p.bloqueos).toHaveLength(2)
+    expect(p.bloqueos[0]).toMatch(/^Fila 1: falta la marca\. Agregá la columna Marca en el Excel/)
+    expect(p.bloqueos[1]).toMatch(/^Fila 2: falta la marca/)
+    expect(p.puedeConfirmar).toBe(false)
+    expect(p.filas[0].accion).toBe('bloqueada')
+    expect(p.productos.map(x => x.sku)).toEqual(['JBL-GO4'])
   })
 
   it('GoMarket no comprado (sin cantidad ni tilde): no crea nada', () => {

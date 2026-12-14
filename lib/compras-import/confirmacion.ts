@@ -473,6 +473,12 @@ export function planConfirmacion(e: EntradaPlan): PlanConfirmacion {
       bloquear(`el SKU ${sku} ya tiene un alta pendiente de otra importación.`)
       continue
     }
+    // GoMarket exige la marca para dar de alta el producto (Pedro, 14/12/2026): sale
+    // sí o sí de la columna Marca del Excel. Un reintento de esta importación no se frena.
+    if (tipo === 'gomarket' && !reanuda && !f.marca?.trim()) {
+      bloquear('falta la marca. Agregá la columna Marca en el Excel y volvé a subir la lista: GoMarket la exige para crear el producto.')
+      continue
+    }
     let categoria: CategoriaGocelular | null = null
     if (tipo === 'producto') {
       categoria = (d?.categoria ?? categoriaSugerida(grupo as Grupo, f.descripcion)) as CategoriaGocelular

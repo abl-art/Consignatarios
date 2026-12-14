@@ -32,7 +32,7 @@ const ESCRIBE = ['insert', 'upsert', 'update', 'delete']
 const escrituras = (t?: string) => sb().llamadas.filter(l => ESCRIBE.includes(l.op) && (!t || l.tabla === t))
 
 const cruda = (fila: number, codigo: string | null, descripcion: string, precio: number | null, p: Record<string, unknown> = {}) => ({
-  fila, codigo, descripcion, precio, marca: null, ean: null, color: null, alicuota_iva: null, categoria_proveedor: null, original: {}, ...p,
+  fila, codigo, descripcion, precio, marca: 'Acme', ean: null, color: null, alicuota_iva: null, categoria_proveedor: null, original: {}, ...p,
 })
 
 const LISTA = [

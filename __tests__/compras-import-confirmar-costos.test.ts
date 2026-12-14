@@ -41,7 +41,7 @@ const escrituras = (t?: string) => sb().llamadas.filter(l => ESCRIBE.includes(l.
 const precioDe = (pid: string) => filasDe('compras_precios').find(p => p.producto_id === pid && p.proveedor_id === PROV)
 
 const cruda = (fila: number, codigo: string | null, descripcion: string, precio: number | null, p: Record<string, unknown> = {}) => ({
-  fila, codigo, descripcion, precio, marca: null, ean: null, color: null, alicuota_iva: null, categoria_proveedor: null, original: {}, ...p,
+  fila, codigo, descripcion, precio, marca: 'Acme', ean: null, color: null, alicuota_iva: null, categoria_proveedor: null, original: {}, ...p,
 })
 const ARS = { moneda: 'ARS', incluyeIva: false, alicuotaIva: 21, formatoNumero: 'coma', plataformaDefault: null }
 const USD = { moneda: 'USD', incluyeIva: false, alicuotaIva: 21, formatoNumero: 'punto', plataformaDefault: null }

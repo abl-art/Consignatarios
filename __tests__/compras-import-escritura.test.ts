@@ -36,7 +36,7 @@ const verde = (p: Partial<ClasificacionFila> = {}): ClasificacionFila => ({
 function fila(n: number, p: Partial<FilaVistaPrevia> = {}): FilaVistaPrevia {
   return {
     fila: n, filasFusionadas: [], codigo: `C-${n}`, codigoProvisorio: null, clave: `C${n}`, descripcion: `Producto ${n}`,
-    marca: null, color: null, categoriaProveedor: null, ean: null,
+    marca: 'Acme', color: null, categoriaProveedor: null, ean: null,
     precio: { original: 121, neto: 100, moneda: 'USD', incluyeIva: true, alicuotaIva: 21, cotizacion: 1000, costoPesos: 100000 },
     cruce: { nivel: 'nuevo', paso: null, productoId: null, sugeridoId: null, candidatos: [], skuColor: null, nombresNoSeParecen: false, motivo: '' },
     estado: 'nuevo', motivos: [], avisos: [], comparadoContra: null, precioAnterior: null, variacionPct: null, costoActual: null,
@@ -49,7 +49,7 @@ const vista = (filas: FilaVistaPrevia[]): VistaPrevia => ({
 })
 const d = (n: number, p: Partial<DecisionFila> = {}): DecisionFila => ({ fila: n, cantidad: null, tildada: false, cruce: null, sku: null, nombre: null, categoria: null, ...p })
 const cruda = (n: number, p: Record<string, unknown> = {}) => ({
-  fila: n, codigo: `C-${n}`, descripcion: `Producto ${n}`, precio: 121, marca: null, ean: null, color: null, alicuota_iva: null, categoria_proveedor: null, original: {}, ...p,
+  fila: n, codigo: `C-${n}`, descripcion: `Producto ${n}`, precio: 121, marca: 'Acme', ean: null, color: null, alicuota_iva: null, categoria_proveedor: null, original: {}, ...p,
 })
 const entrada = (p: Partial<PrevisualizarInput> = {}): PrevisualizarInput => ({
   proveedorId: PROV,
