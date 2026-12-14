@@ -10,12 +10,14 @@ import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { LABEL_ETAPA, type PedidoGomarket } from '@/lib/envios-gomarket'
 import {
+  ACCION_ANULADA_POR_API,
   ACCIONES_GESTION_ARREP_GOMARKET,
   NOTA_MAX_GESTION,
+  puedeAnularOrdenGomarket,
   separarArrepGomarket,
   type GestionArrepGomarket,
 } from '@/lib/arrepentimientos-gomarket'
-import { marcarGestionadoArrepGomarket, reabrirArrepGomarket } from '@/lib/actions/arrepentimientos-gomarket'
+import { anularOrdenArrepGomarket, marcarGestionadoArrepGomarket, reabrirArrepGomarket } from '@/lib/actions/arrepentimientos-gomarket'
 
 function fechaCorta(iso: string | null): string {
   if (!iso) return '—'
@@ -68,9 +70,12 @@ const TH = 'text-left px-4 py-3'
 export default function ArrepentimientosGomarketTable({
   pedidos,
   gestiones,
+  anularHabilitado,
 }: {
   pedidos: PedidoGomarket[]
   gestiones: Record<string, GestionArrepGomarket>
+  /** false mientras no estén cargadas las credenciales de GOcuotas para GOmarket */
+  anularHabilitado: boolean
 }) {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
@@ -78,6 +83,7 @@ export default function ArrepentimientosGomarketTable({
   const [accion, setAccion] = useState<string>(ACCIONES_GESTION_ARREP_GOMARKET[0])
   const [nota, setNota] = useState('')
   const [reabrir, setReabrir] = useState<string | null>(null)
+  const [anular, setAnular] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [verResueltos, setVerResueltos] = useState(false)
 
@@ -89,6 +95,7 @@ export default function ArrepentimientosGomarketTable({
     setAccion(ACCIONES_GESTION_ARREP_GOMARKET[0])
     setNota('')
     setReabrir(null)
+    setAnular(null)
     setError(null)
   }
 
@@ -107,6 +114,7 @@ export default function ArrepentimientosGomarketTable({
   const ejecutarReabrir = (orderNumber: string) => {
     if (reabrir !== orderNumber) {
       setReabrir(orderNumber)
+      setAnular(null)
       setAbierto(null)
       setError(null)
       return
@@ -119,6 +127,41 @@ export default function ArrepentimientosGomarketTable({
         router.refresh()
       }
     })
+  }
+
+  const botonAnular = (p: PedidoGomarket) => {
+    const guard = puedeAnularOrdenGomarket(p)
+    const motivo = !anularHabilitado
+      ? 'Falta cargar las credenciales de la API de GOcuotas para GOmarket'
+      : guard.ok ? 'Reembolso TOTAL de la orden por API GOcuotas (no se puede deshacer)' : guard.error
+    const armado = anular === p.orderNumber
+    return (
+      <button
+        onClick={() => {
+          if (!armado) {
+            setAnular(p.orderNumber)
+            setAbierto(null)
+            setReabrir(null)
+            setError(null)
+            return
+          }
+          startTransition(async () => {
+            const res = await anularOrdenArrepGomarket(p.orderNumber)
+            if (res.error) setError(res.error)
+            else setError(null)
+            setAnular(null)
+            router.refresh()
+          })
+        }}
+        disabled={!anularHabilitado || !guard.ok || isPending}
+        title={motivo}
+        className={`text-xs font-medium rounded-lg px-2.5 py-1 mr-1.5 whitespace-nowrap border transition-colors ${
+          armado ? 'bg-rose-600 text-white border-rose-600' : 'text-rose-700 bg-rose-50 border-rose-200 hover:bg-rose-100 disabled:opacity-40'
+        }`}
+      >
+        {armado ? '¿Reembolsar TOTAL?' : 'Anular orden'}
+      </button>
+    )
   }
 
   const encabezado = (ultima: string) => (
@@ -142,7 +185,9 @@ export default function ArrepentimientosGomarketTable({
         <h3 className="text-sm font-semibold text-gray-700">GOmarket ({pedidos.length})</h3>
         <p className="text-xs text-gray-400">
           {sinGestionar.length} sin gestionar · {gestionados.length} gestionados esperando cierre · {resueltos.length} resueltos.
-          La anulación y el reembolso se hacen en la app de GOmarket; «Marcar gestionado» deja anotado acá qué se hizo, cuándo y quién.
+          {anularHabilitado
+            ? '«Anular orden» reembolsa el total por la API de GOcuotas; «Marcar gestionado» deja anotado qué se hizo, cuándo y quién.'
+            : '«Anular orden» se habilita cuando estén cargadas las credenciales de GOcuotas para GOmarket; mientras tanto la anulación se hace en la app de GOmarket y «Marcar gestionado» deja anotado qué se hizo, cuándo y quién.'}
         </p>
       </div>
       {error && <p className="text-sm text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">{error}</p>}
@@ -195,6 +240,8 @@ export default function ArrepentimientosGomarketTable({
                         </div>
                       </div>
                     ) : (
+                      <div className="whitespace-nowrap">
+                      {botonAnular(p)}
                       <button
                         onClick={() => abrir(p.orderNumber)}
                         disabled={isPending}
@@ -202,6 +249,7 @@ export default function ArrepentimientosGomarketTable({
                       >
                         Marcar gestionado
                       </button>
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -229,6 +277,7 @@ export default function ArrepentimientosGomarketTable({
                       <span className="block text-[11px] text-gray-400">{fechaCorta(g.gestionadoAt)} · {g.gestionadoPor}</span>
                     </td>
                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                      {g.accion !== ACCION_ANULADA_POR_API && botonAnular(p)}
                       <button
                         onClick={() => ejecutarReabrir(p.orderNumber)}
                         disabled={isPending}

@@ -55,3 +55,18 @@ export function separarArrepGomarket(
     resueltos: conArrep.filter(p => p.arrepentimiento === 'resuelto').sort((a, b) => porPedido(b, a)),
   }
 }
+
+export const ACCION_ANULADA_POR_API = 'Orden anulada por API GOcuotas'
+
+/**
+ * ¿Se puede anular (reembolso TOTAL) la orden GOcuotas de este pedido?
+ * Misma regla que GOcelular: si el paquete ya salió o se entregó no alcanza
+ * con reembolsar — primero tiene que volver (rescate o devolución).
+ */
+export function puedeAnularOrdenGomarket(p: Pick<PedidoGomarket, 'arrepentimiento' | 'gocuotasOrderId' | 'etapa'>): { ok: true } | { ok: false; error: string } {
+  if (p.arrepentimiento !== 'pendiente') return { ok: false, error: 'El pedido no tiene un arrepentimiento pendiente' }
+  if (!p.gocuotasOrderId) return { ok: false, error: 'Sin orden de GOcuotas identificada' }
+  if (p.etapa === 'expedido' || p.etapa === 'en_transito') return { ok: false, error: 'El pedido ya salió: corresponde rescate, no reembolso' }
+  if (p.etapa === 'entregado') return { ok: false, error: 'El pedido ya se entregó: corresponde devolución, no reembolso' }
+  return { ok: true }
+}

@@ -11,6 +11,7 @@ import GomarketEnTab from './GomarketEnTab'
 import ArrepentimientosGomarketTable from './ArrepentimientosGomarketTable'
 import { getGestionesArrepGomarket } from '@/lib/actions/arrepentimientos-gomarket'
 import type { GestionArrepGomarket } from '@/lib/arrepentimientos-gomarket'
+import { credencialesGocuotasConfiguradas } from '@/lib/gocuotas-api'
 import { getSiniestrosStock } from '@/lib/actions/siniestros-stock'
 import type { SiniestroStock } from '@/lib/siniestros-stock'
 import { getCortesControlStock, type CorteControlStock } from '@/lib/actions/control-stock'
@@ -365,7 +366,11 @@ export default async function EnviosPage({
       contenido = (
         <>
           <ArrepentimientosTable solicitudes={arrepentimientos} demoraExpedidos={demoraArrep} />
-          <ArrepentimientosGomarketTable pedidos={gm.arrepentimientos} gestiones={gestionesArrepGm} />
+          <ArrepentimientosGomarketTable
+            pedidos={gm.arrepentimientos}
+            gestiones={gestionesArrepGm}
+            anularHabilitado={credencialesGocuotasConfiguradas('gomarket')}
+          />
         </>
       )
       break

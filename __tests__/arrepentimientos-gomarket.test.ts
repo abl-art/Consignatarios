@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { raw } from './helpers/pedido-gomarket-raw'
 import { armarPedidosGomarket } from '@/lib/envios-gomarket'
-import { separarArrepGomarket, validarGestionArrepGomarket, type GestionArrepGomarket } from '@/lib/arrepentimientos-gomarket'
+import { separarArrepGomarket, validarGestionArrepGomarket, puedeAnularOrdenGomarket, type GestionArrepGomarket } from '@/lib/arrepentimientos-gomarket'
 
 const gestion = (orderNumber: string): GestionArrepGomarket => ({
   orderNumber, accion: 'Rescate pedido a Andreani', nota: null, gestionadoAt: '2026-12-12T10:00:00Z', gestionadoPor: 'x@gocuotas.com',
@@ -41,5 +41,21 @@ describe('validarGestionArrepGomarket', () => {
     expect(validarGestionArrepGomarket('GM-N5M342', 'Rescate pedido a Andreani', 'x'.repeat(501))).not.toBeNull()
     expect(validarGestionArrepGomarket('GM-N5M342', 'Otro', '  ')).not.toBeNull()
     expect(validarGestionArrepGomarket('GM-N5M342', 'Otro', 'habló con Yami')).toBeNull()
+  })
+})
+
+describe('puedeAnularOrdenGomarket', () => {
+  const base = { arrepentimiento: 'pendiente' as const, gocuotasOrderId: '123', etapa: 'aceptado' as const }
+  it('permite anular un pendiente con orden que todavía no salió', () => {
+    expect(puedeAnularOrdenGomarket(base)).toEqual({ ok: true })
+    expect(puedeAnularOrdenGomarket({ ...base, etapa: 'en_cola' }).ok).toBe(true)
+  })
+  it('bloquea sin arrepentimiento pendiente, sin orden, en viaje o entregado', () => {
+    expect(puedeAnularOrdenGomarket({ ...base, arrepentimiento: 'resuelto' }).ok).toBe(false)
+    expect(puedeAnularOrdenGomarket({ ...base, arrepentimiento: null }).ok).toBe(false)
+    expect(puedeAnularOrdenGomarket({ ...base, gocuotasOrderId: null }).ok).toBe(false)
+    expect(puedeAnularOrdenGomarket({ ...base, etapa: 'en_transito' }).ok).toBe(false)
+    expect(puedeAnularOrdenGomarket({ ...base, etapa: 'expedido' }).ok).toBe(false)
+    expect(puedeAnularOrdenGomarket({ ...base, etapa: 'entregado' }).ok).toBe(false)
   })
 })
