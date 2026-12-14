@@ -272,6 +272,8 @@ export interface ColorAlta {
   codigo: string | null
   ean: string | null
   descripcion: string
+  /** Marca de la columna Marca de la lista (null si la lista no la trae) */
+  marca?: string | null
   costoPesos: number | null
   precioOriginal: number | null
 }
@@ -503,7 +505,7 @@ export function planConfirmacion(e: EntradaPlan): PlanConfirmacion {
       base.filas.push(y.f.fila)
       if (y.f.clave) base.claves.push(y.f.clave)
       base.colores.push({
-        fila: y.f.fila, color: y.f.color, codigo: y.f.codigo, ean: y.f.ean, descripcion: y.f.descripcion,
+        fila: y.f.fila, color: y.f.color, codigo: y.f.codigo, ean: y.f.ean, descripcion: y.f.descripcion, marca: y.f.marca,
         costoPesos: y.f.precio.costoPesos, precioOriginal: y.f.precio.original,
       })
       const cp = y.f.precio.costoPesos
@@ -639,6 +641,14 @@ export interface AltaParaPlanilla {
   estado: string
   created_at: string
   datos: Record<string, unknown>
+  /** Solo GoMarket: la línea lista para el endpoint de altas (la arma el servidor, alta-envio.ts) */
+  envio?: {
+    marca: string | null
+    ean: string
+    eanProvisorio: boolean
+    llevaSerie: boolean
+    faltantes: string[]
+  }
 }
 
 /** Una celda que empieza con = + - @ (o tab / retorno) se escapa con ' para que no se ejecute como fórmula. */
@@ -652,12 +662,24 @@ export function celdaSegura(v: unknown): string | number | null {
 export const ENCABEZADOS_PLANILLA_ALTAS = [
   'Plataforma', 'Tipo', 'SKU', 'Nombre', 'Categoría', 'Color', 'EAN', 'SKU del proveedor',
   'Descripción del proveedor', 'Costo en pesos (sin IVA)', 'Proveedor', 'Estado', 'Fecha',
+  'Marca', 'EAN a enviar', 'Lleva número de serie', 'Falta para el alta',
 ]
 
 const TIPO_ALTA: Record<string, string> = {
   producto: 'Producto de GoCelular',
   gomarket: 'GoMarket: ya está en 360, pendiente de crear en GoMarket',
   kit: 'Kit de Seguridad',
+}
+
+/** Columnas de «listo para enviar» (solo GoMarket; el resto queda vacío). */
+function columnasEnvio(e: AltaParaPlanilla['envio']): (string | number | null)[] {
+  if (!e) return [null, null, null, null]
+  return [
+    celdaSegura(e.marca),
+    celdaSegura(e.eanProvisorio ? `${e.ean} (provisorio)` : e.ean),
+    e.llevaSerie ? 'Sí' : 'No',
+    celdaSegura(e.faltantes.length ? e.faltantes.join('; ') : 'Nada: listo para enviar'),
+  ]
 }
 
 export function filasPlanillaAltas(altas: AltaParaPlanilla[]): (string | number | null)[][] {
@@ -678,6 +700,7 @@ export function filasPlanillaAltas(altas: AltaParaPlanilla[]): (string | number 
       celdaSegura(x.proveedor_nombre),
       celdaSegura(a.estado),
       celdaSegura(a.created_at ? a.created_at.slice(0, 10) : null),
+      ...columnasEnvio(a.envio),
     ])
   }
   return out

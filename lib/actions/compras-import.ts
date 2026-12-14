@@ -23,6 +23,7 @@ import { getUsuarioActual, requierePermiso } from '@/lib/permisos-server'
 import { fetchCatalogoReplicaCompras, getCategoriasGomarketConId } from '@/lib/gocelular'
 import { ahoraArgentina } from '@/lib/lista-precios'
 import { armarVistaPrevia, type VistaPrevia } from '@/lib/compras-import/vista-previa'
+import { prepararAltaGomarket } from '@/lib/compras-import/alta-envio'
 import { avisoPendientesGomarket, claveSku, huellaVista, planConfirmacion, validarDecisiones, type AltaExistente, type AltaParaPlanilla, type DecisionFila, type ProductoACrear } from '@/lib/compras-import/confirmacion'
 import { claveModelo } from '@/lib/compras-import/cruce'
 import { contadoresCostos, costosHabilitados, planCostos, resumenDeContadores, type CostoAEscribir, type ResumenCostos } from '@/lib/compras-import/costos'
@@ -1202,10 +1203,10 @@ export async function getAltasPendientes(): Promise<{ altas: AltaParaPlanilla[] 
   const sinPermiso = await permiso('ver')
   if (sinPermiso) return { error: sinPermiso }
   const supabase = createAdminClient()
-  const r = await leerTodo<AltaParaPlanilla>((a, b) =>
+  const r = await leerTodo<AltaParaPlanilla & { producto_id: string | null }>((a, b) =>
     supabase
       .from('compras_altas')
-      .select('plataforma, sku, color, ean, estado, created_at, datos')
+      .select('plataforma, sku, color, ean, estado, created_at, datos, producto_id')
       .in('estado', ['pendiente', 'enviada'])
       .order('created_at')
       .range(a, b),
@@ -1215,7 +1216,24 @@ export async function getAltasPendientes(): Promise<{ altas: AltaParaPlanilla[] 
     console.error('[compras-import] altas pendientes:', r.error.message ?? 'error')
     return { error: 'No se pudieron leer las altas pendientes' }
   }
-  return { altas: r.data.map(a => ({ ...a, datos: (a.datos ?? {}) as Record<string, unknown> })) }
+  // GoMarket: la línea lista para el endpoint de altas. El EAN cargado en el
+  // producto (pantalla Modelos) gana, igual que en el informe de compra; si no
+  // se puede leer, se sigue con el del alta o el provisorio.
+  const idsGm = [...new Set(r.data.filter(a => a.plataforma === 'gomarket' && a.producto_id).map(a => a.producto_id as string))]
+  const eanDe = new Map<string, string | null>()
+  for (let i = 0; i < idsGm.length; i += 200) {
+    const p = await supabase.from('compras_productos').select('id, ean').in('id', idsGm.slice(i, i + 200))
+    if (p.error) { console.error('[compras-import] EAN de productos con alta:', p.error.message ?? 'error'); break }
+    for (const x of (p.data ?? []) as { id: string; ean: string | null }[]) eanDe.set(x.id, x.ean)
+  }
+  return {
+    altas: r.data.map(({ producto_id, ...a }) => {
+      const datos = (a.datos ?? {}) as Record<string, unknown>
+      if (a.plataforma !== 'gomarket') return { ...a, datos }
+      const e = prepararAltaGomarket({ sku: a.sku, ean: a.ean, datos }, producto_id ? eanDe.get(producto_id) ?? null : null)
+      return { ...a, datos, envio: { marca: e.marca, ean: e.ean, eanProvisorio: e.eanProvisorio, llevaSerie: e.llevaSerie, faltantes: e.faltantes } }
+    }),
+  }
 }
 
 // ---------------------------------------------------------------------------

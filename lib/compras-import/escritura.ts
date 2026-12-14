@@ -308,6 +308,8 @@ export function filaAlta(
   const tipo = 'tipo' in x ? x.tipo : x.plataforma === 'gomarket' ? 'gomarket' : 'producto'
   const colores = x.colores
   const textos = [...new Set(colores.map(c => c.color).filter((c): c is string => !!c))]
+  // La pide el endpoint de altas (Pedro, 14/12/2026): sale de la columna Marca de la lista
+  const marca = colores.map(c => c.marca?.trim()).find(m => !!m) ?? null
   return {
     plataforma: x.plataforma,
     sku: x.sku,
@@ -320,6 +322,7 @@ export function filaAlta(
     datos: {
       tipo,
       nombre: x.nombre,
+      marca,
       categoria: x.categoria,
       categoria_id: x.categoriaId,
       grupo: x.grupo,
