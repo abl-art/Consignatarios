@@ -1,16 +1,15 @@
-// Pedidos GOmarket dentro de Alertas, Demoras y Arrepentimientos: bloque de solo
+// Pedidos GOmarket dentro de Alertas y Demoras: bloque de solo
 // lectura debajo de la tabla de GOcelular. Sin lista no renderiza nada, así la
 // pestaña queda idéntica a antes. Muestra datos del cliente (nombre, DNI): no loguear.
 
 import { LABEL_ETAPA, type PedidoGomarket } from '@/lib/envios-gomarket'
 
-export type ColumnaExtraGomarket = 'razon' | 'horas' | 'dias' | 'arrepentimiento'
+export type ColumnaExtraGomarket = 'razon' | 'horas' | 'dias'
 
 const TITULO_EXTRA: Record<ColumnaExtraGomarket, string> = {
   razon: 'Razón',
   horas: 'Horas hábiles',
   dias: 'Días en viaje',
-  arrepentimiento: 'Arrepentimiento',
 }
 
 function valorExtra(p: PedidoGomarket, col: ColumnaExtraGomarket): string {
@@ -18,7 +17,6 @@ function valorExtra(p: PedidoGomarket, col: ColumnaExtraGomarket): string {
     case 'razon': return p.razonAtencion ?? 'requiere atención'
     case 'horas': return `${Math.round(p.horasHabilesPreparacion)} h`
     case 'dias': return `${p.diasEnViaje} d`
-    case 'arrepentimiento': return p.arrepentimiento === 'pendiente' ? 'Pendiente' : 'Resuelto'
   }
 }
 

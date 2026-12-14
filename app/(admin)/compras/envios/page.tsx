@@ -8,6 +8,9 @@ import { armarDemorasPreparacion } from '@/lib/demoras-preparacion'
 import { normalizarModelo } from '@/lib/inventario-indicadores'
 import DemorasPreparacionTable from './DemorasPreparacionTable'
 import GomarketEnTab from './GomarketEnTab'
+import ArrepentimientosGomarketTable from './ArrepentimientosGomarketTable'
+import { getGestionesArrepGomarket } from '@/lib/actions/arrepentimientos-gomarket'
+import type { GestionArrepGomarket } from '@/lib/arrepentimientos-gomarket'
 import { getSiniestrosStock } from '@/lib/actions/siniestros-stock'
 import type { SiniestroStock } from '@/lib/siniestros-stock'
 import { getCortesControlStock, type CorteControlStock } from '@/lib/actions/control-stock'
@@ -98,6 +101,7 @@ export default async function EnviosPage({
     prep,
     cortesControlStock,
     pedidosGomarket,
+    gestionesArrepGm,
   ]: [
     { requierenAtencion: AlertaEnvio[]; expedidosSinImei: AlertaEnvio[] },
     RescateConPedro[],
@@ -110,6 +114,7 @@ export default async function EnviosPage({
     Awaited<ReturnType<typeof fetchOrdenesPreparacion>>,
     CorteControlStock[],
     PedidoGomarket[],
+    Record<string, GestionArrepGomarket>,
   ] = await Promise.all([
     t('fetchAlertasEnvios', fetchAlertasEnvios().catch(() => ({ requierenAtencion: [], expedidosSinImei: [] }))),
     // El estado de Pedro por rescate (~2-3 s) solo se consulta dentro de la pestaña Rescates
@@ -125,6 +130,8 @@ export default async function EnviosPage({
     t('getCortesControlStock', getCortesControlStock(tab === 'control-stock' ? undefined : 1).catch(() => [])),
     // Query cacheada 5 min; si falla la página queda como sin GOmarket
     t('fetchPedidosGomarket', fetchPedidosGomarket().catch(() => [])),
+    // Gestión en 360 de arrepentimientos GOmarket; si falla quedan todos como sin gestionar
+    t('getGestionesArrepGomarket', getGestionesArrepGomarket().catch(() => ({}))),
   ])
 
   // Demoras: excluye rescates (incluidos los cargados a mano), siniestros y
@@ -161,7 +168,7 @@ export default async function EnviosPage({
   )
 
   // GOmarket por pestaña (bloque aditivo debajo de las tablas de GOcelular)
-  const gm = pedidosGomarketPorTab(pedidosGomarket, descartadas)
+  const gm = pedidosGomarketPorTab(pedidosGomarket, descartadas, new Set(Object.keys(gestionesArrepGm)))
 
   // ----- Contadores de pestañas (badges)
   const arrepPendientes = arrepentimientos.filter(a => a.estado === 'pendiente').length
@@ -358,7 +365,7 @@ export default async function EnviosPage({
       contenido = (
         <>
           <ArrepentimientosTable solicitudes={arrepentimientos} demoraExpedidos={demoraArrep} />
-          <GomarketEnTab pedidos={gm.arrepentimientos} columnaExtra="arrepentimiento" />
+          <ArrepentimientosGomarketTable pedidos={gm.arrepentimientos} gestiones={gestionesArrepGm} />
         </>
       )
       break

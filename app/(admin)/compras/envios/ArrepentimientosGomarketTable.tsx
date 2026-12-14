@@ -1,0 +1,295 @@
+'use client'
+
+// Arrepentimientos de GOmarket: sin gestionar arriba (el pedido más viejo
+// primero), gestionados en 360 que GOmarket todavía no cerró, y resueltos
+// colapsados. «Marcar gestionado» solo anota en 360 qué se hizo, cuándo y
+// quién: la anulación real se hace en la app de GOmarket. Muestra datos del
+// cliente (nombre): no loguear.
+
+import { useState, useTransition } from 'react'
+import { useRouter } from 'next/navigation'
+import { LABEL_ETAPA, type PedidoGomarket } from '@/lib/envios-gomarket'
+import {
+  ACCIONES_GESTION_ARREP_GOMARKET,
+  NOTA_MAX_GESTION,
+  separarArrepGomarket,
+  type GestionArrepGomarket,
+} from '@/lib/arrepentimientos-gomarket'
+import { marcarGestionadoArrepGomarket, reabrirArrepGomarket } from '@/lib/actions/arrepentimientos-gomarket'
+
+function fechaCorta(iso: string | null): string {
+  if (!iso) return '—'
+  return new Date(iso).toLocaleDateString('es-AR', {
+    day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'America/Argentina/Buenos_Aires',
+  })
+}
+
+function Tracking({ tracking }: { tracking: string | null }) {
+  if (!tracking) return <span className="text-gray-300">—</span>
+  return (
+    <a
+      href={`https://www.andreani.com/envio/${tracking}`}
+      target="_blank"
+      rel="noreferrer"
+      className="font-mono text-xs text-blue-600 hover:underline"
+    >
+      {tracking}
+    </a>
+  )
+}
+
+/** Qué hay que hacer según dónde está el paquete. */
+function situacion(p: PedidoGomarket): string {
+  if (p.estadoCrudo === 'cancel_requested') return 'Cancelación pedida: falta que GOmarket la cierre'
+  if (p.etapa === 'expedido' || p.etapa === 'en_transito') return 'En viaje: corresponde rescate'
+  if (p.etapa === 'entregado') return 'Entregado: corresponde devolución'
+  if (p.deposito === 'Local') return p.tracking ? 'En el local con etiqueta: frenar el despacho' : 'En el local: frenar el despacho'
+  return 'En depósito Andreani: frenar el despacho'
+}
+
+function FilaBase({ p }: { p: PedidoGomarket }) {
+  return (
+    <>
+      <td className="px-4 py-2.5 text-xs whitespace-nowrap">{fechaCorta(p.arrepPedidoAt)}</td>
+      <td className="px-4 py-2.5 font-mono text-xs text-gray-900 whitespace-nowrap">{p.orderNumber}</td>
+      <td className="px-4 py-2.5 text-gray-900">{p.cliente}</td>
+      <td className="px-4 py-2.5 text-xs text-gray-600">{p.productos}</td>
+      <td className="px-4 py-2.5 text-xs text-gray-600">
+        {LABEL_ETAPA[p.etapa]} · {p.deposito}
+        <span className="block text-[11px] text-gray-400">{situacion(p)}</span>
+      </td>
+      <td className="px-4 py-2.5"><Tracking tracking={p.tracking} /></td>
+    </>
+  )
+}
+
+const TH = 'text-left px-4 py-3'
+
+export default function ArrepentimientosGomarketTable({
+  pedidos,
+  gestiones,
+}: {
+  pedidos: PedidoGomarket[]
+  gestiones: Record<string, GestionArrepGomarket>
+}) {
+  const router = useRouter()
+  const [isPending, startTransition] = useTransition()
+  const [abierto, setAbierto] = useState<string | null>(null)
+  const [accion, setAccion] = useState<string>(ACCIONES_GESTION_ARREP_GOMARKET[0])
+  const [nota, setNota] = useState('')
+  const [reabrir, setReabrir] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [verResueltos, setVerResueltos] = useState(false)
+
+  if (pedidos.length === 0) return null
+  const { sinGestionar, gestionados, resueltos } = separarArrepGomarket(pedidos, gestiones)
+
+  const abrir = (orderNumber: string) => {
+    setAbierto(orderNumber)
+    setAccion(ACCIONES_GESTION_ARREP_GOMARKET[0])
+    setNota('')
+    setReabrir(null)
+    setError(null)
+  }
+
+  const guardar = (orderNumber: string) => {
+    startTransition(async () => {
+      const res = await marcarGestionadoArrepGomarket(orderNumber, accion, nota)
+      if (res.error) setError(res.error)
+      else {
+        setAbierto(null)
+        setError(null)
+        router.refresh()
+      }
+    })
+  }
+
+  const ejecutarReabrir = (orderNumber: string) => {
+    if (reabrir !== orderNumber) {
+      setReabrir(orderNumber)
+      setAbierto(null)
+      setError(null)
+      return
+    }
+    startTransition(async () => {
+      const res = await reabrirArrepGomarket(orderNumber)
+      if (res.error) setError(res.error)
+      else {
+        setReabrir(null)
+        router.refresh()
+      }
+    })
+  }
+
+  const encabezado = (ultima: string) => (
+    <thead className="bg-gray-50 border-b border-gray-200 text-xs uppercase tracking-wide text-gray-600">
+      <tr>
+        <th className={TH}>Solicitud</th>
+        <th className={TH}>Pedido</th>
+        <th className={TH}>Cliente</th>
+        <th className={TH}>Productos</th>
+        <th className={TH}>Etapa</th>
+        <th className={TH}>Envío</th>
+        <th className={ultima === 'Acciones' ? 'text-right px-4 py-3' : TH}>{ultima}</th>
+        {ultima !== 'Acciones' && <th className="text-right px-4 py-3">Acciones</th>}
+      </tr>
+    </thead>
+  )
+
+  return (
+    <div className="mt-8 space-y-4">
+      <div>
+        <h3 className="text-sm font-semibold text-gray-700">GOmarket ({pedidos.length})</h3>
+        <p className="text-xs text-gray-400">
+          {sinGestionar.length} sin gestionar · {gestionados.length} gestionados esperando cierre · {resueltos.length} resueltos.
+          La anulación y el reembolso se hacen en la app de GOmarket; «Marcar gestionado» deja anotado acá qué se hizo, cuándo y quién.
+        </p>
+      </div>
+      {error && <p className="text-sm text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">{error}</p>}
+
+      <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
+        <h4 className="px-4 pt-4 pb-2 text-sm font-semibold text-gray-900">Sin gestionar ({sinGestionar.length})</h4>
+        {sinGestionar.length === 0 ? (
+          <p className="text-sm text-gray-400 text-center py-6">No queda ninguno sin gestionar</p>
+        ) : (
+          <table className="w-full text-sm min-w-[860px]">
+            {encabezado('Acciones')}
+            <tbody className="divide-y divide-gray-100">
+              {sinGestionar.map(p => (
+                <tr key={p.groupId ?? p.orderNumber} className="hover:bg-gray-50 align-top">
+                  <FilaBase p={p} />
+                  <td className="px-4 py-2.5 text-right">
+                    {abierto === p.orderNumber ? (
+                      <div className="flex flex-col items-end gap-1.5">
+                        <select
+                          aria-label="Qué se hizo"
+                          value={accion}
+                          onChange={e => setAccion(e.target.value)}
+                          className="text-xs border border-gray-200 rounded-lg px-1.5 py-1 max-w-[240px]"
+                        >
+                          {ACCIONES_GESTION_ARREP_GOMARKET.map(a => <option key={a} value={a}>{a}</option>)}
+                        </select>
+                        <input
+                          aria-label="Nota"
+                          value={nota}
+                          onChange={e => setNota(e.target.value)}
+                          maxLength={NOTA_MAX_GESTION}
+                          placeholder={accion === 'Otro' ? 'Nota (obligatoria)' : 'Nota (opcional)'}
+                          className="text-xs border border-gray-200 rounded-lg px-2 py-1 w-[240px]"
+                        />
+                        <div className="whitespace-nowrap">
+                          <button
+                            onClick={() => guardar(p.orderNumber)}
+                            disabled={isPending}
+                            className="text-xs font-medium rounded-lg px-2.5 py-1 mr-1.5 bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40"
+                          >
+                            {isPending ? 'Guardando…' : 'Guardar'}
+                          </button>
+                          <button
+                            onClick={() => setAbierto(null)}
+                            disabled={isPending}
+                            className="text-xs font-medium rounded-lg px-2.5 py-1 bg-gray-100 text-gray-600 hover:bg-gray-200"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => abrir(p.orderNumber)}
+                        disabled={isPending}
+                        className="text-xs font-medium rounded-lg px-2.5 py-1 whitespace-nowrap bg-emerald-50 text-emerald-700 hover:bg-emerald-100 disabled:opacity-40"
+                      >
+                        Marcar gestionado
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {gestionados.length > 0 && (
+        <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
+          <h4 className="px-4 pt-4 text-sm font-semibold text-gray-900">Gestionados, esperando cierre en GOmarket ({gestionados.length})</h4>
+          <p className="px-4 pb-2 text-xs text-gray-400">Pasan solos a Resueltos cuando GOmarket cancela la orden.</p>
+          <table className="w-full text-sm min-w-[980px]">
+            {encabezado('Gestión')}
+            <tbody className="divide-y divide-gray-100">
+              {gestionados.map(p => {
+                const g = gestiones[p.orderNumber]
+                return (
+                  <tr key={p.groupId ?? p.orderNumber} className="hover:bg-gray-50 align-top">
+                    <FilaBase p={p} />
+                    <td className="px-4 py-2.5 text-xs text-gray-700">
+                      <span className="font-medium text-emerald-700">✓ {g.accion}</span>
+                      {g.nota && <span className="block text-gray-600">{g.nota}</span>}
+                      <span className="block text-[11px] text-gray-400">{fechaCorta(g.gestionadoAt)} · {g.gestionadoPor}</span>
+                    </td>
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                      <button
+                        onClick={() => ejecutarReabrir(p.orderNumber)}
+                        disabled={isPending}
+                        className={`text-xs font-medium rounded-lg px-2.5 py-1 transition-colors ${
+                          reabrir === p.orderNumber ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                        }`}
+                      >
+                        {reabrir === p.orderNumber ? '¿Reabrir?' : 'Reabrir'}
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
+        <button
+          onClick={() => setVerResueltos(v => !v)}
+          aria-expanded={verResueltos}
+          className="w-full text-left px-4 py-3 text-sm font-medium text-gray-600 hover:bg-gray-50"
+        >
+          {verResueltos ? '▾' : '▸'} Resueltos ({resueltos.length})
+        </button>
+        {verResueltos && resueltos.length > 0 && (
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 border-y border-gray-200 text-xs uppercase tracking-wide text-gray-600">
+              <tr>
+                <th className={TH}>Solicitud</th>
+                <th className={TH}>Pedido</th>
+                <th className={TH}>Cliente</th>
+                <th className={TH}>Resuelto</th>
+                <th className={TH}>Cómo</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {resueltos.map(p => {
+                const g = gestiones[p.orderNumber]
+                return (
+                  <tr key={p.groupId ?? p.orderNumber} className="text-gray-500">
+                    <td className="px-4 py-2 text-xs whitespace-nowrap">{fechaCorta(p.arrepPedidoAt)}</td>
+                    <td className="px-4 py-2 font-mono text-xs whitespace-nowrap">{p.orderNumber}</td>
+                    <td className="px-4 py-2 text-xs">{p.cliente}</td>
+                    <td className="px-4 py-2 text-xs whitespace-nowrap">{fechaCorta(p.arrepResueltoAt)}</td>
+                    <td className="px-4 py-2 text-xs">
+                      {p.arrepResolucion === 'cancelado' ? 'Orden cancelada en GOmarket' : 'Arrepentimiento levantado en GOmarket'}
+                      {g && (
+                        <span className="block text-[11px] text-gray-400">
+                          Gestionado en 360: {g.accion} · {fechaCorta(g.gestionadoAt)} · {g.gestionadoPor}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  )
+}

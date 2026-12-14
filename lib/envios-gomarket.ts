@@ -57,6 +57,12 @@ export interface PedidoGomarket {
   demoraPreparacion: boolean; horasHabilesPreparacion: number
   demoraEntrega: boolean; diasEnViaje: number
   arrepentimiento: 'pendiente' | 'resuelto' | null
+  /** Cuándo pidió el arrepentimiento el cliente (null si no pidió). */
+  arrepPedidoAt: string | null
+  /** Cuándo quedó resuelto en GOmarket (levantado o cancelado); null si sigue pendiente o no hay fecha. */
+  arrepResueltoAt: string | null
+  /** Cómo se resolvió en GOmarket: orden cancelada o pedido de arrepentimiento levantado. */
+  arrepResolucion: 'cancelado' | 'levantado' | null
   paidAt: string; gocuotasOrderId: string | null
 }
 
@@ -132,6 +138,14 @@ function armarPedido(r: PedidoGomarketRaw, ahoraISO: string): PedidoGomarket {
   const arrepentimiento: PedidoGomarket['arrepentimiento'] = !r.withdrawalRequestedAt
     ? null
     : r.withdrawalClearedAt || etapa === 'cancelado' ? 'resuelto' : 'pendiente'
+  // Cancelado manda sobre levantado: es lo que cierra el caso con reembolso.
+  // La fecha de la cancelación es el último cambio de estado del grupo.
+  const arrepResolucion: PedidoGomarket['arrepResolucion'] = arrepentimiento !== 'resuelto'
+    ? null
+    : etapa === 'cancelado' ? 'cancelado' : 'levantado'
+  const arrepResueltoAt = arrepResolucion === 'cancelado'
+    ? (r.groupStatus === 'cancelled' ? r.statusChangedAt : null) ?? r.withdrawalClearedAt
+    : arrepResolucion === 'levantado' ? r.withdrawalClearedAt : null
 
   return {
     orderNumber: r.orderNumber,
@@ -154,6 +168,9 @@ function armarPedido(r: PedidoGomarketRaw, ahoraISO: string): PedidoGomarket {
     demoraEntrega,
     diasEnViaje,
     arrepentimiento,
+    arrepPedidoAt: r.withdrawalRequestedAt,
+    arrepResueltoAt,
+    arrepResolucion,
     paidAt: r.paidAt,
     gocuotasOrderId: r.gocuotasOrderId,
   }
@@ -209,9 +226,14 @@ export interface PedidosGomarketPorTab {
  * Qué pedidos GOmarket van en cada pestaña de Envíos. Demoras de entrega
  * excluye los tracking descartados a mano; Arrepentimientos lista también los
  * resueltos pero con los pendientes arriba (orden estable), y solo los
- * pendientes suman al badge.
+ * pendientes suman al badge. `gestionados` son los números de pedido ya
+ * marcados como gestionados en 360: siguen en la lista pero no suman al badge.
  */
-export function pedidosGomarketPorTab(pedidos: PedidoGomarket[], descartadas: Set<string>): PedidosGomarketPorTab {
+export function pedidosGomarketPorTab(
+  pedidos: PedidoGomarket[],
+  descartadas: Set<string>,
+  gestionados: Set<string> = new Set(),
+): PedidosGomarketPorTab {
   const alertas = pedidos.filter(p => p.requiereAtencion)
   const demorasPreparacion = pedidos.filter(p => p.demoraPreparacion)
   const demoras = pedidos.filter(p => p.demoraEntrega && !(p.tracking && descartadas.has(p.tracking)))
@@ -229,7 +251,7 @@ export function pedidosGomarketPorTab(pedidos: PedidoGomarket[], descartadas: Se
       alertas: alertas.length,
       demorasPreparacion: demorasPreparacion.length,
       demoras: demoras.length,
-      arrepentimientos: conArrep.filter(p => p.arrepentimiento === 'pendiente').length,
+      arrepentimientos: conArrep.filter(p => p.arrepentimiento === 'pendiente' && !gestionados.has(p.orderNumber)).length,
     },
   }
 }

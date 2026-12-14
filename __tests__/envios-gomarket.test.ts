@@ -44,6 +44,21 @@ describe('envios-gomarket', () => {
     expect(armarPedidosGomarket([raw({ withdrawalRequestedAt: '2026-12-10T10:00:00Z', groupStatus: 'cancelled' })], ahora)[0].arrepentimiento).toBe('resuelto')
     expect(armarPedidosGomarket([raw({})], ahora)[0].arrepentimiento).toBeNull()
   })
+  it('arrepentimiento: fechas de pedido y de resolución, y cómo se resolvió', () => {
+    const ahora = '2026-12-11T15:00:00Z'
+    const pedido = '2026-12-10T10:00:00Z'
+    const [pend] = armarPedidosGomarket([raw({ withdrawalRequestedAt: pedido, groupStatus: 'accepted', statusChangedAt: '2026-12-09T10:00:00Z' })], ahora)
+    expect(pend).toMatchObject({ arrepPedidoAt: pedido, arrepResueltoAt: null, arrepResolucion: null })
+    const [canc] = armarPedidosGomarket([raw({ withdrawalRequestedAt: pedido, groupStatus: 'cancelled', statusChangedAt: '2026-12-10T10:01:00Z' })], ahora)
+    expect(canc).toMatchObject({ arrepResueltoAt: '2026-12-10T10:01:00Z', arrepResolucion: 'cancelado' })
+    const [lev] = armarPedidosGomarket([raw({ withdrawalRequestedAt: pedido, withdrawalClearedAt: '2026-12-11T09:00:00Z', groupStatus: 'accepted', statusChangedAt: '2026-12-09T10:00:00Z' })], ahora)
+    expect(lev).toMatchObject({ arrepResueltoAt: '2026-12-11T09:00:00Z', arrepResolucion: 'levantado' })
+    // orden cancelada sin grupo cancelado: no hay fecha confiable
+    const [sinFecha] = armarPedidosGomarket([raw({ withdrawalRequestedAt: pedido, orderStatus: 'cancelled', groupStatus: 'accepted', statusChangedAt: '2026-12-09T10:00:00Z' })], ahora)
+    expect(sinFecha).toMatchObject({ arrepResueltoAt: null, arrepResolucion: 'cancelado' })
+    const [sinArrep] = armarPedidosGomarket([raw({})], ahora)
+    expect(sinArrep).toMatchObject({ arrepPedidoAt: null, arrepResueltoAt: null, arrepResolucion: null })
+  })
   it('contarPorEtapa cuenta todas las etapas, incluidas las vacías', () => {
     const c = contarPorEtapa(armarPedidosGomarket([raw({}), raw({ groupStatus: 'picking' })], '2026-12-11T15:00:00Z'))
     expect(c.en_cola).toBe(1); expect(c.picking).toBe(1); expect(c.entregado).toBe(0)
@@ -153,6 +168,10 @@ describe('pedidosGomarketPorTab', () => {
     ], new Set())
     expect(nums(r.arrepentimientos)).toEqual(['R2', 'R4', 'R1', 'R3'])
     expect(r.pendientes.arrepentimientos).toBe(2)
+    // el gestionado en 360 sigue en la lista pero no suma al badge
+    const g = pedidosGomarketPorTab(r.arrepentimientos, new Set(), new Set(['R4', 'R1']))
+    expect(nums(g.arrepentimientos)).toEqual(['R2', 'R4', 'R1', 'R3'])
+    expect(g.pendientes.arrepentimientos).toBe(1)
   })
 
   it('pendientes de alertas y demoras de preparación son el total de cada lista', () => {
