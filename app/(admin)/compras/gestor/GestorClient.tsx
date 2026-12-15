@@ -1309,6 +1309,10 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                         <td className="px-4 py-3 font-medium text-gray-900">
                           <span className="mr-1 text-gray-400">{expandedPedido === p.id ? '▾' : '▸'}</span>
                           {p.proveedorNombre}
+                          {/* Candado = ya informado (no se modifica ni cancela) y falta recibirlo */}
+                          {p.gocelular?.estado === 'informado' && !entregadoAt && (
+                            <span role="img" aria-label="Ya informado, esperando recepción" title="Ya informado: no se puede modificar ni cancelar. Solo queda esperar la recepción." className="ml-1.5 text-xs">🔒</span>
+                          )}
                           {plataformaDePedidoGuardado(p) === 'gomarket' && (
                             <span className="ml-2 px-1.5 py-0.5 text-[10px] font-semibold rounded-full bg-violet-100 text-violet-700 align-middle">GOmarket</span>
                           )}
