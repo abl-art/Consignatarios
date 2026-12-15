@@ -314,6 +314,11 @@ export async function modificarItemsPedido(pedidoId: string, items: Pedido['item
   const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()
   if (!data) return { error: 'Pedido no encontrado' }
   const pedido = JSON.parse(data.value) as Pedido
+  // Ya informado = la compra y su ASN existen del lado de GOcelular/Andreani, que no
+  // se enteran de un cambio local: quedarían unidades en tránsito que nunca llegan.
+  if (pedido.gocelular?.estado === 'informado') {
+    return { error: 'El pedido ya fue informado y no se puede modificar' }
+  }
   pedido.items = items.filter(i => i.cantidad > 0)
   return guardarPedido(pedido)
 }
@@ -432,6 +437,12 @@ export async function setCargaSimple(pedidoId: string, valor: boolean) {
 
 export async function eliminarPedido(pedidoId: string) {
   const supabase = createAdminClient()
+  // Mismo motivo que en modificarItemsPedido: borrarlo acá no anula la compra ni la ASN
+  const { data, error: selectError } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).maybeSingle()
+  if (selectError) return { error: selectError.message }
+  if (data && (JSON.parse(data.value) as Pedido).gocelular?.estado === 'informado') {
+    return { error: 'El pedido ya fue informado y no se puede cancelar desde acá' }
+  }
   const { error } = await supabase.from('flujo_config').delete().eq('key', `pedido_${pedidoId}`)
   if (error) return { error: error.message }
   revalidatePath('/compras')
