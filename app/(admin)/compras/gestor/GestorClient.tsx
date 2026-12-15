@@ -1484,7 +1484,8 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                                     onClick={async (e) => {
                                       e.stopPropagation()
                                       if (!confirm('¿Guardar los cambios en este pedido enviado?')) return
-                                      await modificarItemsPedido(p.id, editingItems)
+                                      const r = await modificarItemsPedido(p.id, editingItems)
+                                      if ('error' in r) alert(r.error)
                                       setEditingPedidoId(null)
                                       router.refresh()
                                     }}
@@ -1568,29 +1569,36 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
 
                                 {/* Modificar / Cancelar pedido */}
                                 <div className="mt-4 pt-3 border-t border-gray-200 flex justify-between">
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setEditingPedidoId(p.id)
-                                      setEditingItems(p.items.map(i => ({ ...i })))
-                                    }}
-                                    className="px-4 py-2 text-xs text-blue-600 border border-blue-300 rounded-lg hover:bg-blue-50 transition-colors"
-                                  >
-                                    Modificar pedido
-                                  </button>
-                                  <button
-                                    onClick={async (e) => {
-                                      e.stopPropagation()
-                                      const motivo = prompt('Motivo de cancelacion (ej: proveedor sin stock, error, etc.):')
-                                      if (!motivo) return
-                                      if (!confirm(`¿Cancelar este pedido de ${p.proveedorNombre}? Se eliminara permanentemente.\n\nMotivo: ${motivo}`)) return
-                                      await eliminarPedido(p.id)
-                                      router.refresh()
-                                    }}
-                                    className="px-4 py-2 text-xs text-red-600 border border-red-300 rounded-lg hover:bg-red-50 transition-colors"
-                                  >
-                                    Cancelar pedido
-                                  </button>
+                                  {p.gocelular?.estado === 'informado' ? (
+                                    <p className="py-2 text-xs text-gray-500">🔒 Ya informado: no se puede modificar ni cancelar.</p>
+                                  ) : (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        setEditingPedidoId(p.id)
+                                        setEditingItems(p.items.map(i => ({ ...i })))
+                                      }}
+                                      className="px-4 py-2 text-xs text-blue-600 border border-blue-300 rounded-lg hover:bg-blue-50 transition-colors"
+                                    >
+                                      Modificar pedido
+                                    </button>
+                                  )}
+                                  {p.gocelular?.estado !== 'informado' && (
+                                    <button
+                                      onClick={async (e) => {
+                                        e.stopPropagation()
+                                        const motivo = prompt('Motivo de cancelacion (ej: proveedor sin stock, error, etc.):')
+                                        if (!motivo) return
+                                        if (!confirm(`¿Cancelar este pedido de ${p.proveedorNombre}? Se eliminara permanentemente.\n\nMotivo: ${motivo}`)) return
+                                        const r = await eliminarPedido(p.id)
+                                        if ('error' in r) alert(r.error)
+                                        router.refresh()
+                                      }}
+                                      className="px-4 py-2 text-xs text-red-600 border border-red-300 rounded-lg hover:bg-red-50 transition-colors"
+                                    >
+                                      Cancelar pedido
+                                    </button>
+                                  )}
                                 </div>
                               </>
                             )}
