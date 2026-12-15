@@ -1886,7 +1886,7 @@ function GocelularChip({ pedidoId, gocelular, ingresoStockAt, soloAddons, plataf
   // Marcado a mano como ingresado pero el deposito todavia no lo respalda
   const sinRespaldo = ingresoSinRespaldo({ ingresoStockAt, gocelular })
   const labelChip = gocelular?.ingresoDetectadoAt
-    ? 'GOcelular: ingresado al stock ✓✓'
+    ? `${sistema}: ingresado al stock ✓✓`
     : sinRespaldo
       ? `⚠ marcado ingresado · Andreani recibió ${gocelular!.unidadesIngresadas ?? 0}/${gocelular!.unidadesTotales}`
       : enIngreso
@@ -1963,7 +1963,7 @@ function GocelularChip({ pedidoId, gocelular, ingresoStockAt, soloAddons, plataf
           )}
           {sinRespaldo && (
             <p className="text-amber-700">
-              El pedido figura ingresado al stock el {new Date(ingresoStockAt!).toLocaleDateString('es-AR')}, pero en GOcelular
+              El pedido figura ingresado al stock el {new Date(ingresoStockAt!).toLocaleDateString('es-AR')}, pero en {sistema}
               {' '}{gocelular.unidadesIngresadas ?? 0} de {gocelular.unidadesTotales} unidades siguen en tránsito a Andreani.
               Se corrige solo cuando el depósito las reciba.
             </p>
