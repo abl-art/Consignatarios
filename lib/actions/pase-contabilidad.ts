@@ -6,7 +6,8 @@ import { getMejorPrecio } from './compras'
 import { buscarPrecio } from '@/lib/utils'
 import { revalidatePath } from 'next/cache'
 import {
-  accesoriosYaRecibidos, codigoCompras, corteDelPeriodo, costosUltimaCompra, precioPorModelo, usaFuentesNuevas,
+  accesoriosYaRecibidos, CATEGORIA_DEVUELTOS, codigoCompras, corteDelPeriodo, costosUltimaCompra, MARCA_SIN_PRECIO, precioPorModelo,
+  ultimaCompraPorModelo, usaFuentesNuevas,
   valuarPorCategoria, yaEnStockGomarket, type LineaValuada,
 } from '@/lib/existencia-final'
 import { fetchDatosExistencia, fetchYaContados } from '@/lib/existencia-final-datos'
@@ -67,12 +68,12 @@ export async function fetchReporteContabilidad(periodo: string): Promise<Reporte
 
   const { data: cierres } = await sb
     .from('stock_cierre_mensual')
-    .select('categoria, stock_final, valuacion')
+    .select('categoria, producto, stock_final, valuacion')
     .eq('periodo', periodo)
 
-  const cierreMap = new Map<string, { stock_final: number; valuacion: number }>()
+  const cierreMap = new Map<string, { producto: string; stock_final: number; valuacion: number }>()
   for (const c of cierres ?? []) {
-    cierreMap.set(c.categoria, { stock_final: c.stock_final, valuacion: c.valuacion })
+    cierreMap.set(c.categoria, { producto: c.producto, stock_final: c.stock_final, valuacion: Number(c.valuacion) })
   }
 
   const [anio, mes] = periodo.split('-').map(Number)
@@ -97,7 +98,16 @@ export async function fetchReporteContabilidad(periodo: string): Promise<Reporte
   }
 
   const fuentesNuevas = usaFuentesNuevas(periodo)
-  if (fuentesNuevas) lineas.push(...await lineasAlCorte(periodo, auditoria))
+  if (fuentesNuevas) {
+    const dev = cierreMap.get(CATEGORIA_DEVUELTOS)
+    lineas.push(dev
+      ? {
+          categoria: LABEL_DEVUELTOS, stockFinal: dev.stock_final, valuacion: dev.valuacion,
+          estado: dev.producto.includes(MARCA_SIN_PRECIO) ? 'pendiente' : 'ok', nota: dev.producto,
+        }
+      : { categoria: LABEL_DEVUELTOS, stockFinal: null, valuacion: null, estado: 'sin_datos', nota: 'Sin foto de devueltos para este periodo' })
+    lineas.push(...await lineasAlCorte(periodo, auditoria))
+  }
 
   // Desde PERIODO_DESDE los accesorios salen de lineasAlCorte (a costo, por producto)
   const accesorios: { key: string; label: string }[] = [
@@ -149,6 +159,7 @@ export async function fetchReporteContabilidad(periodo: string): Promise<Reporte
   return { periodo, lineas, totalStock, totalValuacion, completo }
 }
 
+const LABEL_DEVUELTOS = 'Celulares - Devueltos y fallados (sin reingresar)'
 const LABEL_SIN_FACTURAR = 'Celulares - Vendidos sin facturar'
 const CATEGORIAS_ACCESORIOS = ['Smartwatches', 'Parlantes', 'Auriculares']
 
@@ -188,7 +199,7 @@ async function lineasAlCorte(
     categoria: LABEL_SIN_FACTURAR,
     nombre: s.modelo,
     unidades: s.unidades,
-    costo: precioPlanilla.get(s.modelo) || buscarPrecio(precios, s.modelo) || precioPorModelo(precios, s.modelo) || null,
+    costo: precioPlanilla.get(s.modelo) || ultimaCompraPorModelo(pedidos, corte, s.modelo) || buscarPrecio(precios, s.modelo) || precioPorModelo(precios, s.modelo) || null,
   }))
   const accesorios = datos.accesorios.map(a => {
     const prod = porCodigo.get(codigoCompras(a.sku))

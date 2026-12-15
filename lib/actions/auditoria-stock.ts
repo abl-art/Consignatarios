@@ -3,9 +3,9 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getPool } from '@/lib/db-pool'
 import { revalidatePath } from 'next/cache'
-import { getMejorPrecio } from './compras'
+import { getMejorPrecio, getPedidos } from './compras'
 import { buscarPrecio } from '@/lib/utils'
-import { precioPorModelo } from '@/lib/existencia-final'
+import { CATEGORIA_DEVUELTOS, corteDelPeriodo, precioPorModelo, resumirDevueltos, ultimaCompraPorModelo } from '@/lib/existencia-final'
 
 export interface DetalleModelo {
   modelo: string
@@ -55,7 +55,11 @@ export async function generarPlanilla(mesAnio: string): Promise<{ ok: true; id: 
     await sb.from('auditorias_stock_propio').delete().eq('id', existente.id)
   }
 
-  const precios = await getMejorPrecio()
+  // A la última compra; el catálogo queda solo para lo que nunca se compró por la app
+  const [precios, pedidos] = await Promise.all([getMejorPrecio(), getPedidos()])
+  const corte = corteDelPeriodo(mesAnio)
+  const precioDe = (modelo: string) =>
+    ultimaCompraPorModelo(pedidos, corte, modelo) || buscarPrecio(precios, modelo) || precioPorModelo(precios, modelo)
 
   // Consultar GOcelular: disponibles y pendientes por modelo
   const pool = getPool()
@@ -72,12 +76,23 @@ export async function generarPlanilla(mesAnio: string): Promise<{ ok: true; id: 
        ORDER BY model_name`
     )
 
+    // Los que volvieron o fallaron y no se reingresaron. GOcelular no guarda el
+    // historial de estados, así que se saca la foto junto con la planilla.
+    const devRes = await client.query<{ model_name: string; qty: string }>(
+      `SELECT COALESCE(dm.name, ii.model_code) AS model_name, COUNT(*)::text AS qty
+       FROM inventory_items ii
+       LEFT JOIN device_models dm ON dm.model_code = ii.model_code
+       WHERE ii.status IN ('returned', 'defective')
+       GROUP BY model_name
+       ORDER BY model_name`
+    )
+
     // Armar detalle: teórico = disponibles (sin descontar pendientes)
     const detalle: DetalleModelo[] = []
     for (const r of dispRes.rows) {
       const teorico = Number(r.qty)
       if (teorico === 0) continue
-      const precioUnit = buscarPrecio(precios, r.model_name) || precioPorModelo(precios, r.model_name)
+      const precioUnit = precioDe(r.model_name)
       detalle.push({
         modelo: r.model_name,
         teorico,
@@ -100,6 +115,14 @@ export async function generarPlanilla(mesAnio: string): Promise<{ ok: true; id: 
     }).select('id').single()
 
     if (error) return { error: error.message }
+
+    const { error: errorDev } = await sb.from('stock_cierre_mensual').upsert({
+      periodo: mesAnio,
+      categoria: CATEGORIA_DEVUELTOS,
+      ...resumirDevueltos(devRes.rows.map(r => ({ modelo: r.model_name, unidades: Number(r.qty), precio: precioDe(r.model_name) }))),
+    }, { onConflict: 'periodo,categoria' })
+    if (errorDev) return { error: `La planilla se generó, pero no se guardaron los devueltos: ${errorDev.message}` }
+
     revalidatePath('/auditoria-stock')
     return { ok: true, id: row.id }
   } finally {

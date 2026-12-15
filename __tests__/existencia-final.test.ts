@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  accesoriosYaRecibidos, codigoCompras, corteDelPeriodo, costosUltimaCompra, precioPorModelo, usaFuentesNuevas, valuarPorCategoria, yaEnStockGomarket,
+  accesoriosYaRecibidos, codigoCompras, corteDelPeriodo, costosUltimaCompra, precioPorModelo, resumirDevueltos, ultimaCompraPorModelo, usaFuentesNuevas, valuarPorCategoria, yaEnStockGomarket,
 } from '@/lib/existencia-final'
 
 describe('período y corte', () => {
@@ -79,5 +79,46 @@ describe('accesoriosYaRecibidos', () => {
     expect(accesoriosYaRecibidos(p, [rec('SW-11')])).toBe(false)
     expect(accesoriosYaRecibidos(p, [rec('SW-11'), rec('SW-TP', 20)])).toBe(false)
     expect(accesoriosYaRecibidos(p, [rec('SW-11'), rec('SW-TP', 50, '2026-10-01T00:00:00Z')])).toBe(false)
+  })
+})
+
+describe('ultimaCompraPorModelo', () => {
+  const corte = '2026-12-01T02:59:59.999Z'
+  const compra = (confirmadoAt: string, productoNombre: string, precio: number, extra = {}) =>
+    ({ confirmadoAt, items: [{ productoNombre, precio }], ...extra })
+
+  it('toma la última hasta el corte aunque antes se haya pagado menos', () => {
+    expect(ultimaCompraPorModelo([
+      compra('2026-11-20T00:00:00Z', 'Samsung Galaxy A17 4/128 GB', 282900),
+      compra('2026-08-20T00:00:00Z', 'Samsung Galaxy A17 4/128 GB', 250000),
+      compra('2026-12-05T00:00:00Z', 'Samsung Galaxy A17 4/128 GB', 300000),
+    ], corte, 'Samsung Galaxy A17 128GB')).toBe(282900)
+  })
+  it('ignora los kits de seguridad cargados con nombre de celular y lo de GOmarket', () => {
+    expect(ultimaCompraPorModelo([
+      compra('2026-07-01T00:00:00Z', 'Motorola Moto G06 64GB', 153100),
+      compra('2026-08-01T00:00:00Z', 'Motorola Moto G06 64GB', 7000, { categoria: 'Kits de Seguridad' }),
+      compra('2026-09-01T00:00:00Z', 'Motorola Moto G06 64GB', 1, { plataforma: 'gomarket' }),
+    ], corte, 'Motorola Moto G06 64GB')).toBe(153100)
+  })
+  it('no confunde capacidades ni modelos parecidos', () => {
+    const pedidos = [compra('2026-09-01T00:00:00Z', 'Motorola Moto G06 64GB', 153100), compra('2026-10-01T00:00:00Z', 'Motorola Moto G06 4/128GB', 231500)]
+    expect(ultimaCompraPorModelo(pedidos, corte, 'Motorola Moto G06 64GB')).toBe(153100)
+    expect(ultimaCompraPorModelo(pedidos, corte, 'Motorola Moto G06 128GB')).toBe(231500)
+    expect(ultimaCompraPorModelo(pedidos, corte, 'Motorola Moto G06')).toBe(0)
+    expect(ultimaCompraPorModelo(pedidos, corte, 'Motorola Moto G06 Plus 128GB')).toBe(0)
+  })
+  it('acepta un nombre sin capacidad si se compró una sola variante', () => {
+    expect(ultimaCompraPorModelo([compra('2026-09-01T00:00:00Z', 'Xiaomi Redmi A5 4/128 GB', 203000)], corte, 'Xiaomi Redmi A5')).toBe(203000)
+  })
+})
+
+describe('resumirDevueltos', () => {
+  it('suma sin castigo y marca lo que no tiene precio', () => {
+    expect(resumirDevueltos([{ modelo: 'G06', unidades: 3, precio: 100 }, { modelo: 'X7d', unidades: 1, precio: 0 }]))
+      .toEqual({ producto: 'G06 (3), X7d (1, SIN PRECIO)', stock_final: 4, precio_unitario: 75, valuacion: 300 })
+  })
+  it('un mes sin devueltos da cero, no un error', () => {
+    expect(resumirDevueltos([])).toEqual({ producto: 'Sin equipos', stock_final: 0, precio_unitario: 0, valuacion: 0 })
   })
 })
