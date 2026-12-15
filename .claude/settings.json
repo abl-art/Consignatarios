@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "ask": [
+      "Bash(vercel deploy *)",
+      "Bash(npx vercel deploy *)",
+      "Bash(vercel --prod*)",
+      "Bash(npx vercel --prod*)"
+    ]
+  }
+}
