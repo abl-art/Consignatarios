@@ -105,6 +105,55 @@ export function precioPorModelo(precios: Record<string, number>, nombre: string)
   return candidatos.size === 1 ? [...candidatos][0] : 0
 }
 
+interface PedidoCelular {
+  confirmadoAt?: string
+  categoria?: string
+  plataforma?: string
+  items: { productoNombre: string; precio: number }[]
+}
+
+const contenidas = (a: Set<string>, b: Set<string>) => [...a].every(c => b.has(c))
+
+/**
+ * Precio de la última compra del modelo confirmada hasta el corte; 0 si no hay.
+ * Los Kits de Seguridad se cargan con el nombre del celular a $7.000: no son el
+ * equipo. Si el nombre no alcanza para distinguir entre variantes compradas
+ * (64 y 128 GB) devuelve 0: mejor sin precio que con uno equivocado.
+ */
+export function ultimaCompraPorModelo(pedidos: PedidoCelular[], corte: string, nombre: string): number {
+  const b = partes(nombre)
+  const compras = pedidos
+    .filter(p => p.confirmadoAt && p.confirmadoAt <= corte && p.plataforma !== 'gomarket' && p.categoria !== 'Kits de Seguridad')
+    .flatMap(p => p.items.map(i => ({ ...partes(i.productoNombre), precio: i.precio, fecha: p.confirmadoAt! })))
+    .filter(c => c.precio > 0 && c.modelo === b.modelo
+      && (contenidas(b.capacidades, c.capacidades) || (c.capacidades.size > 0 && contenidas(c.capacidades, b.capacidades))))
+    .sort((x, y) => y.fecha.localeCompare(x.fecha))
+  const ambiguo = compras.some(x => compras.some(y =>
+    !contenidas(x.capacidades, y.capacidades) && !contenidas(y.capacidades, x.capacidades)))
+  return ambiguo ? 0 : compras[0]?.precio ?? 0
+}
+
+// ─── Devueltos y fallados ─────────────────────────────────────────────────
+
+/** Categoría de la foto mensual en stock_cierre_mensual */
+export const CATEGORIA_DEVUELTOS = 'devueltos-fallados'
+export const MARCA_SIN_PRECIO = 'SIN PRECIO'
+
+/**
+ * Equipos que volvieron (o fallaron) y no se reingresaron al stock, al mismo
+ * precio que los demás: el castigo se hace al cierre del ejercicio, no acá.
+ */
+export function resumirDevueltos(equipos: { modelo: string; unidades: number; precio: number }[]) {
+  const stock_final = equipos.reduce((s, e) => s + e.unidades, 0)
+  const valuacion = equipos.reduce((s, e) => s + e.unidades * e.precio, 0)
+  return {
+    producto: equipos.map(e => `${e.modelo} (${e.unidades}${e.precio > 0 ? '' : `, ${MARCA_SIN_PRECIO}`})`).join(', ') || 'Sin equipos',
+    stock_final,
+    precio_unitario: stock_final > 0 ? Math.round(valuacion / stock_final) : 0,
+    valuacion,
+  }
+}
+
 // ─── GOmarket ─────────────────────────────────────────────────────────────
 
 /**
