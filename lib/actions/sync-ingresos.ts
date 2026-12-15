@@ -2,7 +2,7 @@
 
 import { getPool } from '@/lib/db-pool'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { evaluarIngreso, necesitaSyncIngreso, type IngresoProducto } from '@/lib/ingreso-stock'
+import { evaluarIngreso, ingresosGomarket, necesitaSyncIngreso, type IngresoProducto, type LoteGomarket } from '@/lib/ingreso-stock'
 import type { Pedido } from '@/lib/actions/compras'
 
 interface IngresoRow {
@@ -47,7 +47,31 @@ export async function sincronizarIngresosGocelular(): Promise<void> {
     if (!pool) return
     const client = await pool.connect()
     let rows: IngresoRow[]
+    let lotesGomarket: LoteGomarket[] = []
     try {
+      // GOmarket: sus compras no tienen purchase_intake, son lotes commerce (ver
+      // ingresosGomarket). Si esta lectura falla, el cruce de GOcelular sigue igual.
+      try {
+        const refs = pendientes.map(p => p.gocelular?.purchaseReference ?? p.id)
+        const gm = await client.query<{ external_ref: string; sku: string; quantity: number; received_quantity: number | null; deposito: string | null; recibido_at: Date | null }>(
+          `SELECT l.external_ref, s.sku, l.quantity, l.received_quantity, loc.kind::text AS deposito,
+                  CASE WHEN i.status::text IN ('received', 'received_with_shortfall') THEN i.updated_at END AS recibido_at
+           FROM commerce_inventory_lots l
+           JOIN commerce_skus s ON s.id = l.sku_id
+           LEFT JOIN commerce_inventory_locations loc ON loc.id = l.location_id
+           LEFT JOIN commerce_inbound_shipments i ON i.id = l.inbound_shipment_id
+           WHERE split_part(l.external_ref, ':', 1) = ANY($1)`,
+          [refs]
+        )
+        lotesGomarket = gm.rows.map(r => ({
+          externalRef: r.external_ref, sku: r.sku, quantity: Number(r.quantity),
+          receivedQuantity: r.received_quantity === null ? null : Number(r.received_quantity),
+          deposito: r.deposito, recibidoAt: r.recibido_at ? r.recibido_at.toISOString() : null,
+        }))
+      } catch (e) {
+        console.error('sincronizarIngresosGocelular: lotes de GOmarket:', e instanceof Error ? e.message : e)
+      }
+
       const res = await client.query<IngresoRow>(
         `SELECT pi.purchase_reference,
                 COALESCE(d.total, 0) AS imeis_totales,
@@ -118,23 +142,31 @@ export async function sincronizarIngresosGocelular(): Promise<void> {
       if (!porRef.has(r.purchase_reference)) porRef.set(r.purchase_reference, r)
     }
 
-    for (const pedido of pendientes) {
-      const r = porRef.get(pedido.gocelular?.purchaseReference ?? pedido.id)
-      if (!r) continue
+    const porRefGomarket = ingresosGomarket(lotesGomarket)
 
-      const ev = evaluarIngreso({
-        imeisTotales: Number(r.imeis_totales),
-        imeisIngresados: Number(r.imeis_ingresados),
-        addonsTotales: Number(r.addons_totales ?? 0),
-        addonsIngresados: Number(r.addons_ingresados ?? 0),
-      })
+    for (const pedido of pendientes) {
+      const ref = pedido.gocelular?.purchaseReference ?? pedido.id
+      const r = porRef.get(ref)
+      const gm = r ? undefined : porRefGomarket.get(ref)
+      if (!r && !gm) continue
+
+      const ev = evaluarIngreso(r
+        ? {
+            imeisTotales: Number(r.imeis_totales),
+            imeisIngresados: Number(r.imeis_ingresados),
+            addonsTotales: Number(r.addons_totales ?? 0),
+            addonsIngresados: Number(r.addons_ingresados ?? 0),
+          }
+        : { imeisTotales: 0, imeisIngresados: 0, addonsTotales: gm!.totales, addonsIngresados: gm!.ingresadas })
 
       // Detalle por producto para descontar parciales del "en tránsito"; los
       // numeros de jsonb llegan como number, pero se normaliza por las dudas
-      const ingresoPorProducto: IngresoProducto[] = [
-        ...(r.detalle_devices ?? []).map(e => ({ clave: e.clave, tipo: 'device' as const, ingresadas: Number(e.ingresadas), totales: Number(e.totales) })),
-        ...(r.detalle_addons ?? []).map(e => ({ clave: e.clave, tipo: 'addon' as const, ingresadas: Number(e.ingresadas), totales: Number(e.totales) })),
-      ]
+      const ingresoPorProducto: IngresoProducto[] = r
+        ? [
+            ...(r.detalle_devices ?? []).map(e => ({ clave: e.clave, tipo: 'device' as const, ingresadas: Number(e.ingresadas), totales: Number(e.totales) })),
+            ...(r.detalle_addons ?? []).map(e => ({ clave: e.clave, tipo: 'addon' as const, ingresadas: Number(e.ingresadas), totales: Number(e.totales) })),
+          ]
+        : gm!.detalle
 
       const g = pedido.gocelular!
       const progresoCambio =
@@ -147,7 +179,9 @@ export async function sincronizarIngresosGocelular(): Promise<void> {
       g.unidadesTotales = ev.unidadesTotales
       g.ingresoPorProducto = ingresoPorProducto
       if (ev.completo) {
-        const fechas = [r.fecha_devices, r.fecha_addons].filter((f): f is Date => f != null)
+        const fechas = r
+          ? [r.fecha_devices, r.fecha_addons].filter((f): f is Date => f != null)
+          : gm!.ultimo ? [new Date(gm!.ultimo)] : []
         const fecha = fechas.length > 0
           ? new Date(Math.max(...fechas.map(f => f.getTime()))).toISOString()
           : new Date().toISOString()
