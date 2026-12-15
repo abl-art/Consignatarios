@@ -66,6 +66,7 @@ function datosBase(extra: Partial<DatosInforme> = {}): DatosInforme {
     fecha: '2026-11-19',
     ayer: '2026-11-18',
     ventas: null,
+    gomarket: null,
     forecast: null,
     seguros: null,
     caja: null,
@@ -493,5 +494,42 @@ describe('sqlVentasDiaPorCanal', () => {
   it('aplica la condición de fecha recibida y excluye órdenes anuladas', () => {
     expect(sql).toContain('AND fecha_art = $1')
     expect(sql).toContain('o.order_discarded_at IS NULL')
+  })
+})
+
+// ─── Ventas de GOmarket ───────────────────────────────────────────────────
+
+describe('bloque de ventas de GOmarket', () => {
+  it('muestra órdenes, monto, unidades y la tabla de productos (escapados)', () => {
+    const { html, texto } = armarInformeDiario(datosBase({
+      gomarket: {
+        ordenes: 2, monto: 580000,
+        productos: [
+          { producto: 'Ventilador pie ORYX 18 <3 en 1>', unidades: 2, monto: 160000 },
+          { producto: 'TV 43" BGH VIDAA', unidades: 1, monto: 420000 },
+        ],
+      },
+    }))
+    expect(html).toContain('Ventas GOmarket de ayer (18/11)')
+    expect(html).toContain('2 órdenes')
+    expect(html).toContain('$580.000')
+    expect(html).toContain('3 unidades')
+    expect(html).toContain('Ventilador pie ORYX 18 &lt;3 en 1&gt;')
+    expect(html).toContain('TV 43&quot; BGH VIDAA')
+    expect(html).toContain('$420.000')
+    expect(texto).toContain('GOmarket ayer: 2 ($580.000)')
+  })
+  it('un día sin ventas lo dice; sin datos, la nota de no disponible', () => {
+    const sinVentas = armarInformeDiario(datosBase({ gomarket: { ordenes: 0, monto: 0, productos: [] } }))
+    expect(sinVentas.html).toContain('0 órdenes')
+    expect(sinVentas.html).toContain('Sin ventas de GOmarket ayer.')
+    const caido = armarInformeDiario(datosBase())
+    expect(caido.html).toContain('Ventas GOmarket de ayer (18/11)')
+    expect(caido.texto).not.toContain('GOmarket ayer')
+  })
+  it('una sola orden y una sola unidad van en singular', () => {
+    const { html } = armarInformeDiario(datosBase({ gomarket: { ordenes: 1, monto: 100, productos: [{ producto: 'X', unidades: 1, monto: 100 }] } }))
+    expect(html).toContain('1 orden<')
+    expect(html).toContain('1 unidad\n')
   })
 })

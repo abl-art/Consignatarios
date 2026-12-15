@@ -51,10 +51,18 @@ export interface AgendaHoy {
   todos: { texto: string; fecha: string; urgente: boolean }[]
   eventos: { titulo: string; horaInicio: string; horaFin: string }[] | null
 }
+/** Ventas de GOmarket de un día: órdenes pagas no anuladas y sus productos (commerce_orders) */
+export interface VentasGomarketDia {
+  ordenes: number
+  monto: number
+  productos: { producto: string; unidades: number; monto: number }[]
+}
 export interface DatosInforme {
   fecha: string
   ayer: string
   ventas: { propia: VentasCanalDia; terceros: VentasCanalDia; modelos: ModeloVendidoAyer[] } | null
+  /** Bloque propio (otra fuente que `ventas`): si falla, las ventas de GOcelular salen igual */
+  gomarket: VentasGomarketDia | null
   forecast: { mes: ForecastMes; veredicto: VeredictoForecast } | null
   seguros: SegurosDia | null
   caja: CajaDia[] | null
@@ -387,6 +395,21 @@ function bloqueVentas(d: DatosInforme): string {
   return tarjeta(`Ventas de ayer (${fechaCorta(d.ayer)})`, resumen + cuerpo)
 }
 
+function bloqueGomarket(d: DatosInforme): string {
+  const titulo = `Ventas GOmarket de ayer (${fechaCorta(d.ayer)})`
+  if (!d.gomarket) return tarjeta(titulo, fallback('No disponible — ver Dashboard360.'))
+  const g = d.gomarket
+  const unidades = g.productos.reduce((s, p) => s + p.unidades, 0)
+  const resumen = `
+  <p style="margin:0 0 8px;font-size:13px;color:${C.texto};">
+    <strong>${g.ordenes} ${g.ordenes === 1 ? 'orden' : 'órdenes'}</strong> · ${moneda(g.monto)}${unidades > 0 ? ` · ${unidades} ${unidades === 1 ? 'unidad' : 'unidades'}` : ''}
+  </p>`
+  const cuerpo = g.productos.length === 0
+    ? fallback(g.ordenes === 0 ? 'Sin ventas de GOmarket ayer.' : 'Sin detalle de productos.')
+    : tabla(['Producto', 'Vendidos', 'Monto'], g.productos.map(p => [esc(p.producto), String(p.unidades), moneda(p.monto)]), ['left', 'right', 'right'])
+  return tarjeta(titulo, resumen + cuerpo)
+}
+
 function bloqueForecast(d: DatosInforme): string {
   if (!d.forecast) return tarjeta('Forecast de ventas', fallback('No disponible — ver /canales/proyeccion.'))
   const { mes, veredicto } = d.forecast
@@ -556,6 +579,7 @@ export function armarInformeDiario(datos: DatosInforme): { html: string; texto: 
     <p style="margin:2px 0 0;font-size:12px;color:#fbcfe8;">${datos.fecha}</p>
   </div>
   ${bloqueVentas(datos)}
+  ${bloqueGomarket(datos)}
   ${bloqueForecast(datos)}
   ${bloqueSeguros(datos)}
   ${bloqueCaja(datos)}
@@ -573,6 +597,7 @@ export function armarInformeDiario(datos: DatosInforme): { html: string; texto: 
   if (datos.ventas) {
     lineas.push(`Ventas ayer: propia ${datos.ventas.propia.ordenes} (${moneda(datos.ventas.propia.monto)}), terceros ${datos.ventas.terceros.ordenes} (${moneda(datos.ventas.terceros.monto)})`)
   }
+  if (datos.gomarket) lineas.push(`GOmarket ayer: ${datos.gomarket.ordenes} (${moneda(datos.gomarket.monto)})`)
   if (datos.forecast) lineas.push(`Forecast: ${datos.forecast.veredicto.frase}`)
   if (datos.seguros) lineas.push(`Seguros: ${datos.seguros.emitidas} pólizas, ${datos.seguros.siniestros} siniestros`)
   if (datos.caja && datos.caja.length > 0) lineas.push(`Caja mínima 7d: ${moneda(Math.min(...datos.caja.map(c => c.saldo)))}`)

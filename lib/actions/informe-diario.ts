@@ -10,6 +10,7 @@ import {
   type ModeloVendidoAyer,
   type PDCelda,
   type CajaDia,
+  type VentasGomarketDia,
   seleccionarMesesPD,
   cohortesMaduras,
   veredictoForecast,
@@ -190,6 +191,44 @@ async function bloqueVentas(ayer: string): Promise<DatosInforme['ventas']> {
   return { propia: ventas.propia, terceros: ventas.terceros, modelos }
 }
 
+// ─── Ventas de GOmarket de ayer ───────────────────────────────────────────
+// Otra fuente que las de GOcelular: commerce_orders (órdenes pagas y no
+// anuladas, paid_at = momento de la venta) y sus items. Mismo criterio y
+// misma zona horaria que fetchVentasGomarketPorProducto de lib/gocelular.
+
+const GOMARKET_VENTA = `o.paid_at IS NOT NULL AND o.status NOT IN ('cancelled', 'returned', 'payment_expired')
+         AND to_char(o.paid_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') = $1`
+
+async function bloqueGomarket(ayer: string): Promise<VentasGomarketDia> {
+  const pool = getPool()
+  if (!pool) throw new Error('réplica no configurada')
+  const client = await pool.connect()
+  try {
+    const ordenes = await client.query<{ ordenes: string; monto: string }>(
+      `SELECT COUNT(*)::text AS ordenes, COALESCE(SUM(o.total), 0)::text AS monto
+       FROM commerce_orders o
+       WHERE ${GOMARKET_VENTA}`,
+      [ayer]
+    )
+    const productos = await client.query<{ producto: string; unidades: string; monto: string }>(
+      `SELECT i.title AS producto, SUM(i.quantity)::text AS unidades, COALESCE(SUM(i.line_total), 0)::text AS monto
+       FROM commerce_orders o
+       JOIN commerce_order_items i ON i.order_id = o.id
+       WHERE ${GOMARKET_VENTA}
+       GROUP BY 1
+       ORDER BY SUM(i.quantity) DESC, 1`,
+      [ayer]
+    )
+    return {
+      ordenes: Number(ordenes.rows[0]?.ordenes ?? 0),
+      monto: Number(ordenes.rows[0]?.monto ?? 0),
+      productos: productos.rows.map(r => ({ producto: r.producto, unidades: Number(r.unidades), monto: Number(r.monto) })),
+    }
+  } finally {
+    client.release()
+  }
+}
+
 // ─── Resto de los bloques ─────────────────────────────────────────────────
 
 async function bloqueForecast(hoy: string): Promise<DatosInforme['forecast']> {
@@ -316,6 +355,7 @@ export async function recolectarDatosInforme(fechaParam?: string): Promise<Datos
   // Secuencia cuidadosa con el pool de la réplica (max 5, compartido con la
   // app): bloques pesados de a pares; caja (base directa) al final, sola.
   const ventas = await bloque('ventas', () => bloqueVentas(ayer))
+  const gomarket = await bloque('gomarket', () => bloqueGomarket(ayer))
   const [forecast, seguros] = await Promise.all([
     bloque('forecast', () => bloqueForecast(hoy)),
     bloque('seguros', () => bloqueSeguros(ayer)),
@@ -334,6 +374,7 @@ export async function recolectarDatosInforme(fechaParam?: string): Promise<Datos
     fecha,
     ayer,
     ventas,
+    gomarket,
     forecast,
     seguros,
     caja,
