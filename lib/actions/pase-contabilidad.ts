@@ -5,6 +5,11 @@ import { getPedidos } from './compras'
 import { getMejorPrecio } from './compras'
 import { buscarPrecio } from '@/lib/utils'
 import { revalidatePath } from 'next/cache'
+import {
+  accesoriosYaRecibidos, codigoCompras, corteDelPeriodo, costosUltimaCompra, precioPorModelo, usaFuentesNuevas,
+  valuarPorCategoria, yaEnStockGomarket, type LineaValuada,
+} from '@/lib/existencia-final'
+import { fetchDatosExistencia, fetchYaContados } from '@/lib/existencia-final-datos'
 
 export interface LineaReporte {
   categoria: string
@@ -32,6 +37,8 @@ export interface PedidoTransito {
   valuacion: number
   seleccionado: boolean
   tipo: 'en_transito' | 'recibido_sin_ingreso'
+  /** Motivo por el que no se puede tildar (ya está sumado en otra línea); null = se puede */
+  yaContado: string | null
 }
 
 export async function fetchPeriodosDisponibles(): Promise<string[]> {
@@ -73,7 +80,7 @@ export async function fetchReporteContabilidad(periodo: string): Promise<Reporte
 
   const { data: auditoria } = await sb
     .from('auditorias_stock_propio')
-    .select('estado, detalle, valor_existencia_final')
+    .select('estado, detalle, valor_existencia_final, created_at')
     .eq('fecha_corte', ultimoDia)
     .single()
 
@@ -89,10 +96,16 @@ export async function fetchReporteContabilidad(periodo: string): Promise<Reporte
     lineas.push({ categoria: 'Celulares', stockFinal: unidades, valuacion: Number(auditoria.valor_existencia_final), estado: 'ok', nota: null })
   }
 
+  const fuentesNuevas = usaFuentesNuevas(periodo)
+  if (fuentesNuevas) lineas.push(...await lineasAlCorte(periodo, auditoria))
+
+  // Desde PERIODO_DESDE los accesorios salen de lineasAlCorte (a costo, por producto)
   const accesorios: { key: string; label: string }[] = [
-    { key: 'smartwatches', label: 'Smartwatches' },
-    { key: 'parlantes', label: 'Parlantes' },
-    { key: 'auriculares', label: 'Auriculares' },
+    ...(fuentesNuevas ? [] : [
+      { key: 'smartwatches', label: 'Smartwatches' },
+      { key: 'parlantes', label: 'Parlantes' },
+      { key: 'auriculares', label: 'Auriculares' },
+    ]),
     { key: 'kits-seguridad', label: 'Kits de Seguridad' },
   ]
 
@@ -136,6 +149,58 @@ export async function fetchReporteContabilidad(periodo: string): Promise<Reporte
   return { periodo, lineas, totalStock, totalValuacion, completo }
 }
 
+const LABEL_SIN_FACTURAR = 'Celulares - Vendidos sin facturar'
+const CATEGORIAS_ACCESORIOS = ['Smartwatches', 'Parlantes', 'Auriculares']
+
+function aLineaReporte(l: LineaValuada): LineaReporte {
+  return l.sinCosto.length > 0
+    ? { categoria: l.categoria, stockFinal: l.unidades, valuacion: l.valuacion, estado: 'pendiente', nota: `Falta el costo de: ${l.sinCosto.join(', ')}` }
+    : { categoria: l.categoria, stockFinal: l.unidades, valuacion: l.valuacion, estado: 'ok', nota: null }
+}
+
+// GOmarket, accesorios y celulares vendidos sin facturar, reconstruidos al cierre del mes
+async function lineasAlCorte(
+  periodo: string,
+  auditoria: { detalle: unknown; created_at: string } | null,
+): Promise<LineaReporte[]> {
+  const corte = corteDelPeriodo(periodo)
+  const datos = await fetchDatosExistencia(corte, auditoria?.created_at ?? null)
+  if (!datos) {
+    return ['GOmarket', 'Accesorios', LABEL_SIN_FACTURAR].map(categoria => (
+      { categoria, stockFinal: null, valuacion: null, estado: 'sin_datos' as const, nota: 'No se pudo leer la base de GOcelular, reintentá' }
+    ))
+  }
+
+  const sb = createAdminClient()
+  const [pedidos, precios, { data: productos }] = await Promise.all([
+    getPedidos(),
+    getMejorPrecio(),
+    sb.from('compras_productos').select('nombre, codigo, categoria'),
+  ])
+  const costos = costosUltimaCompra(pedidos, corte)
+  const porCodigo = new Map((productos ?? []).filter(p => p.codigo).map(p => [codigoCompras(p.codigo as string), p]))
+
+  // El precio de la planilla manda, para valuar igual un equipo contado y uno sin facturar
+  const detalle = (typeof auditoria?.detalle === 'string' ? JSON.parse(auditoria.detalle) : auditoria?.detalle ?? []) as { modelo: string; precio_unit: number }[]
+  const precioPlanilla = new Map(detalle.map(d => [d.modelo, d.precio_unit]))
+
+  const sinFacturar = datos.sinFacturar.map(s => ({
+    categoria: LABEL_SIN_FACTURAR,
+    nombre: s.modelo,
+    unidades: s.unidades,
+    costo: precioPlanilla.get(s.modelo) || buscarPrecio(precios, s.modelo) || precioPorModelo(precios, s.modelo) || null,
+  }))
+  const accesorios = datos.accesorios.map(a => {
+    const prod = porCodigo.get(codigoCompras(a.sku))
+    const categoria = CATEGORIAS_ACCESORIOS.includes(prod?.categoria) ? prod!.categoria as string : 'Otros accesorios'
+    const costo = costos.get(codigoCompras(a.sku)) ?? (prod ? buscarPrecio(precios, prod.nombre) || null : null)
+    return { categoria, nombre: a.nombre, unidades: a.unidades, costo }
+  })
+  const gomarket = datos.gomarket.map(g => ({ categoria: 'GOmarket', ...g }))
+
+  return valuarPorCategoria([...sinFacturar, ...gomarket, ...accesorios]).map(aLineaReporte)
+}
+
 export async function fetchPedidosEnTransito(periodo: string): Promise<PedidoTransito[]> {
   const [anio, mes] = periodo.split('-').map(Number)
   const ultimoDia = new Date(anio, mes, 0)
@@ -166,9 +231,32 @@ export async function fetchPedidosEnTransito(periodo: string): Promise<PedidoTra
     return true
   })
 
+  // Evita sumar dos veces lo que ya entra por la planilla o por las líneas al corte
+  const motivoYaContado = new Map<string, string>()
+  if (usaFuentesNuevas(periodo)) {
+    const corte = corteDelPeriodo(periodo)
+    const { data: auditoria } = await sb
+      .from('auditorias_stock_propio')
+      .select('created_at')
+      .eq('fecha_corte', ultimoDiaStr.slice(0, 10))
+      .maybeSingle()
+    const candidatos = [...enTransito, ...recibidosSinIngreso]
+    const refDe = (p: typeof pedidos[0]) => p.gocelular?.purchaseReference ?? p.id
+    const contados = await fetchYaContados(candidatos.map(refDe), corte, auditoria?.created_at ?? null)
+    for (const p of candidatos) {
+      if (!contados) motivoYaContado.set(p.id, 'No se pudo verificar si ya está contado, reintentá')
+      else if (p.plataforma === 'gomarket' && yaEnStockGomarket(p, corte)) motivoYaContado.set(p.id, 'Ya está en la línea GOmarket')
+      else if (contados.enPlanilla.has(refDe(p))) motivoYaContado.set(p.id, 'Ya está en la planilla de celulares')
+      else if (accesoriosYaRecibidos(p, contados.recepciones)) motivoYaContado.set(p.id, 'Ya está en las líneas de accesorios')
+    }
+  }
+
   function mapPedido(p: typeof pedidos[0], tipo: 'en_transito' | 'recibido_sin_ingreso'): PedidoTransito {
     const items = p.items.map(item => {
-      const precioUnit = buscarPrecio(precios, item.productoNombre)
+      // A lo que se pactó en el pedido; antes se usaba el menor precio cargado del catálogo
+      const precioUnit = usaFuentesNuevas(periodo) && item.precio > 0
+        ? item.precio
+        : buscarPrecio(precios, item.productoNombre)
       return {
         productoNombre: item.productoNombre,
         cantidad: item.cantidad,
@@ -186,8 +274,9 @@ export async function fetchPedidosEnTransito(periodo: string): Promise<PedidoTra
       items,
       unidades,
       valuacion,
-      seleccionado: idsSeleccionados.has(p.id),
+      seleccionado: idsSeleccionados.has(p.id) && !motivoYaContado.has(p.id),
       tipo,
+      yaContado: motivoYaContado.get(p.id) ?? null,
     }
   }
 

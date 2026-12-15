@@ -5,6 +5,7 @@ import { getPool } from '@/lib/db-pool'
 import { revalidatePath } from 'next/cache'
 import { getMejorPrecio } from './compras'
 import { buscarPrecio } from '@/lib/utils'
+import { precioPorModelo } from '@/lib/existencia-final'
 
 export interface DetalleModelo {
   modelo: string
@@ -76,7 +77,7 @@ export async function generarPlanilla(mesAnio: string): Promise<{ ok: true; id: 
     for (const r of dispRes.rows) {
       const teorico = Number(r.qty)
       if (teorico === 0) continue
-      const precioUnit = buscarPrecio(precios, r.model_name)
+      const precioUnit = buscarPrecio(precios, r.model_name) || precioPorModelo(precios, r.model_name)
       detalle.push({
         modelo: r.model_name,
         teorico,

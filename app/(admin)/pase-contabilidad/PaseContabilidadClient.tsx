@@ -204,8 +204,8 @@ export default function PaseContabilidadClient({ periodos, reporteInicial }: Pro
                       {enTransito.map(p => (
                     <div
                       key={p.id}
-                      onClick={() => toggleSeleccion(p.id)}
-                      className={`border rounded-xl p-4 cursor-pointer transition-colors ${
+                      onClick={() => { if (!p.yaContado) toggleSeleccion(p.id) }}
+                      className={`border rounded-xl p-4 transition-colors ${p.yaContado ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'} ${
                         seleccion.has(p.id)
                           ? 'border-blue-400 bg-blue-50'
                           : 'border-gray-200 bg-white hover:border-gray-300'
@@ -216,6 +216,7 @@ export default function PaseContabilidadClient({ periodos, reporteInicial }: Pro
                           <input
                             type="checkbox"
                             checked={seleccion.has(p.id)}
+                            disabled={!!p.yaContado}
                             onChange={() => toggleSeleccion(p.id)}
                             onClick={e => e.stopPropagation()}
                             className="w-4 h-4 rounded border-gray-300 text-blue-600"
@@ -223,6 +224,7 @@ export default function PaseContabilidadClient({ periodos, reporteInicial }: Pro
                           <div>
                             <span className="font-semibold text-gray-900 text-sm">{p.proveedorNombre}</span>
                             <span className="text-xs text-gray-500 ml-2">{p.categoria}</span>
+                            {p.yaContado && <span className="text-xs text-gray-600 ml-2">· {p.yaContado}</span>}
                           </div>
                         </div>
                         <span className="text-xs text-gray-400">{new Date(p.fecha).toLocaleDateString('es-AR')}</span>
@@ -252,8 +254,8 @@ export default function PaseContabilidadClient({ periodos, reporteInicial }: Pro
                       {recibidosSinIngreso.map(p => (
                     <div
                       key={p.id}
-                      onClick={() => toggleSeleccion(p.id)}
-                      className={`border rounded-xl p-4 cursor-pointer transition-colors ${
+                      onClick={() => { if (!p.yaContado) toggleSeleccion(p.id) }}
+                      className={`border rounded-xl p-4 transition-colors ${p.yaContado ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'} ${
                         seleccion.has(p.id)
                           ? 'border-amber-400 bg-amber-50'
                           : 'border-gray-200 bg-white hover:border-gray-300'
@@ -264,6 +266,7 @@ export default function PaseContabilidadClient({ periodos, reporteInicial }: Pro
                           <input
                             type="checkbox"
                             checked={seleccion.has(p.id)}
+                            disabled={!!p.yaContado}
                             onChange={() => toggleSeleccion(p.id)}
                             onClick={e => e.stopPropagation()}
                             className="w-4 h-4 rounded border-gray-300 text-amber-600"
@@ -271,6 +274,7 @@ export default function PaseContabilidadClient({ periodos, reporteInicial }: Pro
                           <div>
                             <span className="font-semibold text-gray-900 text-sm">{p.proveedorNombre}</span>
                             <span className="text-xs text-gray-500 ml-2">{p.categoria}</span>
+                            {p.yaContado && <span className="text-xs text-gray-600 ml-2">· {p.yaContado}</span>}
                             <span className="text-xs text-amber-600 ml-2">(recibido)</span>
                           </div>
                         </div>
