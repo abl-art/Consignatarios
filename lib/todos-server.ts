@@ -12,7 +12,7 @@ export type ResultadoTodos = { ok: true; todos: TodosPorFecha } | { ok: false; e
 /**
  * Lee, transforma y guarda los ToDo. Si la lectura falla no escribe (antes se
  * asumía lista vacía y se pisaba todo), y si otro guardó en el medio relee y
- * vuelve a aplicar `fn`. `fn` no debe mutar lo que recibe.
+ * vuelve a aplicar `fn`, que puede correr más de una vez.
  */
 export async function modificarTodos(fn: (todos: TodosPorFecha) => TodosPorFecha): Promise<ResultadoTodos> {
   try {

@@ -35,9 +35,10 @@ import {
   type FilaHistorialBono,
   type FilaListaPrecios,
   type ProductoLista,
-  type TodoNotas,
 } from '@/lib/lista-precios'
 import { recargoSeguroMultiplo } from '@/lib/seguros'
+import { aplicarOps, type TodoOp } from '@/lib/todos'
+import { modificarTodos } from '@/lib/todos-server'
 
 const MULTIPLO_KEY = 'listaprecios_multiplo_'
 const BONO_KEY = 'listaprecios_bono_'
@@ -145,25 +146,14 @@ export async function agregarTodosReajuste(
   entradas: { id: string; texto: string; urgente: boolean }[],
 ): Promise<void> {
   if (!entradas.length) return
-  const supabase = createAdminClient()
-  try {
-    const { data: cfgTodos } = await supabase.from('flujo_config').select('value').eq('key', 'app_todos').single()
-    const todos = cfgTodos?.value ? JSON.parse(cfgTodos.value) : {}
-    if (Array.isArray(todos)) return
-    const fecha = hoyIso()
-    const items: TodoNotas[] = Array.isArray(todos[fecha]) ? todos[fecha] : []
-    for (const e of entradas) {
-      if (!items.some((t: TodoNotas) => t.id === e.id)) {
-        items.push({ id: e.id, text: e.texto, done: false, prioridad: e.urgente ? 'urgente' : 'normal' })
-      }
-    }
-    todos[fecha] = items
-    await supabase.from('flujo_config').upsert({
-      key: 'app_todos',
-      value: JSON.stringify(todos),
-      updated_at: new Date().toISOString(),
-    })
-  } catch { /* best-effort */ }
+  const fecha = hoyIso()
+  const ops = entradas.map((e): TodoOp => ({
+    t: 'add',
+    fecha,
+    item: { id: e.id, text: e.texto, done: false, prioridad: e.urgente ? 'urgente' : 'normal' },
+  }))
+  const res = await modificarTodos(todos => aplicarOps(todos, ops))
+  if (!res.ok) console.error('[lista-precios] no se pudieron agregar los ToDo de reajuste:', res.error)
 }
 
 // Migración lazy de las keys viejas listaprecios_bono_<id> de flujo_config a
@@ -295,24 +285,13 @@ export async function getListaPrecios(opts?: { fechaSimulada?: string }): Promis
 
   // Autocuración: garantiza el ToDo "Vto BONO" de cada bono guardado (cubre
   // bonos creados antes de la feature o si el sync del guardado falló)
-  try {
-    const { data: cfgTodos } = await supabase.from('flujo_config').select('value').eq('key', 'app_todos').single()
-    let todos = cfgTodos?.value ? JSON.parse(cfgTodos.value) : {}
-    if (!Array.isArray(todos)) {
-      const antes = JSON.stringify(todos)
-      for (const [id, bono] of Object.entries(bonos)) {
-        const nombre = productos.find(p => p.id === id)?.nombre ?? id
-        todos = aplicarTodoBono(todos as Record<string, TodoNotas[]>, id, nombre, bono.hasta, Number(bono.monto), ahoraArgentina())
-      }
-      if (JSON.stringify(todos) !== antes) {
-        await supabase.from('flujo_config').upsert({
-          key: 'app_todos',
-          value: JSON.stringify(todos),
-          updated_at: new Date().toISOString(),
-        })
-      }
-    }
-  } catch { /* best-effort */ }
+  const resTodos = await modificarTodos(todos =>
+    Object.entries(bonos).reduce((acc, [id, bono]) => {
+      const nombre = productos.find(p => p.id === id)?.nombre ?? id
+      return aplicarTodoBono(acc, id, nombre, bono.hasta, Number(bono.monto), ahoraArgentina())
+    }, todos),
+  )
+  if (!resTodos.ok) console.error('[lista-precios] no se pudieron revisar los ToDo de bonos:', resTodos.error)
 
   const incluidos = parseIncluidos((cfg ?? []) as { key: string; value: string }[])
   return armarListaPrecios(productos, costosPorProducto, multiplos, preciosTienda, ventas30d, bonos, ahora, ventasPropias, incluidos, preciosTiendaSku, recargoSeguro)
@@ -541,23 +520,17 @@ export async function setBonoListaPrecios(productoId: string, bono: BonoModelo |
   try {
     const { data: prod } = await supabase.from('compras_productos').select('nombre').eq('id', productoId).single()
     const nombre = (prod?.nombre as string) ?? productoId
-    const { data: cfgTodos } = await supabase.from('flujo_config').select('value').eq('key', 'app_todos').single()
-    const todos = cfgTodos?.value ? JSON.parse(cfgTodos.value) : {}
-    if (!Array.isArray(todos)) {
-      const actualizados = aplicarTodoBono(
-        todos as Record<string, TodoNotas[]>,
+    const res = await modificarTodos(todos =>
+      aplicarTodoBono(
+        todos,
         productoId,
         nombre,
         bono && Number(bono.monto) > 0 ? bono.hasta || undefined : undefined,
         bono ? Number(bono.monto) : undefined,
         ahoraArgentina(),
-      )
-      await supabase.from('flujo_config').upsert({
-        key: 'app_todos',
-        value: JSON.stringify(actualizados),
-        updated_at: new Date().toISOString(),
-      })
-    }
+      ),
+    )
+    if (!res.ok) console.error('[lista-precios] no se pudo actualizar el ToDo del bono:', res.error)
   } catch { /* el recordatorio es best-effort: no bloquea el guardado del bono */ }
 
   return { ok: true, publicarAhora, bonoFuturo }

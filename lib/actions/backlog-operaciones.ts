@@ -3,6 +3,8 @@
 import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { enviarMail } from '@/lib/mailer'
+import { aplicarOps, hoyArgentina } from '@/lib/todos'
+import { modificarTodos } from '@/lib/todos-server'
 import {
   armarMailBacklog,
   todoDeCompletada,
@@ -73,8 +75,7 @@ export async function reenviarMailBacklog(id: string): Promise<{ ok?: true; erro
 
 /**
  * Yami marca la tarea como realizada: se cierra y se le carga a Emiliano un
- * ToDo en la fecha de HOY (app_todos, mismo merge por id que usa /notas —
- * el id estable backlog-<id> evita duplicados si se re-marca).
+ * ToDo en la fecha de HOY (el id estable backlog-<id> evita duplicados si se re-marca).
  */
 export async function marcarRealizadaBacklog(id: string): Promise<{ ok?: true; error?: string }> {
   const admin = createAdminClient()
@@ -88,16 +89,12 @@ export async function marcarRealizadaBacklog(id: string): Promise<{ ok?: true; e
     .eq('id', id)
   if (error) return { error: error.message }
 
-  // ToDo para Emiliano el día de la completación (merge manual sobre app_todos)
-  const hoy = new Date().toISOString().slice(0, 10)
-  const nuevo = todoDeCompletada({ id, titulo: fila.titulo as string })
-  const { data: cfg } = await admin.from('flujo_config').select('value').eq('key', 'app_todos').single()
-  const todos: Record<string, { id: string; text: string; done: boolean }[]> = cfg?.value ? JSON.parse(cfg.value) : {}
-  const dia = Array.isArray(todos[hoy]) ? todos[hoy] : []
-  if (!dia.some(t => t.id === nuevo.id)) todos[hoy] = [...dia, nuevo]
-  await admin.from('flujo_config').upsert({ key: 'app_todos', value: JSON.stringify(todos), updated_at: new Date().toISOString() })
+  // ToDo para Emiliano el día de la completación
+  const item = todoDeCompletada({ id, titulo: fila.titulo as string })
+  const res = await modificarTodos(todos => aplicarOps(todos, [{ t: 'add', fecha: hoyArgentina(), item }]))
 
   revalidatePath('/notas')
+  if (!res.ok) return { error: `La tarea quedó realizada, pero no se pudo cargar el ToDo: ${res.error}` }
   return { ok: true }
 }
 
