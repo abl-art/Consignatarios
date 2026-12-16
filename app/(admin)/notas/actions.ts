@@ -52,36 +52,6 @@ export async function aplicarTodos(ops: TodoOp[]): Promise<ResultadoTodos> {
   return modificarTodos(todos => aplicarOps(todos, validas))
 }
 
-export async function guardarNotas(texto: string): Promise<SaveResult> {
-  const sinPermiso = await errorPermisoNotas('operar')
-  if (sinPermiso) return { ok: false, error: sinPermiso }
-  return upsertConfig('app_notas', texto)
-}
-
-export async function guardarNotasGuardadas(notas: { id: string; titulo: string; texto: string; updatedAt: string }[]): Promise<SaveResult> {
-  const sinPermiso = await errorPermisoNotas('operar')
-  if (sinPermiso) return { ok: false, error: sinPermiso }
-  // Merge por id: preservar notas de otros dispositivos que este no tiene
-  try {
-    const existing: { id: string; titulo: string; texto: string; updatedAt: string }[] = (await leerConfig('app_notas_guardadas')) ?? []
-    // Mapa por id, existentes primero, incoming pisa por id
-    const byId = new Map<string, typeof existing[0]>()
-    for (const n of existing) byId.set(n.id, n)
-    for (const n of notas) byId.set(n.id, n)
-    return upsertConfig('app_notas_guardadas', JSON.stringify(Array.from(byId.values())))
-  } catch (e) {
-    return noGuardado('app_notas_guardadas', e)
-  }
-}
-
-export async function fetchNotasGuardadas(): Promise<{ id: string; titulo: string; texto: string; updatedAt: string }[]> {
-  if (await errorPermisoNotas('ver')) return []
-  const sb = createAdminClient()
-  const { data } = await sb.from('flujo_config').select('value').eq('key', 'app_notas_guardadas').single()
-  if (!data?.value) return []
-  return JSON.parse(data.value)
-}
-
 // Notas y metadata de eventos (key = event_id, value = {texto, color, done})
 export async function guardarNotasEventos(notas: Record<string, { texto?: string; color?: string; done?: boolean }>): Promise<SaveResult> {
   const sinPermiso = await errorPermisoNotas('operar')

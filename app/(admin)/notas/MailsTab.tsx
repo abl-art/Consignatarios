@@ -23,7 +23,12 @@ import {
   type AdjuntoInfo,
   type Contacto,
 } from '@/lib/actions/gmail'
+import BorradoresMail from './BorradoresMail'
+import { Estado } from './EditorNota'
+import { enviarBorrador, guardarBorrador, listarBorradores } from '@/lib/actions/mail-borradores'
+import { ColaGuardado, sinExcepcion, type EstadoGuardado } from '@/lib/cola-guardado'
 import type { AdjuntoNuevo } from '@/lib/gmail-api'
+import type { MailBorrador } from '@/lib/mail-borradores'
 
 const VISTAS: { id: VistaMails; label: string; desc: string }[] = [
   { id: 'inbox', label: 'Bandeja', desc: 'Mails sin leer — al leerlos desaparecen (el buscador rastrea toda la bandeja)' },
@@ -42,6 +47,14 @@ const COLORES = ['#111827', '#dc2626', '#2563eb', '#16a34a', '#E91E7B']
 type ComposeModo =
   | { tipo: 'nuevo' }
   | { tipo: 'responder'; mail: MailDetalle; todos: boolean }
+  | { tipo: 'borrador'; borrador: MailBorrador }
+
+type ContenidoBorrador = Pick<MailBorrador, 'para' | 'asunto' | 'cuerpo'>
+
+const ITEM_VISTA =
+  'shrink-0 md:w-full flex items-center justify-between gap-2 px-3 py-2 text-sm font-medium whitespace-nowrap border-l-2 transition-colors'
+const VISTA_ACTIVA = 'border-magenta-600 text-magenta-600 bg-magenta-50/50'
+const VISTA_INACTIVA = 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'
 
 function fmtFecha(rfc: string): string {
   const d = new Date(rfc)
@@ -105,7 +118,11 @@ function extraerEmails(raw: string): string[] {
     .filter(e => e.includes('@'))
 }
 
-export default function MailsTab({ active }: { active: boolean }) {
+export default function MailsTab({ active, pedido }: {
+  active: boolean
+  /** Boceto recién generado desde una nota, para abrir en el editor. */
+  pedido: { borrador: MailBorrador } | null
+}) {
   const [vista, setVista] = useState<VistaMails>('inbox')
   const [busqueda, setBusqueda] = useState('')
   const [mails, setMails] = useState<MailResumen[]>([])
@@ -146,6 +163,63 @@ export default function MailsTab({ active }: { active: boolean }) {
   const editorRef = useRef<HTMLDivElement>(null)
   const contactosPedidos = useRef(false)
 
+  // Bocetos
+  const [verBorradores, setVerBorradores] = useState(false)
+  const verBorradoresRef = useRef(false)
+  const [borradores, setBorradores] = useState<MailBorrador[]>([])
+  const [cargandoBorradores, setCargandoBorradores] = useState(false)
+  const [estadoBorrador, setEstadoBorrador] = useState<EstadoGuardado | undefined>()
+  // Lo que se ve en el editor del boceto abierto, para guardarlo sin esperar al render
+  const contenidoRef = useRef<ContenidoBorrador>({ para: '', asunto: '', cuerpo: '' })
+  const enviandoRef = useRef(false)
+  const colaRef = useRef<ColaGuardado<ContenidoBorrador> | null>(null)
+  colaRef.current ??= new ColaGuardado<ContenidoBorrador>({
+    guardar: guardarBorrador,
+    alCambiar: (_, estado) => setEstadoBorrador(estado),
+  })
+  const cola = colaRef.current
+
+  const cargarBorradores = useCallback(async (): Promise<MailBorrador[] | null> => {
+    setCargandoBorradores(true)
+    const r = await sinExcepcion(listarBorradores)
+    setCargandoBorradores(false)
+    if (!r.ok) {
+      setError(`No se pudieron cargar los borradores. ${r.error}`)
+      return null
+    }
+    setBorradores(r.borradores)
+    return r.borradores
+  }, [])
+
+  function mostrarBorradores(si: boolean) {
+    verBorradoresRef.current = si
+    setVerBorradores(si)
+  }
+
+  useEffect(() => {
+    if (!pedido) return
+    mostrarBorradores(true)
+    abrirBorrador(pedido.borrador)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pedido])
+
+  useEffect(() => {
+    if (active) void cargarBorradores()
+  }, [active, cargarBorradores])
+
+  useEffect(() => {
+    cola.activa = true
+    const guardarYa = () => cola.enviarTodo()
+    document.addEventListener('visibilitychange', guardarYa)
+    window.addEventListener('online', guardarYa)
+    return () => {
+      document.removeEventListener('visibilitychange', guardarYa)
+      window.removeEventListener('online', guardarYa)
+      cola.activa = false
+      cola.enviarTodo()
+    }
+  }, [cola])
+
   const mostrarAviso = (texto: string) => {
     setAviso(texto)
     setTimeout(() => setAviso(null), 2500)
@@ -184,7 +258,7 @@ export default function MailsTab({ active }: { active: boolean }) {
   }, [])
 
   useEffect(() => {
-    if (active && !cargado && !loading) {
+    if (active && !cargado && !loading && !verBorradoresRef.current) {
       if (!spsListo.current) {
         spsListo.current = true
         archivarSpsAutomatico().catch(() => {})
@@ -199,7 +273,9 @@ export default function MailsTab({ active }: { active: boolean }) {
   useEffect(() => {
     const el = editorRef.current
     if (!compose || !el) return
-    el.innerHTML = compose.tipo === 'responder' ? armarCita(compose.mail) : ''
+    el.innerHTML = compose.tipo === 'responder' ? armarCita(compose.mail) : compose.tipo === 'borrador' ? compose.borrador.cuerpo : ''
+    // Al boceto le falta el destinatario: el cursor va ahí (autoFocus del campo)
+    if (compose.tipo === 'borrador' && !compose.borrador.para) return
     el.focus()
     // Caret al principio, antes de la cita
     const sel = window.getSelection()
@@ -248,6 +324,7 @@ export default function MailsTab({ active }: { active: boolean }) {
   }, [busqueda])
 
   function cambiarVista(v: VistaMails) {
+    mostrarBorradores(false)
     setVista(v)
     setMails([])
     setNextToken(undefined)
@@ -440,9 +517,97 @@ export default function MailsTab({ active }: { active: boolean }) {
     setSugerencias([])
   }
 
+  function abrirBorrador(b: MailBorrador) {
+    cargarContactos()
+    setError(null)
+    contenidoRef.current = { para: b.para, asunto: b.asunto, cuerpo: b.cuerpo }
+    setEstadoBorrador(undefined)
+    setCompose({ tipo: 'borrador', borrador: b })
+    setComposePara(b.para)
+    setComposeCc('')
+    setComposeAsunto(b.asunto)
+    setComposeAdjuntos([])
+    setComposeError(null)
+  }
+
+  // Autoguardado del boceto. En los otros modos no hace nada
+  function anotar(cambio: Partial<ContenidoBorrador>) {
+    if (compose?.tipo !== 'borrador') return
+    contenidoRef.current = { ...contenidoRef.current, ...cambio }
+    // Durante el envío no se guarda: si falla, se retoma con lo último
+    if (!enviandoRef.current) cola.editar(compose.borrador.id, contenidoRef.current)
+  }
+
+  async function cancelarCompose() {
+    if (compose?.tipo !== 'borrador') {
+      cerrarCompose()
+      return
+    }
+    if (enviandoRef.current) return
+    const { id } = compose.borrador
+    if (!(await cola.enviar(id))) {
+      if (!confirm('No se pudo guardar el boceto. ¿Cerrar igual y perder los últimos cambios?')) return
+      void cola.descartar(id)
+    }
+    // La lista en pantalla ya queda con lo último, por si se reabre antes de que llegue la de la base
+    const ultimo = contenidoRef.current
+    setBorradores(prev => prev.map(b => (b.id === id ? { ...b, ...ultimo } : b)))
+    cerrarCompose()
+    void cargarBorradores()
+  }
+
+  async function enviarBoceto(id: string) {
+    // El estado del botón llega tarde para un doble clic: esta marca es inmediata
+    if (enviandoRef.current) return
+    enviandoRef.current = true
+    setComposeEnviando(true)
+    setComposeError(null)
+    try {
+      // Un autoguardado en curso no puede cruzarse con el envío
+      await cola.descartar(id)
+      const { para, asunto, cuerpo } = contenidoRef.current
+      const r = await sinExcepcion(() =>
+        enviarBorrador(id, { para: para.trim().replace(/,\s*$/, ''), asunto: asunto.trim(), cuerpo, adjuntos: composeAdjuntos })
+      )
+      if (r.ok) {
+        cerrarCompose()
+        mostrarAviso('Correo enviado')
+        setBorradores(prev => prev.filter(b => b.id !== id))
+        return
+      }
+      if ('incierto' in r) {
+        cerrarCompose()
+        await cargarBorradores()
+        setAviso(null)
+        setError(r.error)
+        return
+      }
+      if ('corte' in r) {
+        // No se sabe si el pedido llegó: lo dice el estado en la base
+        const lista = await cargarBorradores()
+        const enBase = lista?.find(b => b.id === id)
+        if (lista && enBase?.estado !== 'borrador') {
+          cerrarCompose()
+          if (enBase) setError('Se cortó la conexión durante el envío. Revisá Enviados antes de volver a mandarlo.')
+          else mostrarAviso('Correo enviado')
+          return
+        }
+        setComposeError('Se cortó la conexión y el mail no figura como enviado. Revisá Enviados antes de volver a mandarlo.')
+      } else {
+        setComposeError(r.error)
+      }
+      // Sigue abierto: lo escrito vuelve a la cola de guardado
+      cola.editar(id, contenidoRef.current)
+    } finally {
+      enviandoRef.current = false
+      setComposeEnviando(false)
+    }
+  }
+
   // Autocompletado: filtra contactos por el ultimo destinatario que se escribe
   function actualizarPara(valor: string) {
     setComposePara(valor)
+    anotar({ para: valor })
     const ultimo = valor.split(',').pop()?.trim().toLowerCase() ?? ''
     if (ultimo.length < 2) {
       setSugerencias([])
@@ -458,7 +623,9 @@ export default function MailsTab({ active }: { active: boolean }) {
   function elegirSugerencia(c: Contacto) {
     const partes = composePara.split(',')
     partes[partes.length - 1] = ` ${c.email}`
-    setComposePara(partes.join(',').replace(/^\s+/, '') + ', ')
+    const para = partes.join(',').replace(/^\s+/, '') + ', '
+    setComposePara(para)
+    anotar({ para })
     setSugerencias([])
   }
 
@@ -516,6 +683,10 @@ export default function MailsTab({ active }: { active: boolean }) {
       setComposeError('Completá destinatario y asunto')
       return
     }
+    if (compose?.tipo === 'borrador') {
+      await enviarBoceto(compose.borrador.id)
+      return
+    }
     setComposeEnviando(true)
     setComposeError(null)
     try {
@@ -551,14 +722,26 @@ export default function MailsTab({ active }: { active: boolean }) {
   const esEnviados = VISTAS_ENVIADOS.includes(vista)
 
   return (
-    <div className="flex gap-5 items-start">
-      {/* Sidebar estilo finanzas */}
-      <div className="w-44 shrink-0 border-r border-gray-200 pr-2">
+    <div className="flex flex-col md:flex-row gap-5 items-stretch md:items-start">
+      {/* Sidebar estilo finanzas; en celular, tira horizontal */}
+      <div className="flex md:block overflow-x-auto md:w-44 shrink-0 border-b md:border-b-0 md:border-r border-gray-200 md:pr-2">
         <button
           onClick={abrirComposeNuevo}
-          className="w-full mb-3 px-3 py-2 text-sm font-semibold bg-magenta-600 text-white rounded-lg hover:bg-magenta-700 transition-colors"
+          className="shrink-0 md:w-full mb-3 mr-2 md:mr-0 px-3 py-2 text-sm font-semibold whitespace-nowrap bg-magenta-600 text-white rounded-lg hover:bg-magenta-700 transition-colors"
         >
           + Nuevo correo
+        </button>
+        <button
+          onClick={() => { mostrarBorradores(true); void cargarBorradores() }}
+          title="Bocetos armados desde una nota, sin enviar"
+          className={`${ITEM_VISTA} ${verBorradores ? VISTA_ACTIVA : VISTA_INACTIVA}`}
+        >
+          <span className="truncate">Borradores</span>
+          {borradores.length > 0 && (
+            <span className="shrink-0 min-w-[20px] text-center px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-magenta-100 text-magenta-700">
+              {borradores.length}
+            </span>
+          )}
         </button>
         {VISTAS.map(v => {
           const n = conteos[v.id] ?? 0
@@ -567,11 +750,7 @@ export default function MailsTab({ active }: { active: boolean }) {
               key={v.id}
               onClick={() => cambiarVista(v.id)}
               title={v.desc + (v.id === 'importantes' ? ' — total' : n > 0 ? ' — sin leer' : '')}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm font-medium border-l-2 transition-colors ${
-                vista === v.id
-                  ? 'border-magenta-600 text-magenta-600 bg-magenta-50/50'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:bg-gray-50'
-              }`}
+              className={`${ITEM_VISTA} ${vista === v.id && !verBorradores ? VISTA_ACTIVA : VISTA_INACTIVA}`}
             >
               <span className="truncate">{v.id === 'importantes' ? '★ Importantes' : v.label}</span>
               {n > 0 && (
@@ -590,7 +769,7 @@ export default function MailsTab({ active }: { active: boolean }) {
 
       {/* Contenido */}
       <div className="flex-1 min-w-0">
-        <div className="flex flex-wrap items-center gap-2 mb-3">
+        <div className={`flex-wrap items-center gap-2 mb-3 ${verBorradores ? 'hidden' : 'flex'}`}>
           <input
             type="text"
             value={busqueda}
@@ -625,7 +804,7 @@ export default function MailsTab({ active }: { active: boolean }) {
           )}
         </div>
 
-        <p className="text-xs text-gray-400 mb-3">{vistaActual.desc}</p>
+        <p className="text-xs text-gray-400 mb-3">{verBorradores ? 'Bocetos armados desde una nota. No salen hasta que toques Enviar' : vistaActual.desc}</p>
 
         {aviso && (
           <p className="text-xs text-green-700 bg-green-50 border border-green-200 rounded-lg px-3 py-2 mb-3">{aviso}</p>
@@ -635,6 +814,19 @@ export default function MailsTab({ active }: { active: boolean }) {
           <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2 mb-3">{error}</p>
         )}
 
+        {verBorradores ? (
+          <BorradoresMail
+            borradores={borradores}
+            cargando={cargandoBorradores}
+            onAbrir={abrirBorrador}
+            onCambio={() => {
+              setError(null)
+              return cargarBorradores()
+            }}
+            onVerEnviados={() => cambiarVista('enviados')}
+          />
+        ) : (
+          <>
         {!cargado && loading && <p className="text-sm text-gray-400 py-10 text-center">Cargando mails...</p>}
 
         {cargado && mails.length === 0 && !loading && (
@@ -733,6 +925,8 @@ export default function MailsTab({ active }: { active: boolean }) {
               {loading ? 'Cargando...' : 'Cargar más'}
             </button>
           </div>
+        )}
+          </>
         )}
       </div>
 
@@ -841,9 +1035,16 @@ export default function MailsTab({ active }: { active: boolean }) {
           <div className="bg-white rounded-xl border border-gray-200 shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
             <div className="px-5 py-4 border-b border-gray-200 flex items-center justify-between">
               <h3 className="font-semibold text-gray-900">
-                {compose.tipo === 'nuevo' ? 'Nuevo correo' : compose.todos ? 'Responder a todos' : 'Responder'}
+                {compose.tipo === 'nuevo' ? 'Nuevo correo' : compose.tipo === 'borrador' ? 'Boceto de mail' : compose.todos ? 'Responder a todos' : 'Responder'}
               </h3>
-              <button onClick={cerrarCompose} className="text-xs text-gray-500 hover:text-gray-700">Cancelar</button>
+              <div className="flex items-center gap-3">
+                {compose.tipo === 'borrador' && !composeEnviando && (
+                  <Estado estado={estadoBorrador} onReintentar={() => void cola.enviar(compose.borrador.id)} />
+                )}
+                <button onClick={cancelarCompose} disabled={composeEnviando && compose.tipo === 'borrador'} className="text-xs text-gray-500 hover:text-gray-700">
+                  {compose.tipo === 'borrador' ? 'Cerrar' : 'Cancelar'}
+                </button>
+              </div>
             </div>
             <div className="p-5 space-y-3 overflow-y-auto">
               <div className="relative">
@@ -851,6 +1052,8 @@ export default function MailsTab({ active }: { active: boolean }) {
                   type="text"
                   value={composePara}
                   onChange={e => actualizarPara(e.target.value)}
+                  autoFocus={compose.tipo === 'borrador' && !compose.borrador.para}
+                  aria-label="Para"
                   placeholder="Para (escribí un nombre o email; varios separados por coma)"
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-magenta-400"
                 />
@@ -881,7 +1084,11 @@ export default function MailsTab({ active }: { active: boolean }) {
               <input
                 type="text"
                 value={composeAsunto}
-                onChange={e => setComposeAsunto(e.target.value)}
+                onChange={e => {
+                  setComposeAsunto(e.target.value)
+                  anotar({ asunto: e.target.value })
+                }}
+                aria-label="Asunto"
                 placeholder="Asunto"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:border-magenta-400"
               />
@@ -960,8 +1167,12 @@ export default function MailsTab({ active }: { active: boolean }) {
               <div
                 ref={editorRef}
                 contentEditable
-                className="w-full min-h-[180px] px-3 py-2 border border-t-0 border-gray-200 rounded-b-lg text-sm focus:outline-none focus:border-magenta-400 -mt-3"
-                style={{ marginTop: '-12px' }}
+                role="textbox"
+                aria-multiline="true"
+                aria-label="Texto del mail"
+                onInput={() => anotar({ cuerpo: editorRef.current?.innerHTML ?? '' })}
+                className="texto-rico w-full min-h-[180px] px-3 py-2 border border-t-0 border-gray-200 rounded-b-lg text-sm focus:outline-none focus:border-magenta-400"
+                style={{ marginTop: 0 }}
               />
 
               <div className="flex items-center gap-3 flex-wrap">
@@ -984,13 +1195,23 @@ export default function MailsTab({ active }: { active: boolean }) {
                   </span>
                 ))}
               </div>
+              {compose.tipo === 'borrador' && (
+                <p className="text-xs text-gray-500">El texto se guarda solo. Los adjuntos no se guardan con el boceto: agregalos cuando lo vayas a enviar.</p>
+              )}
+              {compose.tipo === 'borrador' && estadoBorrador?.tipo === 'error' && !composeError && (
+                <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{estadoBorrador.error}</p>
+              )}
               {composeError && (
                 <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{composeError}</p>
               )}
             </div>
             <div className="px-5 py-3 border-t border-gray-200 flex justify-end gap-2">
-              <button onClick={cerrarCompose} className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800">
-                Cancelar
+              <button
+                onClick={cancelarCompose}
+                disabled={composeEnviando && compose.tipo === 'borrador'}
+                className="px-4 py-2 text-sm text-gray-600 hover:text-gray-800 disabled:opacity-50"
+              >
+                {compose.tipo === 'borrador' ? 'Cerrar' : 'Cancelar'}
               </button>
               <button
                 onClick={enviarCompose}

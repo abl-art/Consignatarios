@@ -151,10 +151,10 @@ describe('crearRecordatorio', () => {
   })
 })
 
-describe('notas viejas', () => {
-  it('si falla la lectura no pisa las guardadas', async () => {
+describe('notas de eventos', () => {
+  it('si falla la lectura no pisa lo guardado', async () => {
     falso.fallarUnaVez('flujo_config', 'select')
-    expect((await notas.guardarNotasGuardadas([])).ok).toBe(false)
+    expect((await notas.guardarNotasEventos({})).ok).toBe(false)
     expect(falso.llamadas.filter(l => l.op === 'upsert')).toHaveLength(0)
   })
 })
@@ -171,8 +171,6 @@ describe('permisos', () => {
     ['restaurarNodo', () => arbol.restaurarNodo(id(1))],
     ['crearRecordatorio', () => arbol.crearRecordatorio(id(1), '2099-01-01')],
     ['aplicarTodos', () => notas.aplicarTodos([])],
-    ['guardarNotas', () => notas.guardarNotas('x')],
-    ['guardarNotasGuardadas', () => notas.guardarNotasGuardadas([])],
     ['guardarNotasEventos', () => notas.guardarNotasEventos({})],
     ['ocultarMailApp', () => gmail.ocultarMailApp('x')],
     ['marcarTodosLeidos', () => gmail.marcarTodosLeidos('inbox')],
@@ -205,7 +203,6 @@ describe('permisos', () => {
     expect(await gmail.getContactos()).toEqual({ contactos: [], miEmail: '' })
     expect(await gmail.archivarSpsAutomatico()).toEqual({ archivados: 0 })
     expect(await notas.fetchTodos()).toEqual({})
-    expect(await notas.fetchNotasGuardadas()).toEqual([])
     expect(await notas.fetchNotasEventos()).toEqual({})
     expect(await backlog.getBacklog()).toEqual([])
     expect(falso.llamadas).toHaveLength(0)
