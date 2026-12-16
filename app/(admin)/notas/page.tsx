@@ -1,4 +1,6 @@
 export const dynamic = 'force-dynamic'
+// Redactar un boceto de mail con Claude puede tardar (lib/actions/mail-borradores.ts)
+export const maxDuration = 120
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import NotasClient from './NotasClient'

@@ -3,11 +3,10 @@
 import { randomUUID } from 'crypto'
 import { getGoogleAccessToken } from '@/lib/google'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { armarMime, cuerpoAHtml, enviarMime, gmailFetch, NO_CONECTADO, type AdjuntoNuevo } from '@/lib/gmail-api'
 import { errorPermisoNotas } from '@/lib/notas-permisos'
 import { aplicarOps, diaHabil, hoyArgentina } from '@/lib/todos'
 import { modificarTodos } from '@/lib/todos-server'
-
-const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me'
 
 export type VistaMails = 'inbox' | 'importantes' | 'basecamp' | 'cristian' | 'soporte' | 'pedidos' | 'enviados'
 
@@ -109,16 +108,6 @@ function extraerCuerpo(part: GmailPart): { html: string | null; texto: string | 
   walk(part)
   return { html, texto }
 }
-
-async function gmailFetch(token: string, path: string, init?: RequestInit) {
-  return fetch(`${GMAIL}${path}`, {
-    ...init,
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-  })
-}
-
-const NO_CONECTADO =
-  'Gmail no está autorizado. Reconectá tu cuenta de Google desde Notas (● Google conectado — reconectar) para dar el permiso de lectura.'
 
 // IDs ocultados solo en la app (en Gmail quedan intactos)
 async function getOcultos(): Promise<Set<string>> {
@@ -445,64 +434,6 @@ export async function marcarNoLeido(id: string): Promise<{ ok?: boolean; error?:
   return { ok: true }
 }
 
-export interface AdjuntoNuevo {
-  filename: string
-  mimeType: string
-  base64: string
-}
-
-function armarMime(opts: {
-  para: string
-  cc?: string
-  asunto: string
-  html: string
-  adjuntos: AdjuntoNuevo[]
-  inReplyTo?: string
-}): string {
-  const headers = [`To: ${opts.para}`]
-  if (opts.cc) headers.push(`Cc: ${opts.cc}`)
-  headers.push(`Subject: =?UTF-8?B?${Buffer.from(opts.asunto).toString('base64')}?=`)
-  if (opts.inReplyTo) {
-    headers.push(`In-Reply-To: ${opts.inReplyTo}`)
-    headers.push(`References: ${opts.inReplyTo}`)
-  }
-  headers.push('MIME-Version: 1.0')
-
-  if (opts.adjuntos.length === 0) {
-    return [
-      ...headers,
-      'Content-Type: text/html; charset=UTF-8',
-      'Content-Transfer-Encoding: base64',
-      '',
-      Buffer.from(opts.html).toString('base64'),
-    ].join('\r\n')
-  }
-
-  const boundary = `----gocelular${Date.now()}`
-  const partes = [
-    ...headers,
-    `Content-Type: multipart/mixed; boundary="${boundary}"`,
-    '',
-    `--${boundary}`,
-    'Content-Type: text/html; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-    '',
-    Buffer.from(opts.html).toString('base64'),
-  ]
-  for (const adj of opts.adjuntos) {
-    partes.push(
-      `--${boundary}`,
-      `Content-Type: ${adj.mimeType}; name="${adj.filename}"`,
-      `Content-Disposition: attachment; filename="${adj.filename}"`,
-      'Content-Transfer-Encoding: base64',
-      '',
-      adj.base64
-    )
-  }
-  partes.push(`--${boundary}--`)
-  return partes.join('\r\n')
-}
-
 // Envia un correo nuevo desde la cuenta conectada. El cuerpo es HTML
 // (viene del editor con formato); adjuntos opcionales.
 export async function enviarMailNuevo(input: {
@@ -519,13 +450,10 @@ export async function enviarMailNuevo(input: {
   const token = await getGoogleAccessToken()
   if (!token) return { error: NO_CONECTADO }
 
-  const html = cuerpo.includes('<') ? cuerpo : cuerpo.replace(/\n/g, '<br>')
+  const html = cuerpoAHtml(cuerpo)
   const mime = armarMime({ para, asunto, html, adjuntos })
 
-  const res = await gmailFetch(token, `/messages/send`, {
-    method: 'POST',
-    body: JSON.stringify({ raw: Buffer.from(mime).toString('base64url') }),
-  })
+  const res = await enviarMime(token, mime)
   if (!res.ok) {
     const detail = await res.text()
     return { error: `Gmail respondió ${res.status}: ${detail.slice(0, 150)}` }
@@ -551,13 +479,10 @@ export async function responderMail(input: {
   const token = await getGoogleAccessToken()
   if (!token) return { error: NO_CONECTADO }
 
-  const html = cuerpo.includes('<') ? cuerpo : cuerpo.replace(/\n/g, '<br>')
+  const html = cuerpoAHtml(cuerpo)
   const mime = armarMime({ para, cc, asunto, html, adjuntos, inReplyTo: messageIdHeader || undefined })
 
-  const res = await gmailFetch(token, `/messages/send`, {
-    method: 'POST',
-    body: JSON.stringify({ raw: Buffer.from(mime).toString('base64url'), threadId }),
-  })
+  const res = await enviarMime(token, mime, { threadId })
   if (!res.ok) {
     const detail = await res.text()
     return { error: `Gmail respondió ${res.status}: ${detail.slice(0, 150)}` }

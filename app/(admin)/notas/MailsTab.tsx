@@ -21,9 +21,9 @@ import {
   type MailDetalle,
   type VistaMails,
   type AdjuntoInfo,
-  type AdjuntoNuevo,
   type Contacto,
 } from '@/lib/actions/gmail'
+import type { AdjuntoNuevo } from '@/lib/gmail-api'
 
 const VISTAS: { id: VistaMails; label: string; desc: string }[] = [
   { id: 'inbox', label: 'Bandeja', desc: 'Mails sin leer — al leerlos desaparecen (el buscador rastrea toda la bandeja)' },
