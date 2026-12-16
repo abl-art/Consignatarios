@@ -47,3 +47,50 @@ body {
 .safe-bottom {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+/* Texto con formato de los editores de /notas (notas y mails): Tailwind le
+   saca a las listas, los títulos y los enlaces su aspecto propio. */
+.texto-rico b,
+.texto-rico strong {
+  font-weight: 700;
+}
+.texto-rico i,
+.texto-rico em {
+  font-style: italic;
+}
+.texto-rico u {
+  text-decoration: underline;
+}
+.texto-rico ul,
+.texto-rico ol {
+  margin: 0.25rem 0;
+  padding-left: 1.5rem;
+}
+.texto-rico ul {
+  list-style: disc outside;
+}
+.texto-rico ul ul {
+  list-style-type: circle;
+}
+.texto-rico ol {
+  list-style: decimal outside;
+}
+.texto-rico p {
+  margin: 0 0 0.5rem;
+}
+.texto-rico h1,
+.texto-rico h2,
+.texto-rico h3 {
+  margin: 0.5rem 0 0.25rem;
+  font-weight: 700;
+  font-size: 1.15em;
+}
+.texto-rico a {
+  color: #be185d;
+  text-decoration: underline;
+}
+.texto-rico td,
+.texto-rico th {
+  border: 1px solid #e5e7eb;
+  padding: 0.25rem 0.5rem;
+}

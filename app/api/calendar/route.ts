@@ -1,8 +1,18 @@
 import { NextResponse } from 'next/server'
 import { getAccessToken, eventosDelDia } from '@/lib/calendar-google'
+import { errorPermisoNotas } from '@/lib/notas-permisos'
+
+// El middleware no pasa por /api: el permiso se controla acá.
+async function sinPermiso(nivel: 'ver' | 'operar') {
+  const falla = await errorPermisoNotas(nivel)
+  return falla ? NextResponse.json({ error: falla.error }, { status: 403 }) : null
+}
 
 // GET: eventos del día
 export async function GET(request: Request) {
+  const denegado = await sinPermiso('ver')
+  if (denegado) return denegado
+
   const url = new URL(request.url)
   const fecha = url.searchParams.get('fecha') || new Date().toISOString().slice(0, 10)
 
@@ -20,6 +30,9 @@ export async function GET(request: Request) {
 
 // POST: crear evento
 export async function POST(request: Request) {
+  const denegado = await sinPermiso('operar')
+  if (denegado) return denegado
+
   const accessToken = await getAccessToken()
   if (!accessToken) {
     return NextResponse.json({ error: 'not_connected' }, { status: 401 })
@@ -52,6 +65,9 @@ export async function POST(request: Request) {
 
 // PATCH: modificar evento existente
 export async function PATCH(request: Request) {
+  const denegado = await sinPermiso('operar')
+  if (denegado) return denegado
+
   const accessToken = await getAccessToken()
   if (!accessToken) {
     return NextResponse.json({ error: 'not_connected' }, { status: 401 })

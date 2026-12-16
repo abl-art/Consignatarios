@@ -14,7 +14,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { compararLectura, normalizarScan, textoNovedadDiferencias, mergeEscaneos, esImeiPlausible, armarCambios, aplicarCambios, textoAvisoCambio, MAX_ESCANEOS, type ResultadoControl, type CambioAsn } from '@/lib/asn-control'
 import { enviarNovedadGocelular } from '@/lib/actions/novedades'
 import { enviarMail } from '@/lib/mailer'
-import { crearTareaBacklog } from '@/lib/actions/backlog-operaciones'
+import { crearTareaYAvisar } from '@/lib/backlog-server'
 
 export interface ControlAsn {
   id: number
@@ -348,7 +348,7 @@ async function avisarYamiNucleo(control: {
     return { error: `Los números no cuadran: ${r.faltantes.length} faltante(s) vs ${r.sobrantes.length} sobrante(s)` }
   }
   const { titulo, detalle } = textoAvisoCambio(control.asn_transaccion, pares)
-  const tarea = await crearTareaBacklog(titulo, detalle, 'durante_dia')
+  const tarea = await crearTareaYAvisar(titulo, detalle, 'durante_dia')
   if (tarea.error) return { error: tarea.error }
   const supabase = createAdminClient()
   await supabase.from('asn_controles').update({ aviso_cambio_at: new Date().toISOString() }).eq('id', control.id)

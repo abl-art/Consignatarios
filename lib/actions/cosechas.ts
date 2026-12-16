@@ -14,6 +14,7 @@ import { sqlFiltrosIndicadores } from '@/lib/bloqueo'
 import { resolverFiltro, fetchPDIndicadores, fetchVintageAnalysis, gomarketSincronizado } from './finanzas'
 import { filtrosDeCanal, AVISO_GOMARKET_NO_SINCRONIZADO } from '@/lib/indicadores-canal'
 import { fetchOrderIdsConContracargo } from '@/lib/gocelular'
+import { hoyArgentina } from '@/lib/todos'
 import {
   MAX_ORDENES_COSECHA,
   ESTADOS_TRUSTONIC,
@@ -43,11 +44,6 @@ export interface MetricasCosecha {
   madurez: MadurezCosecha
   cantOrdenes: number // congeladas
   ordenesActivas: number // vivas hoy (badge anuladas = cantOrdenes - ordenesActivas)
-}
-
-/** Fecha ART actual, YYYY-MM-DD — "hoy" para curva/madurez. */
-function hoyArt(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' })
 }
 
 // ---------------------------------------------------------------------------
@@ -312,7 +308,7 @@ export async function fetchMetricasCosechas(ids: string[]): Promise<MetricasCose
   }
 
   const pool = getPool()
-  const hoy = hoyArt()
+  const hoy = hoyArgentina()
   // Pertenencia a contracargo: una sola consulta para todas las cosechas.
   const cbSet = new Set(await fetchOrderIdsConContracargo().catch(() => [] as string[]))
 

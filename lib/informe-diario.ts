@@ -3,6 +3,7 @@
 // vive en lib/actions/informe-diario.ts; acá no hay I/O.
 
 import { DIAS_RIESGO, DIAS_CRITICO, normalizarModelo } from '@/lib/inventario-indicadores'
+import { escaparHtml } from '@/lib/escapar-html'
 import type { VintageRow } from '@/lib/actions/finanzas'
 import type { FlujoDiario } from '@/lib/flujo-canal'
 import { sqlCondicionClientes, CLIENT_IDS_PROPIOS, SQL_SIN_GOMARKET } from '@/lib/client-ids'
@@ -48,7 +49,7 @@ export interface DepositoResumen {
   pendientesRegreso: number
 }
 export interface AgendaHoy {
-  todos: { texto: string; fecha: string; urgente: boolean }[]
+  todos: { texto: string; fecha: string; urgente: boolean }[] | null
   eventos: { titulo: string; horaInicio: string; horaFin: string }[] | null
 }
 export interface DatosInforme {
@@ -312,10 +313,7 @@ export function unificarModelosVendidos(
 
 // ─── Helpers de formato ───────────────────────────────────────────────────
 
-/** Todo texto que venga de datos (modelos, ToDos, eventos de calendar) se escapa. */
-function esc(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
+// Todo texto que venga de datos (modelos, ToDos, eventos de calendar) pasa por escaparHtml
 
 function moneda(n: number): string {
   return '$' + Math.round(n).toLocaleString('es-AR')
@@ -374,7 +372,7 @@ function bloqueVentas(d: DatosInforme): string {
     Terceros: <strong>${v.terceros.ordenes} órdenes</strong> · ${moneda(v.terceros.monto)}
   </p>`
   const filas = v.modelos.map(m => [
-    esc(m.modelo),
+    escaparHtml(m.modelo),
     String(m.unidades),
     m.diasStock === null
       ? `<span style="color:${C.gris};">—</span>`
@@ -508,7 +506,7 @@ function bloqueDeposito(d: DatosInforme): string {
   if (dep.demorados.peores.length > 0) {
     demorados += tabla(
       ['Pedido/Envío', 'Días'],
-      dep.demorados.peores.map(p => [esc(p.ref), `<span style="color:${C.rojo};font-weight:600;">${p.dias}</span>`]),
+      dep.demorados.peores.map(p => [escaparHtml(p.ref), `<span style="color:${C.rojo};font-weight:600;">${p.dias}</span>`]),
       ['left', 'right']
     )
   }
@@ -519,13 +517,15 @@ function bloqueAgenda(d: DatosInforme): string {
   if (!d.agenda) return tarjeta('Agenda de hoy', fallback('No disponible.'))
   const a = d.agenda
   let cuerpo = ''
-  if (a.todos.length === 0) {
+  if (a.todos === null) {
+    cuerpo += fallback('No se pudieron leer los ToDos.')
+  } else if (a.todos.length === 0) {
     cuerpo += fallback('Sin ToDos pendientes.')
   } else {
     cuerpo += tabla(
       ['ToDo', 'Fecha'],
       a.todos.map(t => [
-        t.urgente ? `<strong style="color:${C.rojo};">${esc(t.texto)}</strong>` : esc(t.texto),
+        t.urgente ? `<strong style="color:${C.rojo};">${escaparHtml(t.texto)}</strong>` : escaparHtml(t.texto),
         fechaCorta(t.fecha),
       ]),
       ['left', 'right']
@@ -539,7 +539,7 @@ function bloqueAgenda(d: DatosInforme): string {
     cuerpo += `<p style="margin:10px 0 4px;font-size:12px;font-weight:600;color:${C.texto};">Calendario</p>`
     cuerpo += tabla(
       ['Evento', 'Horario'],
-      a.eventos.map(e => [esc(e.titulo), `${esc(e.horaInicio)}–${esc(e.horaFin)}`]),
+      a.eventos.map(e => [escaparHtml(e.titulo), `${escaparHtml(e.horaInicio)}–${escaparHtml(e.horaFin)}`]),
       ['left', 'right']
     )
   }

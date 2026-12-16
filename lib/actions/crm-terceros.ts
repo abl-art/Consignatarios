@@ -6,6 +6,8 @@ import { getPool } from '@/lib/db-pool'
 import { CLIENT_IDS_NUESTROS } from '@/lib/client-ids'
 import { revalidatePath } from 'next/cache'
 import { diaHabilSiguiente } from '@/lib/utils'
+import { aplicarOps, type Todo } from '@/lib/todos'
+import { modificarTodos } from '@/lib/todos-server'
 import { nombreMerchant, type StoreNombreRow } from '@/lib/merchant-nombre'
 
 export interface Prospecto {
@@ -150,28 +152,18 @@ export async function actualizarAsignado(id: string, asignado: string): Promise<
 }
 
 async function crearSeguimiento(nombre: string) {
-  const sb = createAdminClient()
   const futuro = new Date()
   futuro.setDate(futuro.getDate() + 7)
   const fecha = diaHabilSiguiente(futuro.getFullYear(), futuro.getMonth(), futuro.getDate())
 
-  const { data } = await sb.from('flujo_config').select('value').eq('key', 'app_todos').single()
-  const todos: Record<string, { id: string; text: string; done: boolean; prioridad?: string }[]> = data?.value ? JSON.parse(data.value) : {}
-
-  const items = todos[fecha] ?? []
-  items.push({
+  const item: Todo = {
     id: Date.now().toString(),
     text: `Seguimiento prospecto: ${nombre}`,
     done: false,
     prioridad: 'negrita',
-  })
-  todos[fecha] = items
-
-  await sb.from('flujo_config').upsert({
-    key: 'app_todos',
-    value: JSON.stringify(todos),
-    updated_at: new Date().toISOString(),
-  })
+  }
+  const res = await modificarTodos(todos => aplicarOps(todos, [{ t: 'add', fecha, item }]))
+  if (!res.ok) console.error('[crm] no se pudo agendar el seguimiento:', res.error)
 }
 
 export async function moverProspecto(id: string, nuevoEstado: 'prospecto' | 'propuesta' | 'ganado' | 'perdido'): Promise<{ ok: true } | { error: string }> {

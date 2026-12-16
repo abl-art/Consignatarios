@@ -16,6 +16,7 @@ import type { MerchantTercero } from '@/lib/actions/finanzas'
 import { getOpcionesCosechas, previewCosecha, crearCosecha } from '@/lib/actions/cosechas'
 import { ESTADOS_TRUSTONIC, MAX_ORDENES_COSECHA, validarDefCosecha } from '@/lib/cosechas'
 import type { Cosecha, DefCosecha, GrupoModelo } from '@/lib/cosechas'
+import { hoyArgentina } from '@/lib/todos'
 import { formatearMoneda } from '@/lib/utils'
 import { filtrosDeCanal, mostrarAvisoGomarket } from '@/lib/indicadores-canal'
 
@@ -33,11 +34,6 @@ const LABELS_TRUSTONIC: Record<string, string> = {
 function formatFecha(fecha: string | null): string {
   if (!fecha) return '—'
   return new Date(fecha + 'T00:00:00').toLocaleDateString('es-AR')
-}
-
-/** Fecha ART actual, YYYY-MM-DD — misma zona que usa el server para "hoy". */
-function hoyArt(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' })
 }
 
 interface Props {
@@ -194,7 +190,7 @@ export default function CosechaForm({ merchants, onCreada, nombresExistentes, go
   // Rango abierto: si incluye "hoy", la membresía se congela igual al crear
   // (resolverMiembros corre una sola vez) y las ventas posteriores a la
   // creación nunca van a entrar — solo aviso, no bloquea.
-  const rangoAbierto = fechaHasta.trim() !== '' && fechaHasta >= hoyArt()
+  const rangoAbierto = fechaHasta.trim() !== '' && fechaHasta >= hoyArgentina()
 
   const sinSincronizar = mostrarAvisoGomarket(canal, gomarketSincronizado)
 
