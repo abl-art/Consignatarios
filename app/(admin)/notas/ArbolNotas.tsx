@@ -5,7 +5,14 @@ import Dialogo, { BOTON_SECUNDARIO, CAJA_ERROR, useEnvio } from './Dialogo'
 import type { EstadoGuardado } from '@/lib/cola-guardado'
 import { ancestros, armarArbol, descendientes, MAX_NIVELES, puedeMover, rutaDe, type Nodo, type NodoArbol } from '@/lib/notas-arbol'
 
-const LS_ABIERTOS = 'notas_arbol_abiertos'
+// Un color por nivel, para ubicarse de un vistazo (índice = nivel - 1)
+const COLORES_NIVEL = [
+  { texto: 'text-violet-700', punto: 'bg-violet-500', elegida: 'bg-violet-100', hover: 'hover:bg-violet-50' },
+  { texto: 'text-blue-700', punto: 'bg-blue-500', elegida: 'bg-blue-100', hover: 'hover:bg-blue-50' },
+  { texto: 'text-emerald-700', punto: 'bg-emerald-500', elegida: 'bg-emerald-100', hover: 'hover:bg-emerald-50' },
+  { texto: 'text-amber-700', punto: 'bg-amber-500', elegida: 'bg-amber-100', hover: 'hover:bg-amber-50' },
+  { texto: 'text-rose-700', punto: 'bg-rose-500', elegida: 'bg-rose-100', hover: 'hover:bg-rose-50' },
+]
 const ALTO_MENU = 130
 
 type Resultado = Promise<string | null>
@@ -26,17 +33,8 @@ function visibles(ramas: NodoArbol[], abiertos: Set<string>): NodoArbol[] {
   return ramas.flatMap(n => [n, ...(abiertos.has(n.id) ? visibles(n.hijos, abiertos) : [])])
 }
 
-function leerAbiertos(): Set<string> {
-  try {
-    const ids = JSON.parse(localStorage.getItem(LS_ABIERTOS) ?? '[]')
-    return new Set(Array.isArray(ids) ? ids : [])
-  } catch {
-    return new Set()
-  }
-}
-
 export default function ArbolNotas({ nodos, seleccion, estados, onSeleccionar, onCrear, onRenombrar, onMover, onEliminar }: Props) {
-  const [abiertos, setAbiertos] = useState<Set<string>>(leerAbiertos)
+  const [abiertos, setAbiertos] = useState<Set<string>>(new Set())
   const [creandoEn, setCreandoEn] = useState<{ parentId: string | null } | null>(null)
   const [renombrando, setRenombrando] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ id: string; top: number; left: number } | null>(null)
@@ -49,10 +47,6 @@ export default function ArbolNotas({ nodos, seleccion, estados, onSeleccionar, o
   // Una sola fila entra en el orden de tabulación; las flechas mueven el resto
   const activa = filas.find(n => n.id === foco)?.id ?? filas.find(n => n.id === seleccion)?.id ?? filas[0]?.id
 
-  useEffect(() => {
-    try { localStorage.setItem(LS_ABIERTOS, JSON.stringify(Array.from(abiertos))) } catch { /* sin acceso */ }
-  }, [abiertos])
-
   function expandir(ids: string[]) {
     setAbiertos(prev => (ids.every(id => prev.has(id)) ? prev : new Set([...Array.from(prev), ...ids])))
   }
@@ -64,10 +58,13 @@ export default function ArbolNotas({ nodos, seleccion, estados, onSeleccionar, o
     if (clavePadres) expandir(clavePadres.split(','))
   }, [seleccion, clavePadres])
 
+  /** Abre de a un nivel: las subpestañas de adentro quedan cerradas. */
   function alternar(id: string) {
+    const rama = descendientes(nodos, id)
     setAbiertos(prev => {
       const s = new Set(prev)
       if (!s.delete(id)) s.add(id)
+      rama.forEach(hijo => s.delete(hijo))
       return s
     })
   }
@@ -143,6 +140,7 @@ export default function ArbolNotas({ nodos, seleccion, estados, onSeleccionar, o
           const elegida = n.id === seleccion
           const abierto = abiertos.has(n.id)
           const tab = n.id === activa ? 0 : -1
+          const color = COLORES_NIVEL[n.nivel - 1]
           return (
             <div key={n.id} role="none">
               {renombrando === n.id ? (
@@ -168,8 +166,8 @@ export default function ArbolNotas({ nodos, seleccion, estados, onSeleccionar, o
                   onClick={() => onSeleccionar(n.id)}
                   style={{ paddingLeft: (n.nivel - 1) * 16 }}
                   className={`group flex items-center rounded-lg cursor-pointer text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-magenta-400 ${
-                    elegida ? 'bg-magenta-50 text-magenta-700 font-semibold' : 'text-gray-700 hover:bg-gray-50'
-                  }`}
+                    elegida ? `${color.elegida} font-semibold` : color.hover
+                  } ${color.texto}`}
                 >
                   {n.hijos.length > 0 ? (
                     <button
@@ -186,6 +184,7 @@ export default function ArbolNotas({ nodos, seleccion, estados, onSeleccionar, o
                   ) : (
                     <span className="shrink-0 w-7" />
                   )}
+                  <span className={`shrink-0 w-2 h-2 mr-2 rounded-full ${color.punto}`} aria-hidden="true" />
                   <span className="flex-1 min-w-0 truncate py-1.5" title={n.titulo}>{n.titulo}</span>
                   {estados[n.id]?.tipo === 'error' && (
                     <span className="shrink-0 text-red-600 text-xs px-1" title="Tiene texto sin guardar">●</span>
