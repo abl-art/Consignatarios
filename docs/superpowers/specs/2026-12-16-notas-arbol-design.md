@@ -1,6 +1,6 @@
 # Notas en árbol, recordatorios y bocetos de mail (/notas)
 
-Estado: propuesto, pendiente de aprobación de Emiliano. Rama `feat/notas-arbol`.
+Estado: aprobado por Emiliano el 16/12/2026. Rama `feat/notas-arbol`.
 
 ## Problema
 
@@ -37,7 +37,7 @@ Pestañas: `ToDo | Backlog Operaciones | Notas | Mails`
 ```
 +-- Notas --------------+---------------------------------------------+
 | [+ Nueva pestaña]     | Compras > Samsung > Negociación             |
-| v Compras             | [Título]             N I S    ● Guardado    |
+| v Compras             | [Título]             N I S •  ● Guardado    |
 |   v Samsung        +  | [Agregar recordatorio] [Mandar mail]        |
 |     * Negociación  +  |---------------------------------------------|
 |   > Motorola       +  | texto de la nota                            |
@@ -48,8 +48,9 @@ Pestañas: `ToDo | Backlog Operaciones | Notas | Mails`
 - Cada nodo es a la vez pestaña y nota. El `+` crea una subpestaña y no aparece en el nivel 5.
 - Menú por nodo: renombrar, mover a otra pestaña, eliminar. Eliminar avisa cuántas subpestañas incluye y ofrece Deshacer.
 - Guardado automático un segundo después de escribir, al cambiar de nota y al salir.
+- **Formato:** negrita, cursiva, subrayado y viñetas. Hoy los botones fallan porque al hacer clic el editor pierde la selección; se corrige y cada botón queda marcado cuando el formato está activo. Las viñetas necesitan estilo propio porque Tailwind las oculta.
 - En celular se ve el árbol o la nota, con botón para volver.
-- **Agregar recordatorio:** modal con texto (la selección o el título) y fecha desde hoy. ToDo solo muestra lunes a viernes, así que sábado y domingo pasan al lunes y el modal lo avisa. ToDo se refresca al crearlo.
+- **Agregar recordatorio:** solo se elige la fecha, desde hoy. El texto es la ruta de la nota en el árbol: `Compras > Samsung > Negociación`. ToDo solo muestra lunes a viernes, así que sábado y domingo pasan al lunes y el selector lo avisa. ToDo se refresca al crearlo.
 - **Vencidos:** un recordatorio sin tildar de días anteriores se ve en una línea "Vencidos" arriba de ToDo. Solo recordatorios, no tareas viejas.
 - **Mandar mail:** indicación opcional ("pedile precio para 200 unidades"), genera el boceto y abre Mails > Borradores con el editor listo. El destinatario lo completa Emiliano. Cerrar conserva el boceto. El editor de Mails suma un modo `borrador` con autoguardado.
 
