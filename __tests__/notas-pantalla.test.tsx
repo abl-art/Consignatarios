@@ -50,7 +50,7 @@ function escribir(html: string) {
 const volverALaPestana = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
 
 describe('árbol', () => {
-  it('se recorre con el teclado, recuerda lo abierto y no deja crear un sexto nivel', async () => {
+  it('se recorre con el teclado, abre de a un nivel y no deja crear un sexto', async () => {
     await abrirNotas()
     expect(screen.getAllByRole('treeitem')).toHaveLength(2)
     for (const n of ['N1', 'N2', 'N3', 'N4']) {
@@ -61,9 +61,11 @@ describe('árbol', () => {
     expect(item('N5').getAttribute('aria-level')).toBe('5')
     expect(screen.queryByRole('button', { name: 'Agregar subpestaña en N5' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Agregar subpestaña en N4' })).toBeInTheDocument()
-    cleanup()
-    await abrirNotas()
-    expect(screen.getAllByRole('treeitem')).toHaveLength(6)
+    // Cerrar y volver a abrir muestra solo el nivel siguiente
+    fireEvent.click(screen.getByRole('button', { name: 'Contraer N1' }))
+    expect(screen.getAllByRole('treeitem')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Expandir N1' }))
+    expect(screen.getAllByRole('treeitem').map(i => i.getAttribute('aria-label'))).toEqual(['N1', 'N2', 'Otra'])
   })
 
   it('mover ofrece solo destinos válidos', async () => {
