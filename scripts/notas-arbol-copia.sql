@@ -7,7 +7,7 @@
 -- como están en el árbol, para resolver a mano. Sin filas = sin conflictos.
 --
 -- legacy_hash es la huella de título y contenido al copiar: dice si la nota
--- vieja cambió después, y si el nodo sigue igual (un cambio de título no sube version).
+-- vieja cambió después y si el nodo sigue igual.
 with guardadas as (
   select n.nota, n.pos,
          coalesce(nullif(n.nota ->> 'id', ''), 'sin-id-' || md5(n.nota::text)) as id
@@ -43,17 +43,20 @@ legacy as (
 estado as (
   select l.*, n.id as nodo_id, n.titulo as titulo_arbol, n.eliminado_at,
          l.hash is distinct from n.legacy_hash as cambio_vieja,
-         n.version = 1 and n.eliminado_at is null
+         n.eliminado_at is null
            and md5(n.titulo || chr(1) || n.contenido) is not distinct from n.legacy_hash as nodo_intacto
   from legacy l left join notas_nodos n on n.legacy_id = l.legacy_id
 ),
 actualizadas as (
   update notas_nodos n
-  set titulo = e.titulo, contenido = e.contenido, legacy_hash = e.hash, updated_at = now()
+  set titulo = e.titulo, contenido = e.contenido, legacy_hash = e.hash,
+      version = n.version + 1, -- quien la tenga abierta no pisa el cambio
+      updated_at = now()
   from estado e
   where n.id = e.nodo_id and e.cambio_vieja and e.nodo_intacto
     -- Se repite sobre la fila viva, por si alguien la editó mientras corría
-    and n.version = 1 and n.eliminado_at is null
+    and n.eliminado_at is null
+    and md5(n.titulo || chr(1) || n.contenido) = n.legacy_hash
 ),
 insertadas as (
   insert into notas_nodos (titulo, contenido, orden, legacy_id, legacy_hash)

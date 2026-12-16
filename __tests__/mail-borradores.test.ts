@@ -129,6 +129,10 @@ describe('enviarBorrador', () => {
     fetchMock.mockResolvedValue(new Response('', { status: 503 }))
     expect(await acc.enviarBorrador(ID, envio)).toMatchObject({ ok: false, incierto: true })
     expect(borrador().estado).toBe('enviando')
+    // Recién enviado puede seguir en curso: no se libera hasta los dos minutos
+    expect((await acc.liberarBorrador(ID)).ok).toBe(false)
+    expect(borrador().estado).toBe('enviando')
+    borrador().updated_at = new Date(Date.now() - 121_000).toISOString()
     expect(await acc.liberarBorrador(ID)).toEqual({ ok: true })
     expect(borrador().estado).toBe('borrador')
     fetchMock.mockRejectedValue(new TypeError('fetch failed'))

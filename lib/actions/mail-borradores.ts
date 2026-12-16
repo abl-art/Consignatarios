@@ -11,12 +11,15 @@ import { htmlATexto, sanearHtml } from '@/lib/notas-html'
 import { textoDeClaude } from '@/lib/reclutamiento'
 
 const COLUMNAS = 'id, nodo_id, para, asunto, cuerpo, estado, updated_at'
+const NO_PENDIENTE = 'Ese boceto no está pendiente de envío.'
 const NO_EDITABLE = 'Este boceto ya se envió, se está enviando o se eliminó.'
 const MAX_NOTA = 100_000
 const MAX_INDICACION = 2_000
 // Con un reintento del SDK entra en el maxDuration de la página (120 s)
 const TIMEOUT_CLAUDE = 50_000
 const TIMEOUT_GMAIL = 30_000
+// Pasado este tiempo ningún envío sigue en curso (maxDuration de la página)
+const ESPERA_LIBERAR = 120_000
 
 type Contenido = { para: string; asunto: string; cuerpo: string }
 
@@ -199,7 +202,19 @@ export async function enviarBorrador(
 
 /** Vuelve a dejar editable un boceto que quedó en 'enviando' y no había salido. */
 export async function liberarBorrador(id: string): Promise<R> {
-  return accionNotas('operar', async () =>
-    (await cambiar(id, 'enviando', { estado: 'borrador' })) ? { ok: true } : { ok: false, error: 'Ese boceto no está pendiente de envío.' },
-  )
+  return accionNotas('operar', async () => {
+    if (!esUuid(id)) return { ok: false, error: NO_PENDIENTE }
+    const { data, error } = await createAdminClient()
+      .from('notas_mail_borradores')
+      .select('updated_at')
+      .eq('id', id)
+      .eq('estado', 'enviando')
+      .maybeSingle()
+    if (error) throw error
+    if (!data) return { ok: false, error: NO_PENDIENTE }
+    if (Date.now() - new Date(data.updated_at).getTime() < ESPERA_LIBERAR) {
+      return { ok: false, error: 'El envío puede seguir en curso. Esperá dos minutos y revisá Enviados.' }
+    }
+    return (await cambiar(id, 'enviando', { estado: 'borrador' })) ? { ok: true } : { ok: false, error: NO_PENDIENTE }
+  })
 }
