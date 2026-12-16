@@ -9,6 +9,7 @@ create table if not exists notas_nodos (
   orden int not null default 0,
   version int not null default 1,
   legacy_id text unique,
+  legacy_hash text, -- huella de la nota vieja al copiarla (solo la usa la copia)
   eliminado_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
