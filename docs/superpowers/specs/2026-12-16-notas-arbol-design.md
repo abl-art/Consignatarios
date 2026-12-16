@@ -56,7 +56,7 @@ Pestañas: `ToDo | Backlog Operaciones | Notas | Mails`
 
 ## Datos
 
-`notas_nodos`: `id`, `parent_id`, `titulo`, `contenido` (HTML), `orden`, `version`, `legacy_id` (único), `eliminado_at`, `created_at`, `updated_at`.
+`notas_nodos`: `id`, `parent_id`, `titulo`, `contenido` (HTML), `orden`, `version`, `legacy_id` (único), `legacy_hash` (huella de la nota vieja, para detectar conflictos al copiar), `eliminado_at`, `created_at`, `updated_at`.
 
 - Un trigger rechaza más de 5 niveles y ciclos, también al mover una rama completa.
 - Eliminar marca solo el nodo; sus descendientes dejan de verse por no tener un padre visible.

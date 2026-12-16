@@ -23,7 +23,7 @@ export async function modificarTodos(fn: (todos: TodosPorFecha) => TodosPorFecha
         .select('value, updated_at')
         .eq('key', KEY)
         .maybeSingle()
-      if (error) return { ok: false, error: error.message }
+      if (error) throw error
 
       const leido = fila?.value ? JSON.parse(fila.value) : {}
       // Formato viejo: una lista suelta, que la pantalla ya trataba como vacía
@@ -37,7 +37,7 @@ export async function modificarTodos(fn: (todos: TodosPorFecha) => TodosPorFecha
       if (!fila) {
         const { error: errorAlta } = await sb.from('flujo_config').insert({ key: KEY, value, updated_at })
         if (!errorAlta) return { ok: true, todos: nuevos }
-        if (errorAlta.code !== '23505') return { ok: false, error: errorAlta.message }
+        if (errorAlta.code !== '23505') throw errorAlta
         continue // otro la creó recién: releer
       }
 
@@ -45,11 +45,12 @@ export async function modificarTodos(fn: (todos: TodosPorFecha) => TodosPorFecha
       const { data: guardadas, error: errorGuardar } = await (
         fila.updated_at === null ? guardar.is('updated_at', null) : guardar.eq('updated_at', fila.updated_at)
       ).select('key')
-      if (errorGuardar) return { ok: false, error: errorGuardar.message }
+      if (errorGuardar) throw errorGuardar
       if (guardadas?.length) return { ok: true, todos: nuevos }
     }
     return { ok: false, error: 'Otro dispositivo está guardando al mismo tiempo. Probá de nuevo.' }
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : 'Error desconocido' }
+    console.error('[todos] error guardando', e)
+    return { ok: false, error: 'No se pudieron guardar los ToDo. Probá de nuevo.' }
   }
 }

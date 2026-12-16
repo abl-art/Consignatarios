@@ -3,6 +3,7 @@
 import { randomUUID } from 'crypto'
 import { getGoogleAccessToken } from '@/lib/google'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { errorPermisoNotas } from '@/lib/notas-permisos'
 import { aplicarOps, diaHabil, hoyArgentina } from '@/lib/todos'
 import { modificarTodos } from '@/lib/todos-server'
 
@@ -133,6 +134,8 @@ async function getOcultos(): Promise<Set<string>> {
 
 // Oculta el mail solo en esta seccion — no toca nada en Gmail
 export async function ocultarMailApp(id: string): Promise<{ ok?: boolean; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('operar')
+  if (sinPermiso) return { error: sinPermiso }
   const sb = createAdminClient()
   const ocultos = Array.from(await getOcultos())
   ocultos.push(id)
@@ -178,6 +181,7 @@ function buildQuery(vista: VistaMails, busqueda?: string): string {
 // Conteo por vista para el sidebar: no leidos en cada una, salvo
 // Importantes que cuenta el total (leidos o no)
 export async function getConteosVistas(): Promise<Record<string, number>> {
+  if (await errorPermisoNotas('ver')) return {}
   const token = await getGoogleAccessToken()
   if (!token) return {}
 
@@ -206,6 +210,8 @@ export async function getConteosVistas(): Promise<Record<string, number>> {
 
 // Marca como leidos todos los no leidos de la vista (hasta 500)
 export async function marcarTodosLeidos(vista: VistaMails): Promise<{ ok?: boolean; marcados?: number; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('operar')
+  if (sinPermiso) return { error: sinPermiso }
   const token = await getGoogleAccessToken()
   if (!token) return { error: NO_CONECTADO }
 
@@ -238,6 +244,7 @@ export async function marcarTodosLeidos(vista: VistaMails): Promise<{ ok?: boole
 // Archiva en Gmail los cierres de lote SPS de Payway (no sirven).
 // Se dispara al abrir la bandeja; batchModify saca la etiqueta INBOX.
 export async function archivarSpsAutomatico(): Promise<{ archivados: number }> {
+  if (await errorPermisoNotas('operar')) return { archivados: 0 }
   const token = await getGoogleAccessToken()
   if (!token) return { archivados: 0 }
   const params = new URLSearchParams({ maxResults: '100', q: `in:inbox ${SPS_QUERY}` })
@@ -261,6 +268,8 @@ export async function listarMails(input?: {
   nextPageToken?: string
   error?: string
 }> {
+  const sinPermiso = await errorPermisoNotas('ver')
+  if (sinPermiso) return { error: sinPermiso }
   const vista = input?.vista ?? 'inbox'
   const token = await getGoogleAccessToken()
   if (!token) return { error: NO_CONECTADO }
@@ -315,6 +324,8 @@ export async function listarMails(input?: {
 }
 
 export async function leerMail(id: string): Promise<{ mail?: MailDetalle; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('ver')
+  if (sinPermiso) return { error: sinPermiso }
   const token = await getGoogleAccessToken()
   if (!token) return { error: NO_CONECTADO }
 
@@ -325,11 +336,13 @@ export async function leerMail(id: string): Promise<{ mail?: MailDetalle; error?
   const { nombre, email } = parseFrom(header(headers, 'From'))
   const { html, texto } = extraerCuerpo(msg.payload ?? {})
 
-  // Marcar como leído al abrirlo
-  await gmailFetch(token, `/messages/${id}/modify`, {
-    method: 'POST',
-    body: JSON.stringify({ removeLabelIds: ['UNREAD'] }),
-  })
+  // Marcar como leído al abrirlo (modifica la casilla: solo quien puede operar)
+  if (!(await errorPermisoNotas('operar'))) {
+    await gmailFetch(token, `/messages/${id}/modify`, {
+      method: 'POST',
+      body: JSON.stringify({ removeLabelIds: ['UNREAD'] }),
+    })
+  }
 
   return {
     mail: {
@@ -354,6 +367,8 @@ export async function descargarAdjunto(
   mensajeId: string,
   attachmentId: string
 ): Promise<{ base64?: string; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('ver')
+  if (sinPermiso) return { error: sinPermiso }
   const token = await getGoogleAccessToken()
   if (!token) return { error: NO_CONECTADO }
   const res = await gmailFetch(token, `/messages/${mensajeId}/attachments/${attachmentId}`)
@@ -365,6 +380,8 @@ export async function descargarAdjunto(
 
 // A papelera (recuperable 30 días) — nunca borrado permanente
 export async function eliminarMail(id: string): Promise<{ ok?: boolean; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('operar')
+  if (sinPermiso) return { error: sinPermiso }
   const token = await getGoogleAccessToken()
   if (!token) return { error: NO_CONECTADO }
   const res = await gmailFetch(token, `/messages/${id}/trash`, { method: 'POST' })
@@ -374,6 +391,8 @@ export async function eliminarMail(id: string): Promise<{ ok?: boolean; error?: 
 
 // Saca de la bandeja de entrada sin borrar
 export async function archivarMail(id: string): Promise<{ ok?: boolean; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('operar')
+  if (sinPermiso) return { error: sinPermiso }
   const token = await getGoogleAccessToken()
   if (!token) return { error: NO_CONECTADO }
   const res = await gmailFetch(token, `/messages/${id}/modify`, {
@@ -386,6 +405,8 @@ export async function archivarMail(id: string): Promise<{ ok?: boolean; error?: 
 
 // Destaca y marca importante en Gmail
 export async function marcarImportante(id: string): Promise<{ ok?: boolean; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('operar')
+  if (sinPermiso) return { error: sinPermiso }
   const token = await getGoogleAccessToken()
   if (!token) return { error: NO_CONECTADO }
   const res = await gmailFetch(token, `/messages/${id}/modify`, {
@@ -398,6 +419,8 @@ export async function marcarImportante(id: string): Promise<{ ok?: boolean; erro
 
 // Quita la estrella (sale de la pestana Importantes)
 export async function quitarImportante(id: string): Promise<{ ok?: boolean; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('operar')
+  if (sinPermiso) return { error: sinPermiso }
   const token = await getGoogleAccessToken()
   if (!token) return { error: NO_CONECTADO }
   const res = await gmailFetch(token, `/messages/${id}/modify`, {
@@ -410,6 +433,8 @@ export async function quitarImportante(id: string): Promise<{ ok?: boolean; erro
 
 // Vuelve a marcar como no leido (reaparece en la bandeja)
 export async function marcarNoLeido(id: string): Promise<{ ok?: boolean; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('operar')
+  if (sinPermiso) return { error: sinPermiso }
   const token = await getGoogleAccessToken()
   if (!token) return { error: NO_CONECTADO }
   const res = await gmailFetch(token, `/messages/${id}/modify`, {
@@ -486,6 +511,8 @@ export async function enviarMailNuevo(input: {
   cuerpo: string
   adjuntos?: AdjuntoNuevo[]
 }): Promise<{ ok?: boolean; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('operar')
+  if (sinPermiso) return { error: sinPermiso }
   const { para, asunto, cuerpo, adjuntos = [] } = input
   if (!para.includes('@')) return { error: 'Destinatario inválido' }
 
@@ -516,6 +543,8 @@ export async function responderMail(input: {
   cuerpo: string
   adjuntos?: AdjuntoNuevo[]
 }): Promise<{ ok?: boolean; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('operar')
+  if (sinPermiso) return { error: sinPermiso }
   const { threadId, messageIdHeader, para, cc, asunto, cuerpo, adjuntos = [] } = input
   if (!para.includes('@')) return { error: 'Destinatario inválido' }
 
@@ -544,6 +573,7 @@ export interface Contacto {
 // Contactos derivados del propio historial (destinatarios de enviados y
 // remitentes del inbox) — sin pedir permisos extra de Google. Cache 24h.
 export async function getContactos(): Promise<{ contactos: Contacto[]; miEmail: string }> {
+  if (await errorPermisoNotas('ver')) return { contactos: [], miEmail: '' }
   const sb = createAdminClient()
   const CACHE_KEY = 'gmail_contactos_cache'
 
@@ -620,6 +650,8 @@ export async function getContactos(): Promise<{ contactos: Contacto[]; miEmail: 
 
 // Crea un pendiente en el ToDo de hoy (o del lunes si es fin de semana)
 export async function pasarAPendiente(texto: string): Promise<{ ok?: boolean; error?: string }> {
+  const sinPermiso = await errorPermisoNotas('operar')
+  if (sinPermiso) return { error: sinPermiso }
   if (!texto.trim()) return { error: 'Texto vacío' }
   const fecha = diaHabil(hoyArgentina())
   const item = { id: randomUUID(), text: texto.trim(), done: false }
