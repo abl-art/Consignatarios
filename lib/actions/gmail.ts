@@ -320,7 +320,10 @@ export async function leerMail(id: string): Promise<{ mail?: MailDetalle; error?
     const token = await getGoogleAccessToken()
     if (!token) return { error: NO_CONECTADO }
 
-    const res = await gmailFetch(token, `/messages/${id}?format=full`)
+    const [res, sinOperar] = await Promise.all([
+      gmailFetch(token, `/messages/${id}?format=full`),
+      errorPermisoNotas('operar'),
+    ])
     if (!res.ok) return { error: `Gmail respondió ${res.status}` }
     const msg = await res.json()
     const headers: GmailHeader[] = msg.payload?.headers ?? []
@@ -328,7 +331,7 @@ export async function leerMail(id: string): Promise<{ mail?: MailDetalle; error?
     const { html, texto } = extraerCuerpo(msg.payload ?? {})
 
     // Marcar como leído al abrirlo (modifica la casilla: solo quien puede operar)
-    if (!(await errorPermisoNotas('operar'))) {
+    if (!sinOperar) {
       await gmailFetch(token, `/messages/${id}/modify`, {
         method: 'POST',
         body: JSON.stringify({ removeLabelIds: ['UNREAD'] }),

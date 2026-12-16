@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const arbol = vi.hoisted(() => ({
-  fetchNodos: vi.fn(), crearNodo: vi.fn(), renombrarNodo: vi.fn(), moverNodo: vi.fn(),
+  fetchNodos: vi.fn(), fetchCambios: vi.fn(), crearNodo: vi.fn(), renombrarNodo: vi.fn(), moverNodo: vi.fn(),
   guardarContenido: vi.fn(), eliminarNodo: vi.fn(), restaurarNodo: vi.fn(), crearRecordatorio: vi.fn(),
 }))
 const todos = vi.hoisted(() => ({ fetchTodos: vi.fn(), aplicarTodos: vi.fn(), fetchNotasEventos: vi.fn(), guardarNotasEventos: vi.fn() }))
@@ -26,6 +26,10 @@ beforeEach(() => {
   document.queryCommandState = () => false
   base = [nodo('N1', null), nodo('N2', 'N1'), nodo('N3', 'N2'), nodo('N4', 'N3'), nodo('N5', 'N4'), nodo('Otra', null, { orden: 2 })]
   arbol.fetchNodos.mockImplementation(async () => ({ ok: true, nodos: structuredClone(base) }))
+  arbol.fetchCambios.mockImplementation(async (conocidas: Record<string, number>) => ({
+    ok: true,
+    nodos: structuredClone(base).map(({ contenido, ...n }) => (conocidas[n.id] === n.version ? n : { ...n, contenido })),
+  }))
   todos.fetchTodos.mockImplementation(async () => ({ ok: true, todos: {} }))
   todos.fetchNotasEventos.mockResolvedValue({ ok: true, eventos: {} })
   todos.guardarNotasEventos.mockResolvedValue({ ok: true })
@@ -136,6 +140,41 @@ describe('guardado de notas', () => {
     expect(editor().innerHTML).toBe('remoto')
   })
 
+  it('al volver a la pestaña pide solo lo que cambió y conserva el resto', async () => {
+    base = [nodo('A', null, { contenido: 'a' }), nodo('B', null, { contenido: 'b', version: 5 })]
+    arbol.guardarContenido.mockImplementation(async (id: string, html: string, version: number) => {
+      base = base.map(n => (n.id === id ? { ...n, contenido: html, version: version + 1 } : n))
+      return { ok: true, version: version + 1 }
+    })
+    await abrirNotas()
+    fireEvent.click(item('A'))
+    escribir('a editada')
+    fireEvent.click(item('B'))
+    await waitFor(() => expect(base[0].version).toBe(2))
+
+    base = base.map(n => (n.id === 'B' ? { ...n, contenido: 'b restaurada', version: 3 } : n)) // menor: se volvió atrás en la base
+    await volverALaPestana()
+    expect(arbol.fetchCambios).toHaveBeenCalledWith({ A: 2, B: 5 })
+    expect(arbol.fetchNodos).toHaveBeenCalledTimes(1)
+    expect(editor().innerHTML).toBe('b restaurada')
+    fireEvent.click(item('A'))
+    expect(editor().innerHTML).toBe('a editada')
+  })
+
+  it('una lectura pedida antes de un guardado no vuelve atrás el texto', async () => {
+    arbol.guardarContenido.mockResolvedValue({ ok: true, version: 3 })
+    base = base.map(n => ({ ...n, version: 2 }))
+    await abrirNotas()
+    fireEvent.click(item('Otra'))
+    let responder: (r: unknown) => void = () => {}
+    arbol.fetchCambios.mockImplementationOnce(() => new Promise(r => { responder = r }))
+    await volverALaPestana()
+    escribir('nuevo')
+    await waitFor(() => expect(screen.getByText(/Guardado/)).toBeInTheDocument(), { timeout: 2000 })
+    await act(async () => { responder({ ok: true, nodos: base.map(n => ({ ...n, contenido: 'viejo' })) }) })
+    expect(editor().innerHTML).toBe('nuevo')
+  })
+
   it('lo que no llegó a guardarse se ofrece recuperar y sobrevive a seguir escribiendo', async () => {
     arbol.guardarContenido.mockRejectedValue(new TypeError('Failed to fetch'))
     await abrirNotas()
@@ -204,6 +243,12 @@ describe('ToDo', () => {
     agregar('nueva')
     expect(textos()).toEqual(['a', 'nueva'])
     await waitFor(() => expect(textos()).toEqual(['a', 'de otro', 'nueva']))
+  })
+
+  it('pide los ToDo primero, sin esperar a otro turno', () => {
+    montar({})
+    expect(todos.fetchTodos).toHaveBeenCalledTimes(1)
+    expect(todos.fetchTodos.mock.invocationCallOrder[0]).toBeLessThan(todos.fetchNotasEventos.mock.invocationCallOrder[0])
   })
 
   it('una falla de lectura no vacía la pantalla', async () => {

@@ -55,6 +55,28 @@ describe('lectura', () => {
   })
 })
 
+describe('fetchCambios', () => {
+  it('manda la estructura completa y el texto solo de lo nuevo o con otra versión', async () => {
+    falso.db.notas_nodos = [1, 2, 3, 4].map(n => fila(n, null, { contenido: `t${n}<script>x</script>`, version: 3 }))
+    buscar(4).eliminado_at = 'x'
+    const r = await arbol.fetchCambios({ [id(1)]: 3, [id(2)]: 9 })
+    expect(r.ok && r.nodos.map(n => [n.id, n.version, n.contenido])).toEqual([[id(1), 3, undefined], [id(2), 3, 't2'], [id(3), 3, 't3']])
+  })
+  it('sin cambios no lee ningún texto, y una falla no parece un árbol vacío', async () => {
+    const conocidas = Object.fromEntries(nodos().map(n => [n.id, 1]))
+    expect((await arbol.fetchCambios(conocidas)).ok).toBe(true)
+    expect(falso.llamadas).toHaveLength(1)
+    falso.fallarUnaVez('notas_nodos', 'select')
+    expect(await arbol.fetchCambios(conocidas)).toMatchObject({ ok: false, pasajero: true })
+  })
+  it('muchas notas van por lotes', async () => {
+    falso.db.notas_nodos = Array.from({ length: 250 }, (_, i) => fila(i + 1, null))
+    const r = await arbol.fetchCambios({})
+    expect(r.ok && r.nodos.length).toBe(250)
+    expect(Math.max(...falso.llamadas.map(l => l.inMax ?? 0))).toBe(100)
+  })
+})
+
 describe('crear, renombrar y mover', () => {
   it('crea al final y limita a 5 niveles', async () => {
     const r = await arbol.crearNodo(null, '  Nueva ')

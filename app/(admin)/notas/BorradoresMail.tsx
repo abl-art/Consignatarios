@@ -3,14 +3,14 @@
 import { useState } from 'react'
 import { eliminarBorrador, liberarBorrador } from '@/lib/actions/mail-borradores'
 import { sinExcepcion } from '@/lib/cola-guardado'
-import type { MailBorrador } from '@/lib/mail-borradores'
+import type { BorradorResumen } from '@/lib/mail-borradores'
 
 const fechaHora = (iso: string) =>
   new Date(iso).toLocaleString('es-AR', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 /** Bocetos sin enviar y los que quedaron a medio enviar. */
 export default function BorradoresMail({ borradores, cargando, onAbrir, onCambio, onVerEnviados }: {
-  borradores: MailBorrador[]
+  borradores: BorradorResumen[]
   cargando: boolean
   onAbrir: (id: string) => Promise<void>
   /** Cambió algo en la base: hay que volver a leer la lista. */

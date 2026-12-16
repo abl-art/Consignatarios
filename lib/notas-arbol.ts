@@ -12,6 +12,9 @@ export interface Nodo {
   version: number
 }
 
+/** Una nota leída de la base. Sin `contenido` cuando es el que la pantalla ya tiene. */
+export type NodoLeido = Omit<Nodo, 'contenido'> & { contenido?: string }
+
 /** Lo que alcanza para ubicar un nodo. */
 type Posicion = Pick<Nodo, 'id' | 'parentId' | 'titulo'>
 

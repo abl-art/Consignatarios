@@ -30,7 +30,7 @@ import { duplicarBorrador, enviarBorrador, guardarBorrador, leerBorrador, listar
 import { ColaGuardado, DEMASIADO_PESADO, pesaDemasiado, sinExcepcion, type EstadoGuardado, type ResultadoGuardado } from '@/lib/cola-guardado'
 import { escaparHtml } from '@/lib/escapar-html'
 import type { AdjuntoNuevo } from '@/lib/gmail-api'
-import type { MailBorrador } from '@/lib/mail-borradores'
+import type { BorradorResumen, MailBorrador } from '@/lib/mail-borradores'
 
 const VISTAS: { id: VistaMails; label: string; desc: string }[] = [
   { id: 'inbox', label: 'Bandeja', desc: 'Mails sin leer — al leerlos desaparecen (el buscador rastrea toda la bandeja)' },
@@ -174,7 +174,7 @@ export default function MailsTab({ active, pedido }: {
   // Bocetos
   const [verBorradores, setVerBorradores] = useState(false)
   const verBorradoresRef = useRef(false)
-  const [borradores, setBorradores] = useState<MailBorrador[]>([])
+  const [borradores, setBorradores] = useState<BorradorResumen[]>([])
   const [cargandoBorradores, setCargandoBorradores] = useState(false)
   const [estadoBorrador, setEstadoBorrador] = useState<EstadoGuardado | undefined>()
   // Lo que se ve en el editor del boceto abierto, para guardarlo sin esperar al render
@@ -216,7 +216,7 @@ export default function MailsTab({ active, pedido }: {
     return { ok: true }
   }
 
-  const cargarBorradores = useCallback(async (): Promise<MailBorrador[] | null> => {
+  const cargarBorradores = useCallback(async (): Promise<BorradorResumen[] | null> => {
     setCargandoBorradores(true)
     const r = await sinExcepcion(listarBorradores)
     setCargandoBorradores(false)
@@ -239,10 +239,6 @@ export default function MailsTab({ active, pedido }: {
     abrirBorrador(pedido.borrador)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pedido])
-
-  useEffect(() => {
-    if (active) void cargarBorradores()
-  }, [active, cargarBorradores])
 
   const mostrarAviso = (texto: string) => {
     setAviso(texto)
@@ -293,6 +289,11 @@ export default function MailsTab({ active, pedido }: {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active])
+
+  // Después de la bandeja, que es lo que se ve: las actions corren de a una
+  useEffect(() => {
+    if (active) void cargarBorradores()
+  }, [active, cargarBorradores])
 
   // Prellenar el editor: cadena citada al responder, vacio en correo nuevo
   useEffect(() => {

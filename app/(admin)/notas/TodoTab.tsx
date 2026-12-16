@@ -103,9 +103,11 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
   // Fetch fresh data from DB
   function syncFromDB() {
     enviarPendientes()
-    // En la misma cola que los guardados, para no mostrar una lectura anterior a ellos
+    // En la misma cola que los guardados, para no mostrar una lectura anterior a ellos.
+    // Si no hay ninguno sale ya: las actions corren de a una, y así no espera a las notas
+    const yaPedida = pendientes.current.length === 0 ? sinExcepcion(fetchTodos) : null
     saveQueue.current = saveQueue.current.then(async () => {
-      const r = await sinExcepcion(fetchTodos)
+      const r = await (yaPedida ?? sinExcepcion(fetchTodos))
       if (r.ok) mostrar(r.todos)
       informar(r.ok ? null : 'No se pudieron actualizar los ToDo.')
     })

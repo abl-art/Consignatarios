@@ -1,12 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { crearNodo, eliminarNodo, fetchNodos, guardarContenido, moverNodo, renombrarNodo, restaurarNodo } from './arbol-actions'
+import { crearNodo, eliminarNodo, fetchCambios, fetchNodos, guardarContenido, moverNodo, renombrarNodo, restaurarNodo } from './arbol-actions'
 import { useColaActiva } from './useColaActiva'
 import { borrarClave, borrarRespaldo, guardarRespaldo, tomarRecuperables, type Respaldo } from './respaldo-notas'
 import { ColaGuardado, DEMASIADO_PESADO, pesaDemasiado, sinExcepcion, type EstadoGuardado, type ResultadoGuardado } from '@/lib/cola-guardado'
 import type { R } from '@/lib/notas-accion'
-import { descendientes, normalizarTitulo, ordenFinal, rutaDe, type Nodo } from '@/lib/notas-arbol'
+import { descendientes, normalizarTitulo, ordenFinal, rutaDe, type Nodo, type NodoLeido } from '@/lib/notas-arbol'
 
 export interface Aviso {
   tipo: 'ok' | 'alerta' | 'error'
@@ -133,20 +133,28 @@ export function useNotas() {
       tipo: 'alerta',
       texto: `«${original?.titulo ?? 'La nota'}» cambió en otro dispositivo. Lo que escribiste acá quedó en «${copia.titulo}».`,
     })
-    void refrescar()
+    void refrescar(true)
   }
 
-  function fusionar(leidos: Nodo[]) {
-    const ids = new Set(leidos.map(n => n.id))
-    for (const n of leidos) {
+  /** `pedidas`: la versión de cada texto al pedir esta lectura. */
+  function fusionar(leidos: NodoLeido[], pedidas: Record<string, number>) {
+    const anteriores = new Map(nodosRef.current.map(n => [n.id, n]))
+    const todos = leidos.map((n): Nodo => {
       const t = textos.current.get(n.id)
-      if (t && (cola.sucio(n.id) || n.version <= t.version)) continue
-      textos.current.set(n.id, { html: n.contenido, version: n.version })
-      if (t && n.id === seleccionRef.current) setRevision(r => r + 1)
-    }
+      const sucio = cola.sucio(n.id)
+      // Sin contenido: es el que ya está acá. Con texto sin guardar, el último leído
+      if (n.contenido === undefined) return { ...n, contenido: (sucio ? anteriores.get(n.id)?.contenido : t?.html) ?? '' }
+      // Si se guardó después de pedirla, una versión menor es solo una lectura vieja
+      const vieja = !!t && t.version !== pedidas[n.id] && n.version < t.version
+      if (!t || (!sucio && !vieja && n.version !== t.version)) {
+        textos.current.set(n.id, { html: n.contenido, version: n.version })
+        if (t && n.id === seleccionRef.current) setRevision(r => r + 1)
+      }
+      return { ...n, contenido: n.contenido }
+    })
     // Eliminada en otro lado pero con texto sin guardar: se queda hasta que pase a una copia
-    const pendientes = nodosRef.current.filter(n => !ids.has(n.id) && cola.sucio(n.id))
-    const todos = [...leidos, ...pendientes]
+    const ids = new Set(leidos.map(n => n.id))
+    todos.push(...nodosRef.current.filter(n => !ids.has(n.id) && cola.sucio(n.id)))
     poner(todos)
 
     const abierta = seleccionRef.current
@@ -156,17 +164,19 @@ export function useNotas() {
     }
   }
 
-  async function refrescar(): Promise<void> {
+  /** Relee el árbol. Baja solo los textos que cambiaron, salvo la primera vez o si se pide `completo`. */
+  async function refrescar(completo = false): Promise<void> {
     for (;;) {
       const antes = cambios.current
-      const r = await sinExcepcion(fetchNodos)
+      const pedidas = Object.fromEntries(Array.from(textos.current, ([id, t]) => [id, t.version]))
+      const r: R<{ nodos: NodoLeido[] }> = await sinExcepcion(completo || !cargado.current ? fetchNodos : () => fetchCambios(pedidas))
       if (antes !== cambios.current) continue
       if (!r.ok) {
         setErrorCarga(r.error)
         if (!cargado.current) setCarga('error')
         return
       }
-      fusionar(r.nodos)
+      fusionar(r.nodos, pedidas)
       setErrorCarga(null)
       if (!cargado.current) {
         cargado.current = true

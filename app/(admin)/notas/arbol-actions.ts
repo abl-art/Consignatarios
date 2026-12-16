@@ -4,9 +4,9 @@ import { randomUUID } from 'crypto'
 import { aDiaHabilSiguiente } from '@/lib/dias-habiles'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { accionNotas, esUuid, NIVEL_MAXIMO, type R } from '@/lib/notas-accion'
-import { ancestros, MAX_NIVELES, normalizarTitulo, ordenFinal, puedeMover, rutaDe, type Nodo } from '@/lib/notas-arbol'
+import { ancestros, MAX_NIVELES, normalizarTitulo, ordenFinal, puedeMover, rutaDe, type Nodo, type NodoLeido } from '@/lib/notas-arbol'
 import { sanearHtml } from '@/lib/notas-html'
-import { COLUMNAS_NODO, leerEstructura, leerNodos, mapearNodo } from '@/lib/notas-nodos-server'
+import { COLUMNAS_NODO, leerCambios, leerEstructura, leerNodos, mapearNodo } from '@/lib/notas-nodos-server'
 import { aplicarOps, hoyArgentina } from '@/lib/todos'
 import { modificarTodos } from '@/lib/todos-server'
 
@@ -41,6 +41,11 @@ async function insertar(sb: Sb, nodo: { parentId: string | null; titulo: string;
 
 export async function fetchNodos(): Promise<R<{ nodos: Nodo[] }>> {
   return accionNotas('ver', async () => ({ ok: true, nodos: await leerNodos(createAdminClient()) }))
+}
+
+/** Para actualizar la pantalla sin volver a bajar los textos que ya tiene: `conocidas` es la versión de cada uno. */
+export async function fetchCambios(conocidas: Record<string, number>): Promise<R<{ nodos: NodoLeido[] }>> {
+  return accionNotas('ver', async () => ({ ok: true, nodos: await leerCambios(createAdminClient(), conocidas ?? {}) }))
 }
 
 export async function crearNodo(parentId: string | null, titulo: string): Promise<R<{ nodo: Nodo }>> {

@@ -12,6 +12,9 @@ export interface MailBorrador {
   updatedAt: string
 }
 
+/** Como sale en la lista: el cuerpo se lee al abrirlo. */
+export type BorradorResumen = Omit<MailBorrador, 'cuerpo'>
+
 /** Sin la coma y los espacios que deja el autocompletado al final. */
 export function limpiarPara(para: string): string {
   return para.replace(/[\s,]+$/, '').trim()

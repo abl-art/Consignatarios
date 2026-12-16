@@ -4,14 +4,15 @@ import Anthropic from '@anthropic-ai/sdk'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getGoogleAccessToken } from '@/lib/google'
 import { armarMime, cuerpoAHtml, enviarMime, NO_CONECTADO, type AdjuntoNuevo } from '@/lib/gmail-api'
-import { ESQUEMA_BOCETO, limpiarPara, SISTEMA_BOCETO, textoAHtml, type MailBorrador } from '@/lib/mail-borradores'
+import { ESQUEMA_BOCETO, limpiarPara, SISTEMA_BOCETO, textoAHtml, type BorradorResumen, type MailBorrador } from '@/lib/mail-borradores'
 import { accionNotas, esUuid, leerTodo, type R } from '@/lib/notas-accion'
 import { rutaDe } from '@/lib/notas-arbol'
 import { htmlATexto, sanearHtml } from '@/lib/notas-html'
 import { leerEstructura } from '@/lib/notas-nodos-server'
 import { textoDeClaude } from '@/lib/reclutamiento'
 
-const COLUMNAS = 'id, nodo_id, para, asunto, cuerpo, estado, updated_at'
+const RESUMEN = 'id, nodo_id, para, asunto, estado, updated_at'
+const COLUMNAS = `${RESUMEN}, cuerpo`
 const NO_PENDIENTE = 'Ese boceto no está pendiente de envío.'
 const NO_EDITABLE = 'Este boceto ya se envió, se está enviando o se eliminó.'
 const MAX_NOTA = 100_000
@@ -27,17 +28,18 @@ const CONFLICTO = 'Este boceto cambió en otro dispositivo. Lo que escribiste si
 type Contenido = { para: string; asunto: string; cuerpo: string }
 type Conflicto = { ok: false; error: string; conflicto: true }
 
-function mapear(f: Record<string, unknown>): MailBorrador {
+function mapearResumen(f: Record<string, unknown>): BorradorResumen {
   return {
     id: f.id as string,
     nodoId: (f.nodo_id as string) ?? null,
     para: limpiarPara(f.para as string),
     asunto: f.asunto as string,
-    cuerpo: sanearHtml(f.cuerpo as string),
     estado: f.estado as MailBorrador['estado'],
     updatedAt: f.updated_at as string,
   }
 }
+
+const mapear = (f: Record<string, unknown>): MailBorrador => ({ ...mapearResumen(f), cuerpo: sanearHtml(f.cuerpo as string) })
 
 /** Campos a guardar, saneados. null si la entrada no tiene la forma esperada. */
 function contenidoLimpio(c: Contenido): Contenido | null {
@@ -148,13 +150,13 @@ export async function generarBorrador(nodoId: string, indicacion?: string): Prom
 }
 
 /** Bocetos sin enviar y los que quedaron a medio enviar, del más nuevo al más viejo. */
-export async function listarBorradores(): Promise<R<{ borradores: MailBorrador[] }>> {
+export async function listarBorradores(): Promise<R<{ borradores: BorradorResumen[] }>> {
   return accionNotas('ver', async () => {
     const sb = createAdminClient()
     const filas = await leerTodo((desde, hasta) =>
-      sb.from('notas_mail_borradores').select(COLUMNAS).in('estado', ['borrador', 'enviando']).order('id').range(desde, hasta),
+      sb.from('notas_mail_borradores').select(RESUMEN).in('estado', ['borrador', 'enviando']).order('id').range(desde, hasta),
     )
-    return { ok: true, borradores: filas.map(mapear).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }
+    return { ok: true, borradores: filas.map(mapearResumen).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) }
   })
 }
 

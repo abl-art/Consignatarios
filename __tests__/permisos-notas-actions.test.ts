@@ -33,7 +33,7 @@ const acciones = Object.entries({ notas, arbol, backlog, gmail, bocetos }).flatM
 
 /** Alcanza con 'ver'. Todo lo que no esté acá tiene que exigir 'operar'. */
 const LECTURAS = [
-  'notas.fetchTodos', 'notas.fetchNotasEventos', 'arbol.fetchNodos', 'backlog.getBacklog',
+  'notas.fetchTodos', 'notas.fetchNotasEventos', 'arbol.fetchNodos', 'arbol.fetchCambios', 'backlog.getBacklog',
   'gmail.getConteosVistas', 'gmail.listarMails', 'gmail.leerMail', 'gmail.descargarAdjunto', 'gmail.getContactos',
   'bocetos.listarBorradores', 'bocetos.leerBorrador',
 ]
