@@ -1,16 +1,10 @@
 'use client'
 
 import { useState, useRef, useCallback, useEffect } from 'react'
-import { fetchTodos, guardarTodos, guardarNotas, guardarNotasGuardadas, fetchNotasGuardadas, guardarNotasEventos, fetchNotasEventos } from './actions'
+import { fetchTodos, aplicarTodos, guardarNotas, guardarNotasGuardadas, fetchNotasGuardadas, guardarNotasEventos, fetchNotasEventos } from './actions'
 import MailsTab from './MailsTab'
 import BacklogTab from './BacklogTab'
-
-interface Todo {
-  id: string
-  text: string
-  done: boolean
-  prioridad?: 'normal' | 'negrita' | 'urgente'
-}
+import { aplicarOps, type Todo, type TodoOp } from '@/lib/todos'
 
 type WeekData = Record<string, Todo[]>
 
@@ -241,14 +235,18 @@ function TodoTab({ initialData, initialNotasEventos }: { initialData: WeekData; 
   const notasEvTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
   const dataRef = useRef<WeekData>(initialData)
   const saveQueue = useRef<Promise<void>>(Promise.resolve())
+  // Cambios que la base todavía no confirmó: se reaplican sobre lo que llega de ella
+  const pendientes = useRef<TodoOp[]>([])
   const { lunes, dias } = getSemana(weekOffset)
 
   // Fetch fresh data from DB
   function syncFromDB() {
-    fetchTodos().then(fresh => {
-      const freshData = fresh as WeekData
-      setData(freshData)
-      dataRef.current = freshData
+    enviarPendientes()
+    // En la misma cola que los guardados, para no mostrar una lectura anterior a ellos
+    saveQueue.current = saveQueue.current.then(async () => {
+      try {
+        mostrar(await fetchTodos() as WeekData)
+      } catch { /* sin conexión: queda lo que ya se ve */ }
     })
     fetchNotasEventos().then(fresh => {
       setNotasEventos(fresh)
@@ -265,11 +263,10 @@ function TodoTab({ initialData, initialNotasEventos }: { initialData: WeekData; 
     function onVisibilityChange() {
       if (document.visibilityState === 'hidden') {
         // Guardar al salir
-        const todosPayload = JSON.stringify(dataRef.current)
+        enviarPendientes()
         const evPayload = JSON.stringify(evDataRef.current)
         saveQueue.current = saveQueue.current.then(async () => {
           try {
-            await guardarTodos(JSON.parse(todosPayload) as WeekData)
             await guardarNotasEventos(JSON.parse(evPayload))
           } catch { /* best effort */ }
         })
@@ -302,39 +299,57 @@ function TodoTab({ initialData, initialNotasEventos }: { initialData: WeekData; 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [weekOffset])
 
-  // Save encadenado + siempre guarda la ÚLTIMA versión + retry + localStorage backup
-  function persist(updated: WeekData) {
-    dataRef.current = updated
-    lsSet(LS_KEYS.todos, updated)
-    setSaveStatus('saving')
+  function mostrar(base: WeekData) {
+    const visible = aplicarOps(base, pendientes.current)
+    dataRef.current = visible
+    lsSet(LS_KEYS.todos, visible)
+    setData(visible)
+  }
+
+  // Envíos encadenados: cada uno lleva todo lo pendiente; si falla, queda para el próximo
+  function enviarPendientes() {
     saveQueue.current = saveQueue.current.then(async () => {
-      const result = await saveWithRetry(() => guardarTodos(dataRef.current as unknown as { id: string; text: string; done: boolean }[]))
+      const lote = pendientes.current
+      if (lote.length === 0) return
+      setSaveStatus('saving')
+      const result = await saveWithRetry(async () => {
+        try {
+          const r = await aplicarTodos(lote)
+          if (r.ok) {
+            pendientes.current = pendientes.current.slice(lote.length)
+            mostrar(r.todos)
+          }
+          return r
+        } catch {
+          return { ok: false, error: 'Sin conexión' }
+        }
+      })
       setSaveStatus(result.ok ? 'saved' : 'error')
     })
   }
 
-  function getTodos(fecha: string): Todo[] { return data[fecha] || [] }
-
-  function updateTodos(fecha: string, updater: (prev: Todo[]) => Todo[]) {
-    setData(prev => {
-      const updated = { ...prev, [fecha]: updater(prev[fecha] || []) }
-      persist(updated)
-      return updated
-    })
+  function cambiarTodos(op: TodoOp) {
+    pendientes.current = [...pendientes.current, op]
+    mostrar(dataRef.current)
+    setSaveStatus('saving')
+    enviarPendientes()
   }
+
+  function getTodos(fecha: string): Todo[] { return data[fecha] || [] }
 
   function addTodo(fecha: string, text: string) {
     if (!text.trim()) return
-    updateTodos(fecha, prev => [...prev, { id: Date.now().toString(), text: text.trim(), done: false }])
+    cambiarTodos({ t: 'add', fecha, item: { id: crypto.randomUUID(), text: text.trim(), done: false } })
   }
   function toggleTodo(fecha: string, id: string) {
-    updateTodos(fecha, prev => prev.map(t => t.id === id ? { ...t, done: !t.done } : t))
+    const actual = getTodos(fecha).find(t => t.id === id)
+    if (actual) cambiarTodos({ t: 'set', fecha, id, cambios: { done: !actual.done } })
   }
   function deleteTodo(fecha: string, id: string) {
-    updateTodos(fecha, prev => prev.filter(t => t.id !== id))
+    cambiarTodos({ t: 'del', fecha, id })
   }
   function updateText(fecha: string, id: string, text: string) {
-    updateTodos(fecha, prev => prev.map(t => t.id === id ? { ...t, text } : t))
+    cambiarTodos({ t: 'set', fecha, id, cambios: { text } })
   }
   const evSaveQueue = useRef<Promise<void>>(Promise.resolve())
   const evDataRef = useRef(initialNotasEventos)
@@ -362,12 +377,9 @@ function TodoTab({ initialData, initialNotasEventos }: { initialData: WeekData; 
   }
 
   function ciclarPrioridad(fecha: string, id: string) {
-    updateTodos(fecha, prev => prev.map(t => {
-      if (t.id !== id) return t
-      const c = t.prioridad || 'normal'
-      const next: Todo['prioridad'] = c === 'normal' ? 'negrita' : c === 'negrita' ? 'urgente' : 'normal'
-      return { ...t, prioridad: next }
-    }))
+    const c = getTodos(fecha).find(t => t.id === id)?.prioridad || 'normal'
+    const prioridad: Todo['prioridad'] = c === 'normal' ? 'negrita' : c === 'negrita' ? 'urgente' : 'normal'
+    cambiarTodos({ t: 'set', fecha, id, cambios: { prioridad } })
   }
 
   return (

@@ -1,6 +1,8 @@
 'use server'
 
 import { createAdminClient } from '@/lib/supabase/admin'
+import { aplicarOps, validarOps, type TodoOp } from '@/lib/todos'
+import { modificarTodos, type ResultadoTodos } from '@/lib/todos-server'
 
 type SaveResult = { ok: true } | { ok: false; error: string }
 
@@ -27,31 +29,11 @@ export async function fetchTodos(): Promise<Record<string, unknown>> {
   return Array.isArray(raw) ? {} : raw
 }
 
-export async function guardarTodos(todos: Record<string, unknown> | { id: string; text: string; done: boolean }[]): Promise<SaveResult> {
-  // Merge profundo: por fecha, y dentro de cada fecha por todo.id
-  // Así dos dispositivos pueden editar distintos items sin pisarse
-  try {
-    const sb = createAdminClient()
-    const { data } = await sb.from('flujo_config').select('value').eq('key', 'app_todos').single()
-    const existing: Record<string, { id: string; text: string; done: boolean; prioridad?: string }[]> = data?.value ? JSON.parse(data.value) : {}
-    if (Array.isArray(existing)) return upsertConfig('app_todos', JSON.stringify(todos))
-    const incoming = Array.isArray(todos) ? {} : todos as Record<string, { id: string; text: string; done: boolean; prioridad?: string }[]>
-
-    const merged: Record<string, unknown> = { ...existing }
-    for (const [fecha, items] of Object.entries(incoming)) {
-      if (!Array.isArray(items)) { merged[fecha] = items; continue }
-      const existingItems = Array.isArray(existing[fecha]) ? existing[fecha] : []
-      // Crear mapa de items existentes por id
-      const byId = new Map<string, typeof existingItems[0]>()
-      for (const item of existingItems) { if (item?.id) byId.set(item.id, item) }
-      // Aplicar items entrantes (agregar nuevos, actualizar existentes)
-      for (const item of items) { if (item?.id) byId.set(item.id, item) }
-      merged[fecha] = Array.from(byId.values())
-    }
-    return upsertConfig('app_todos', JSON.stringify(merged))
-  } catch {
-    return upsertConfig('app_todos', JSON.stringify(todos))
-  }
+/** Aplica cambios puntuales sobre los ToDo y devuelve la lista completa ya guardada. */
+export async function aplicarTodos(ops: TodoOp[]): Promise<ResultadoTodos> {
+  const validas = validarOps(ops)
+  if (!validas) return { ok: false, error: 'Cambio de ToDo inválido' }
+  return modificarTodos(todos => aplicarOps(todos, validas))
 }
 
 export async function guardarNotas(texto: string): Promise<SaveResult> {

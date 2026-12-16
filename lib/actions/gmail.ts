@@ -1,8 +1,10 @@
 'use server'
 
+import { randomUUID } from 'crypto'
 import { getGoogleAccessToken } from '@/lib/google'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { guardarTodos } from '@/app/(admin)/notas/actions'
+import { aplicarOps, diaHabil, hoyArgentina } from '@/lib/todos'
+import { modificarTodos } from '@/lib/todos-server'
 
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me'
 
@@ -619,15 +621,9 @@ export async function getContactos(): Promise<{ contactos: Contacto[]; miEmail: 
 // Crea un pendiente en el ToDo de hoy (o del lunes si es fin de semana)
 export async function pasarAPendiente(texto: string): Promise<{ ok?: boolean; error?: string }> {
   if (!texto.trim()) return { error: 'Texto vacío' }
-  const hoy = new Date()
-  const dia = hoy.getDay()
-  if (dia === 6) hoy.setDate(hoy.getDate() + 2)
-  if (dia === 0) hoy.setDate(hoy.getDate() + 1)
-  const fecha = hoy.toISOString().slice(0, 10)
-
-  const result = await guardarTodos({
-    [fecha]: [{ id: Date.now().toString(), text: texto.trim(), done: false }],
-  })
+  const fecha = diaHabil(hoyArgentina())
+  const item = { id: randomUUID(), text: texto.trim(), done: false }
+  const result = await modificarTodos(todos => aplicarOps(todos, [{ t: 'add', fecha, item }]))
   if (!result.ok) return { error: 'No se pudo guardar el pendiente' }
   return { ok: true }
 }

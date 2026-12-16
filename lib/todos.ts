@@ -56,3 +56,49 @@ export function recordatoriosVencidos(todos: TodosPorFecha, hoy: string): { fech
     .sort()
     .flatMap(fecha => todos[fecha].filter(t => t.recordatorio && !t.done).map(todo => ({ fecha, todo })))
 }
+
+/** Operaciones que llegan de la pantalla, solo con los campos conocidos. null si alguna es inválida. */
+export function validarOps(ops: unknown): TodoOp[] | null {
+  if (!Array.isArray(ops)) return null
+  const out: TodoOp[] = []
+  for (const op of ops) {
+    if (!op || typeof op !== 'object' || !/^\d{4}-\d{2}-\d{2}$/.test(op.fecha)) return null
+    if (op.t === 'add') {
+      const campos = camposTodo(op.item)
+      if (!campos || !esId(op.item.id) || typeof campos.text !== 'string') return null
+      out.push({ t: 'add', fecha: op.fecha, item: { done: false, ...campos, text: campos.text, id: op.item.id } })
+    } else if (op.t === 'set') {
+      const cambios = camposTodo(op.cambios)
+      if (!cambios || !esId(op.id)) return null
+      out.push({ t: 'set', fecha: op.fecha, id: op.id, cambios })
+    } else if (op.t === 'del') {
+      if (!esId(op.id)) return null
+      out.push({ t: 'del', fecha: op.fecha, id: op.id })
+    } else return null
+  }
+  return out
+}
+
+function esId(id: unknown): id is string {
+  return typeof id === 'string' && id.length > 0
+}
+
+const VALIDADORES: Record<keyof Omit<Todo, 'id'>, (v: unknown) => boolean> = {
+  text: v => typeof v === 'string',
+  done: v => typeof v === 'boolean',
+  prioridad: v => v === 'normal' || v === 'negrita' || v === 'urgente',
+  recordatorio: v => typeof v === 'boolean',
+  notaId: v => typeof v === 'string',
+}
+
+function camposTodo(x: unknown): Partial<Omit<Todo, 'id'>> | null {
+  if (!x || typeof x !== 'object') return null
+  const out: Record<string, unknown> = {}
+  for (const [campo, valido] of Object.entries(VALIDADORES)) {
+    const v = (x as Record<string, unknown>)[campo]
+    if (v === undefined) continue
+    if (!valido(v)) return null
+    out[campo] = v
+  }
+  return out
+}
