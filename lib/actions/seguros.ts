@@ -14,6 +14,9 @@ import {
   fetchEmailsPorStoreOrder,
 } from '@/lib/gocelular'
 import { enviarMail } from '@/lib/mailer'
+import { enviarPlanillaMes, enviarSiniestroBroker, type ResultadoEnvio } from '@/lib/seguros-envios'
+import { requierePermiso } from '@/lib/permisos-server'
+import { SUBITEM_ROOT } from '@/lib/permisos-catalogo'
 import { armarMailCertificado } from '@/lib/seguros-mail'
 import { renderConstanciaSeguro } from '@/lib/pdf/constancia-seguro'
 import { ahoraArgentina } from '@/lib/lista-precios'
@@ -603,6 +606,10 @@ export type SiniestroRow = {
   resueltoAt: string | null
   /** N° de gestión de la baja del IMEI (*910) que declaró el cliente en el formulario. */
   bajaImeiGestion: string | null
+  /** Cuándo se le mandó el caso al broker; null = sin enviar. */
+  mailBrokerAt: string | null
+  /** Cuándo se tildó que el siniestro fue pagado; null = sin cobrar. */
+  recuperadoAt: string | null
   // del certificado (join)
   numero: number | null
   cliente: string | null
@@ -635,6 +642,8 @@ type SiniestroConCertRaw = {
   created_at: string
   resuelto_at: string | null
   baja_imei_gestion: string | null
+  mail_broker_at: string | null
+  recuperado_at: string | null
   seguros_certificados: {
     numero: number | null
     cliente: string | null
@@ -662,7 +671,7 @@ export async function getSiniestros(): Promise<SiniestroRow[]> {
   const { data, error } = await supabase
     .from('seguros_siniestros')
     .select(
-      'id, certificado_id, dni_ingresado, archivo_path, estado, fecha_robo, monto_reconocido, nota, created_at, resuelto_at, baja_imei_gestion, seguros_certificados(numero, cliente, dni, articulo, imei, suma_asegurada, inicio_vig, fin_vig, gocuotas_order_id, pedido_numero)',
+      'id, certificado_id, dni_ingresado, archivo_path, estado, fecha_robo, monto_reconocido, nota, created_at, resuelto_at, baja_imei_gestion, mail_broker_at, recuperado_at, seguros_certificados(numero, cliente, dni, articulo, imei, suma_asegurada, inicio_vig, fin_vig, gocuotas_order_id, pedido_numero)',
     )
     .order('created_at', { ascending: false })
 
@@ -703,6 +712,8 @@ export async function getSiniestros(): Promise<SiniestroRow[]> {
         createdAt: r.created_at,
         resueltoAt: r.resuelto_at,
         bajaImeiGestion: r.baja_imei_gestion,
+        mailBrokerAt: r.mail_broker_at,
+        recuperadoAt: r.recuperado_at,
         numero: cert?.numero ?? null,
         cliente: cert?.cliente ?? null,
         dni: cert?.dni ?? null,
@@ -857,6 +868,39 @@ export async function resolverSiniestro(
     throw new Error('Este siniestro ya estaba resuelto (puede haberse cerrado en otra pestaña/sesión).')
   }
 
+  // 3) Aviso al broker (positivo únicamente). El caso ya quedó resuelto: si el
+  // mail falla no se revierte, queda "sin enviar" en la pestaña con su botón.
+  if (resultado === 'positivo') {
+    try {
+      const envio = await enviarSiniestroBroker(id)
+      if (!envio.ok) console.error(`[seguros] mail del siniestro ${id} al broker: ${envio.error}`)
+    } catch (e) {
+      console.error(`[seguros] mail del siniestro ${id} al broker: ${e instanceof Error ? e.message : e}`)
+    }
+  }
+
+  revalidatePath('/seguros')
+}
+
+/** Envío manual del caso al broker (falló el automático, o se pide de nuevo). */
+export async function mandarSiniestroBroker(id: string, reenviar: boolean): Promise<ResultadoEnvio> {
+  await requierePermiso('seguros', SUBITEM_ROOT, 'operar')
+  const resultado = await enviarSiniestroBroker(id, reenviar)
+  revalidatePath('/seguros')
+  return resultado
+}
+
+/** Tilde "Recuperado": el siniestro fue pagado. Solo para resueltos positivos. */
+export async function setRecuperado(id: string, recuperado: boolean): Promise<void> {
+  await requierePermiso('seguros', SUBITEM_ROOT, 'operar')
+  const { data, error } = await createAdminClient()
+    .from('seguros_siniestros')
+    .update({ recuperado_at: recuperado ? new Date().toISOString() : null })
+    .eq('id', id)
+    .eq('estado', 'resuelto_positivo')
+    .select('id')
+  if (error) throw new Error(error.message)
+  if (!data || data.length === 0) throw new Error('Solo se puede marcar un siniestro resuelto positivo.')
   revalidatePath('/seguros')
 }
 
@@ -894,7 +938,13 @@ export async function bajaManualCertificado(certId: string): Promise<void> {
 // Cierres mensuales (snapshot congelado para el broker + histórico)
 // ---------------------------------------------------------------------------
 
-export type CierreRow = { mes: string; congeladoAt: string; resumen: ResumenCierre }
+export type CierreRow = {
+  mes: string
+  congeladoAt: string
+  resumen: ResumenCierre
+  /** Cuándo se mandó la planilla al broker; null = sin enviar. */
+  mailEnviadoAt: string | null
+}
 
 /** 'YYYY-MM' del mes calendario actual, en UTC. */
 function mesActualUTC(): string {
@@ -961,14 +1011,24 @@ export async function congelarCierre(opts?: { mes?: string; force?: boolean }): 
 
   const supabase = createAdminClient()
 
+  // Recongelar no debe perder la marca de envío: el cron volvería a mandar la planilla.
+  let mailEnviadoAt: string | null = null
   if (force) {
+    const { data: previo, error: errorPrevio } = await supabase
+      .from('seguros_cierres')
+      .select('mail_enviado_at')
+      .eq('mes', mes)
+      .maybeSingle()
+    if (errorPrevio) throw new Error(errorPrevio.message)
+    mailEnviadoAt = (previo?.mail_enviado_at as string | null | undefined) ?? null
+
     const { error: errorDelete } = await supabase.from('seguros_cierres').delete().eq('mes', mes)
     if (errorDelete) throw new Error(errorDelete.message)
   }
 
   const { data, error } = await supabase
     .from('seguros_cierres')
-    .upsert({ mes, resumen, filas_excel: filas }, { onConflict: 'mes', ignoreDuplicates: true })
+    .upsert({ mes, resumen, filas_excel: filas, mail_enviado_at: mailEnviadoAt }, { onConflict: 'mes', ignoreDuplicates: true })
     .select('id')
   if (error) throw new Error(error.message)
 
@@ -987,7 +1047,7 @@ export async function getCierres(): Promise<CierreRow[]> {
   const supabase = createAdminClient()
   const { data, error } = await supabase
     .from('seguros_cierres')
-    .select('mes, congelado_at, resumen')
+    .select('mes, congelado_at, resumen, mail_enviado_at')
     .order('mes', { ascending: false })
   if (error) throw new Error(error.message)
 
@@ -995,7 +1055,16 @@ export async function getCierres(): Promise<CierreRow[]> {
     mes: r.mes as string,
     congeladoAt: r.congelado_at as string,
     resumen: r.resumen as ResumenCierre,
+    mailEnviadoAt: r.mail_enviado_at as string | null,
   }))
+}
+
+/** Envío manual de la planilla de un cierre al broker. */
+export async function mandarPlanillaBroker(mes: string, reenviar: boolean): Promise<ResultadoEnvio> {
+  await requierePermiso('seguros', SUBITEM_ROOT, 'operar')
+  const resultado = await enviarPlanillaMes(mes, reenviar)
+  revalidatePath('/seguros')
+  return resultado
 }
 
 /** Filas del Excel del broker congeladas para un mes puntual; null si ese mes no tiene cierre. */

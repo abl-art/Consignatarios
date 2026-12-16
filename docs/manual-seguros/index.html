@@ -174,6 +174,8 @@
         <li style="background:none;border:none;padding:4px 0;position:static">❌ <b>Negativo</b> (no corresponde cobertura): solo nota opcional. Se cierra la denuncia pero el certificado <b>sigue vigente</b>, como si nada hubiera pasado.</li>
       </ul>
       En los dos casos pide confirmación en dos pasos ("¿Confirmar cierre?") porque <b>no se puede reabrir</b> un siniestro ya resuelto.</li>
+    <li><b>Mail al broker:</b> al resolver <b>positivo</b> sale solo un mail a Blister Assist con el valor asegurado, el IMEI, el número de baja del IMEI y la denuncia adjunta. Si no salió, aparece un aviso rojo y lo mandás desde <b>Resueltos</b> con el botón <b>Enviar</b>.</li>
+    <li><b>Recuperado:</b> en <b>Resueltos</b>, tildalo cuando el siniestro esté pagado. Arriba de la pestaña ves cuánto falta recuperar.</li>
   </ol>
   <figure>
     <div class="frame"><img src="img/doc-denuncia-dni.png" alt="Formulario público de denuncia de robo, paso de ingreso del DNI"></div>
@@ -193,6 +195,7 @@
     <li><b>Se congela solo:</b> el día 1 de cada mes, el sistema congela automáticamente el mes que acaba de terminar. En condiciones normales no hay que hacer nada.</li>
     <li><b>Respaldo manual:</b> si el cierre automático no corrió todavía, arriba de la tabla aparece un cuadro <b>"Congelar [mes]"</b> — tocás el botón, confirmás (dos pasos) y listo. Cuando el mes ya está congelado, ese cuadro desaparece.</li>
     <li><b>Descargar el Excel histórico:</b> cada fila tiene su botón <b>"⬇ Excel"</b> — descarga <code>seguros-robo-cierre-AAAA-MM.xlsx</code>, el reporte del broker <u>exactamente como quedó al congelar ese mes</u>.</li>
+    <li><b>Mail al broker:</b> el primer día hábil del mes ese Excel se manda solo a Blister Assist, para que emitan la factura. La columna <b>Mail al broker</b> muestra la fecha de envío y permite mandarlo o reenviarlo a mano.</li>
   </ol>
   <figure>
     <div class="frame"><img src="img/doc-cierres.png" alt="Pestaña Cierres: tabla con un mes congelado, sus conteos por estado, prima, ingreso, resultado y botón de descarga del Excel"></div>

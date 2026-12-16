@@ -4,6 +4,8 @@ import nodemailer from 'nodemailer'
 
 export async function enviarMail(opts: {
   para: string
+  /** Con copia (visible) a esta dirección. */
+  cc?: string
   asunto: string
   texto: string
   /** Versión HTML opcional (el texto plano queda como fallback del cliente de mail). */
@@ -26,6 +28,7 @@ export async function enviarMail(opts: {
     await transporte.sendMail({
       from: `${opts.remitente ?? 'GOcelular360'} <${user}>`,
       to: opts.para,
+      ...(opts.cc ? { cc: opts.cc } : {}),
       subject: opts.asunto,
       text: opts.texto,
       ...(opts.html ? { html: opts.html } : {}),

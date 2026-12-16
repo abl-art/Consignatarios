@@ -149,7 +149,7 @@ export default async function SegurosPage() {
       id: 'siniestros',
       // SegurosTabs no soporta badge propio: el conteo de no-resueltos va en la etiqueta.
       label: siniestrosAbiertos > 0 ? `Siniestros (${siniestrosAbiertos})` : 'Siniestros',
-      content: <SiniestrosTab siniestros={siniestros} />,
+      content: <SiniestrosTab siniestros={siniestros} operar={operar} />,
     },
     {
       id: 'cierres',
