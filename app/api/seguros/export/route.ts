@@ -1,16 +1,12 @@
 import { NextResponse } from 'next/server'
-import * as XLSX from 'xlsx'
 import { createClient } from '@/lib/supabase/server'
 import { getCertificados, getCierreFilas } from '@/lib/actions/seguros'
 import { fetchFacturasBPorOrden } from '@/lib/gocelular'
-import { COLUMNAS_BROKER, filasBroker } from '@/lib/seguros-informes'
+import { filasBroker } from '@/lib/seguros-informes'
+import { excelBroker } from '@/lib/seguros-excel'
 
 function xlsxResponse(filas: (string | number | null)[][], filename: string): NextResponse {
-  const hoja = XLSX.utils.aoa_to_sheet([COLUMNAS_BROKER, ...filas])
-  const libro = XLSX.utils.book_new()
-  XLSX.utils.book_append_sheet(libro, hoja, 'Seguros')
-  const buffer: Uint8Array<ArrayBuffer> = new Uint8Array(XLSX.write(libro, { type: 'array', bookType: 'xlsx' }) as Uint8Array)
-  const blob = new Blob([buffer])
+  const blob = new Blob([excelBroker(filas)])
 
   return new NextResponse(blob, {
     headers: {
