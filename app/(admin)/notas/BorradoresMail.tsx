@@ -12,7 +12,7 @@ const fechaHora = (iso: string) =>
 export default function BorradoresMail({ borradores, cargando, onAbrir, onCambio, onVerEnviados }: {
   borradores: MailBorrador[]
   cargando: boolean
-  onAbrir: (b: MailBorrador) => void
+  onAbrir: (id: string) => Promise<void>
   /** Cambió algo en la base: hay que volver a leer la lista. */
   onCambio: () => Promise<unknown>
   onVerEnviados: () => void
@@ -27,6 +27,12 @@ export default function BorradoresMail({ borradores, cargando, onAbrir, onCambio
     setErrores(prev => ({ ...prev, [id]: r.ok ? '' : r.error }))
     setArmado(null)
     if (r.ok) await onCambio()
+    setOcupado(null)
+  }
+
+  async function abrir(id: string) {
+    setOcupado(id)
+    await onAbrir(id)
     setOcupado(null)
   }
 
@@ -51,8 +57,8 @@ export default function BorradoresMail({ borradores, cargando, onAbrir, onCambio
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => onAbrir(b)}
-              disabled={b.estado !== 'borrador'}
+              onClick={() => void abrir(b.id)}
+              disabled={b.estado !== 'borrador' || ocupado !== null}
               className="flex-1 min-w-[180px] text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-magenta-400"
             >
               <span className="block text-sm font-semibold text-gray-900 break-words">{b.asunto || '(sin asunto)'}</span>

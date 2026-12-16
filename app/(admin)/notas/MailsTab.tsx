@@ -25,8 +25,8 @@ import {
 } from '@/lib/actions/gmail'
 import BorradoresMail from './BorradoresMail'
 import { Estado } from './EditorNota'
-import { enviarBorrador, guardarBorrador, listarBorradores } from '@/lib/actions/mail-borradores'
-import { ColaGuardado, sinExcepcion, type EstadoGuardado } from '@/lib/cola-guardado'
+import { duplicarBorrador, enviarBorrador, guardarBorrador, leerBorrador, listarBorradores } from '@/lib/actions/mail-borradores'
+import { ColaGuardado, DEMASIADO_PESADO, pesaDemasiado, sinExcepcion, type EstadoGuardado, type ResultadoGuardado } from '@/lib/cola-guardado'
 import type { AdjuntoNuevo } from '@/lib/gmail-api'
 import type { MailBorrador } from '@/lib/mail-borradores'
 
@@ -50,6 +50,14 @@ type ComposeModo =
   | { tipo: 'borrador'; borrador: MailBorrador }
 
 type ContenidoBorrador = Pick<MailBorrador, 'para' | 'asunto' | 'cuerpo'>
+
+/** El boceto abierto y sobre qué versión de la base se está escribiendo. */
+interface BocetoAbierto {
+  id: string
+  updatedAt: string
+  /** Envío sin respuesta: pudo haber entrado, así que se repite igual antes de mandar algo nuevo. */
+  enDuda?: ContenidoBorrador
+}
 
 const ITEM_VISTA =
   'shrink-0 md:w-full flex items-center justify-between gap-2 px-3 py-2 text-sm font-medium whitespace-nowrap border-l-2 transition-colors'
@@ -151,6 +159,8 @@ export default function MailsTab({ active, pedido }: {
 
   // Nuevo correo / responder
   const [compose, setCompose] = useState<ComposeModo | null>(null)
+  const composeRef = useRef(compose)
+  composeRef.current = compose
   const [composePara, setComposePara] = useState('')
   const [composeCc, setComposeCc] = useState('')
   const [composeAsunto, setComposeAsunto] = useState('')
@@ -171,13 +181,41 @@ export default function MailsTab({ active, pedido }: {
   const [estadoBorrador, setEstadoBorrador] = useState<EstadoGuardado | undefined>()
   // Lo que se ve en el editor del boceto abierto, para guardarlo sin esperar al render
   const contenidoRef = useRef<ContenidoBorrador>({ para: '', asunto: '', cuerpo: '' })
+  const abiertoRef = useRef<BocetoAbierto | null>(null)
   const enviandoRef = useRef(false)
+  // Motivo por el que el boceto abierto ya no se puede guardar sobre el de la base
+  const [conflicto, setConflicto] = useState<string | null>(null)
+  const conflictoRef = useRef(false)
+  const [duplicando, setDuplicando] = useState(false)
   const colaRef = useRef<ColaGuardado<ContenidoBorrador> | null>(null)
   colaRef.current ??= new ColaGuardado<ContenidoBorrador>({
-    guardar: guardarBorrador,
-    alCambiar: (_, estado) => setEstadoBorrador(estado),
+    guardar: (id, valor) => guardarBoceto(id, valor),
+    alCambiar: (id, estado) => { if (id === abiertoRef.current?.id) setEstadoBorrador(estado) },
   })
   const cola = colaRef.current
+
+  function marcarConflicto(motivo: string | null) {
+    conflictoRef.current = motivo !== null
+    setConflicto(motivo)
+  }
+
+  // Solo usa refs y setters: la cola conserva la función del primer render
+  async function guardarBoceto(id: string, valor: ContenidoBorrador): Promise<ResultadoGuardado> {
+    const b = abiertoRef.current
+    if (b?.id !== id) return { ok: true }
+    for (const envio of b.enDuda && b.enDuda !== valor ? [b.enDuda, valor] : [valor]) {
+      if (pesaDemasiado(envio.cuerpo)) return { ok: false, error: DEMASIADO_PESADO }
+      b.enDuda = envio
+      const r = await guardarBorrador(id, envio, b.updatedAt)
+      b.enDuda = undefined
+      if (!r.ok) {
+        if ('conflicto' in r) marcarConflicto(r.error)
+        return r
+      }
+      b.updatedAt = r.updatedAt
+    }
+    return { ok: true }
+  }
 
   const cargarBorradores = useCallback(async (): Promise<MailBorrador[] | null> => {
     setCargandoBorradores(true)
@@ -258,11 +296,12 @@ export default function MailsTab({ active, pedido }: {
   }, [])
 
   useEffect(() => {
+    // Una vez por visita, también si se entró directo a un boceto
+    if (active && !spsListo.current) {
+      spsListo.current = true
+      archivarSpsAutomatico().catch(() => {})
+    }
     if (active && !cargado && !loading && !verBorradoresRef.current) {
-      if (!spsListo.current) {
-        spsListo.current = true
-        archivarSpsAutomatico().catch(() => {})
-      }
       cargar({ vista, busqueda })
       actualizarConteos()
     }
@@ -273,7 +312,9 @@ export default function MailsTab({ active, pedido }: {
   useEffect(() => {
     const el = editorRef.current
     if (!compose || !el) return
-    el.innerHTML = compose.tipo === 'responder' ? armarCita(compose.mail) : compose.tipo === 'borrador' ? compose.borrador.cuerpo : ''
+    // Al guardarlo como boceto nuevo el texto ya está en pantalla: no se toca ni el cursor
+    if (compose.tipo === 'borrador' && el.innerHTML === contenidoRef.current.cuerpo) return
+    el.innerHTML = compose.tipo === 'responder' ? armarCita(compose.mail) : compose.tipo === 'borrador' ? contenidoRef.current.cuerpo : ''
     // Al boceto le falta el destinatario: el cursor va ahí (autoFocus del campo)
     if (compose.tipo === 'borrador' && !compose.borrador.para) return
     el.focus()
@@ -517,8 +558,25 @@ export default function MailsTab({ active, pedido }: {
     setSugerencias([])
   }
 
+  /** Lo lee de nuevo antes de abrirlo: la lista puede ser de antes de un cambio en otro dispositivo. */
+  async function releerYAbrir(id: string) {
+    const r = await sinExcepcion(() => leerBorrador(id))
+    if (composeRef.current && composeRef.current !== compose) return // mientras tanto se abrió otro mail
+    if (r.ok) {
+      void cola.descartar(id)
+      abrirBorrador(r.borrador)
+    } else if (compose) {
+      setComposeError(r.error)
+    } else {
+      await cargarBorradores()
+      setError(r.error)
+    }
+  }
+
   function abrirBorrador(b: MailBorrador) {
     cargarContactos()
+    abiertoRef.current = { id: b.id, updatedAt: b.updatedAt }
+    marcarConflicto(null)
     setError(null)
     contenidoRef.current = { para: b.para, asunto: b.asunto, cuerpo: b.cuerpo }
     setEstadoBorrador(undefined)
@@ -532,10 +590,10 @@ export default function MailsTab({ active, pedido }: {
 
   // Autoguardado del boceto. En los otros modos no hace nada
   function anotar(cambio: Partial<ContenidoBorrador>) {
-    if (compose?.tipo !== 'borrador') return
+    if (compose?.tipo !== 'borrador' || !abiertoRef.current) return
     contenidoRef.current = { ...contenidoRef.current, ...cambio }
     // Durante el envío no se guarda: si falla, se retoma con lo último
-    if (!enviandoRef.current) cola.editar(compose.borrador.id, contenidoRef.current)
+    if (!enviandoRef.current && !conflictoRef.current) cola.editar(abiertoRef.current.id, contenidoRef.current)
   }
 
   async function cancelarCompose() {
@@ -543,16 +601,37 @@ export default function MailsTab({ active, pedido }: {
       cerrarCompose()
       return
     }
-    if (enviandoRef.current) return
+    if (enviandoRef.current || duplicando) return
     const { id } = compose.borrador
-    if (!(await cola.enviar(id))) {
+    if (conflictoRef.current || !(await cola.enviar(id))) {
       if (!confirm('No se pudo guardar el boceto. ¿Cerrar igual y perder los últimos cambios?')) return
       void cola.descartar(id)
     }
-    // La lista en pantalla ya queda con lo último, por si se reabre antes de que llegue la de la base
-    const ultimo = contenidoRef.current
-    setBorradores(prev => prev.map(b => (b.id === id ? { ...b, ...ultimo } : b)))
     cerrarCompose()
+    void cargarBorradores()
+  }
+
+  /** Ante un conflicto, deja lo de la pantalla en otro boceto y sigue ahí. */
+  async function guardarComoNuevo(original: MailBorrador) {
+    if (duplicando) return
+    setDuplicando(true)
+    setComposeError(null)
+    await cola.descartar(original.id)
+    const enviado = contenidoRef.current
+    const r = pesaDemasiado(enviado.cuerpo)
+      ? { ok: false as const, error: DEMASIADO_PESADO }
+      : await sinExcepcion(() => duplicarBorrador(original.nodoId, enviado))
+    setDuplicando(false)
+    if (!r.ok) {
+      setComposeError(r.error)
+      return
+    }
+    abiertoRef.current = { id: r.borrador.id, updatedAt: r.borrador.updatedAt }
+    marcarConflicto(null)
+    setEstadoBorrador(undefined)
+    setCompose({ tipo: 'borrador', borrador: r.borrador })
+    // Lo escrito mientras se guardaba
+    if (contenidoRef.current !== enviado) cola.editar(r.borrador.id, contenidoRef.current)
     void cargarBorradores()
   }
 
@@ -565,14 +644,30 @@ export default function MailsTab({ active, pedido }: {
     try {
       // Un autoguardado en curso no puede cruzarse con el envío
       await cola.descartar(id)
-      const { para, asunto, cuerpo } = contenidoRef.current
-      const r = await sinExcepcion(() =>
-        enviarBorrador(id, { para: para.trim().replace(/,\s*$/, ''), asunto: asunto.trim(), cuerpo, adjuntos: composeAdjuntos })
-      )
+      const abierto = abiertoRef.current
+      if (abierto?.id !== id) return
+      // Un guardado sin respuesta pudo haber entrado: se aclara antes, para que no parezca un conflicto
+      const { enDuda } = abierto
+      if (enDuda) {
+        const previo = await sinExcepcion(() => guardarBoceto(id, enDuda))
+        if (!previo.ok) {
+          if (!conflictoRef.current) {
+            setComposeError(previo.error)
+            cola.editar(id, contenidoRef.current)
+          }
+          return
+        }
+      }
+      const enviado = { ...contenidoRef.current, asunto: contenidoRef.current.asunto.trim() }
+      const r = await sinExcepcion(() => enviarBorrador(id, { ...enviado, adjuntos: composeAdjuntos }, abierto.updatedAt))
       if (r.ok) {
         cerrarCompose()
         mostrarAviso('Correo enviado')
         setBorradores(prev => prev.filter(b => b.id !== id))
+        return
+      }
+      if ('conflicto' in r) {
+        marcarConflicto(r.error)
         return
       }
       if ('incierto' in r) {
@@ -596,7 +691,9 @@ export default function MailsTab({ active, pedido }: {
       } else {
         setComposeError(r.error)
       }
-      // Sigue abierto: lo escrito vuelve a la cola de guardado
+      // Sigue abierto: lo escrito vuelve a la cola de guardado. El envío pudo
+      // dejar en la base el contenido final, con otra fecha
+      abierto.enDuda = enviado
       cola.editar(id, contenidoRef.current)
     } finally {
       enviandoRef.current = false
@@ -818,7 +915,7 @@ export default function MailsTab({ active, pedido }: {
           <BorradoresMail
             borradores={borradores}
             cargando={cargandoBorradores}
-            onAbrir={abrirBorrador}
+            onAbrir={releerYAbrir}
             onCambio={() => {
               setError(null)
               return cargarBorradores()
@@ -1038,7 +1135,7 @@ export default function MailsTab({ active, pedido }: {
                 {compose.tipo === 'nuevo' ? 'Nuevo correo' : compose.tipo === 'borrador' ? 'Boceto de mail' : compose.todos ? 'Responder a todos' : 'Responder'}
               </h3>
               <div className="flex items-center gap-3">
-                {compose.tipo === 'borrador' && !composeEnviando && (
+                {compose.tipo === 'borrador' && !composeEnviando && !conflicto && (
                   <Estado estado={estadoBorrador} onReintentar={() => void cola.enviar(compose.borrador.id)} />
                 )}
                 <button onClick={cancelarCompose} disabled={composeEnviando && compose.tipo === 'borrador'} className="text-xs text-gray-500 hover:text-gray-700">
@@ -1198,7 +1295,30 @@ export default function MailsTab({ active, pedido }: {
               {compose.tipo === 'borrador' && (
                 <p className="text-xs text-gray-500">El texto se guarda solo. Los adjuntos no se guardan con el boceto: agregalos cuando lo vayas a enviar.</p>
               )}
-              {compose.tipo === 'borrador' && estadoBorrador?.tipo === 'error' && !composeError && (
+              {compose.tipo === 'borrador' && conflicto && (
+                <div role="alert" className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  <p className="mb-2">{conflicto}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void guardarComoNuevo(compose.borrador)}
+                      disabled={duplicando}
+                      className="px-2 py-1 font-semibold bg-white border border-amber-300 rounded hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      {duplicando ? 'Guardando…' : 'Guardar lo mío como boceto nuevo'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void releerYAbrir(compose.borrador.id)}
+                      disabled={duplicando}
+                      className="px-2 py-1 bg-white border border-amber-300 rounded hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      Descartar lo mío y ver el otro
+                    </button>
+                  </div>
+                </div>
+              )}
+              {compose.tipo === 'borrador' && estadoBorrador?.tipo === 'error' && !composeError && !conflicto && (
                 <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{estadoBorrador.error}</p>
               )}
               {composeError && (
@@ -1215,7 +1335,7 @@ export default function MailsTab({ active, pedido }: {
               </button>
               <button
                 onClick={enviarCompose}
-                disabled={composeEnviando}
+                disabled={composeEnviando || (compose.tipo === 'borrador' && conflicto !== null)}
                 className="px-5 py-2 text-sm font-semibold bg-magenta-600 text-white rounded-lg hover:bg-magenta-700 disabled:opacity-50"
               >
                 {composeEnviando ? 'Enviando...' : 'Enviar'}

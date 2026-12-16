@@ -4,7 +4,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getGoogleAccessToken } from '@/lib/google'
 import { armarMime, cuerpoAHtml, enviarMime, NO_CONECTADO, type AdjuntoNuevo } from '@/lib/gmail-api'
-import { ESQUEMA_BOCETO, SISTEMA_BOCETO, textoAHtml, type MailBorrador } from '@/lib/mail-borradores'
+import { ESQUEMA_BOCETO, limpiarPara, SISTEMA_BOCETO, textoAHtml, type MailBorrador } from '@/lib/mail-borradores'
 import { accionNotas, esUuid, leerTodo, type R } from '@/lib/notas-accion'
 import { rutaDe, type Nodo } from '@/lib/notas-arbol'
 import { htmlATexto, sanearHtml } from '@/lib/notas-html'
@@ -21,13 +21,16 @@ const TIMEOUT_GMAIL = 30_000
 // Pasado este tiempo ningún envío sigue en curso (maxDuration de la página)
 const ESPERA_LIBERAR = 120_000
 
+const CONFLICTO = 'Este boceto cambió en otro dispositivo. Lo que escribiste sigue acá, sin guardar.'
+
 type Contenido = { para: string; asunto: string; cuerpo: string }
+type Conflicto = { ok: false; error: string; conflicto: true }
 
 function mapear(f: Record<string, unknown>): MailBorrador {
   return {
     id: f.id as string,
     nodoId: (f.nodo_id as string) ?? null,
-    para: f.para as string,
+    para: limpiarPara(f.para as string),
     asunto: f.asunto as string,
     cuerpo: sanearHtml(f.cuerpo as string),
     estado: f.estado as MailBorrador['estado'],
@@ -38,22 +41,48 @@ function mapear(f: Record<string, unknown>): MailBorrador {
 /** Campos a guardar, saneados. null si la entrada no tiene la forma esperada. */
 function contenidoLimpio(c: Contenido): Contenido | null {
   if (!c || [c.para, c.asunto, c.cuerpo].some(v => typeof v !== 'string')) return null
-  return { para: c.para.trim(), asunto: c.asunto, cuerpo: sanearHtml(c.cuerpo) }
+  return { para: limpiarPara(c.para), asunto: c.asunto, cuerpo: sanearHtml(c.cuerpo) }
 }
 
 const ahora = () => new Date().toISOString()
 
-/** Cambia el boceto solo si está en el estado `desde`. Devuelve si lo encontró. */
-async function cambiar(id: string, desde: MailBorrador['estado'], cambios: Record<string, unknown>): Promise<boolean> {
-  if (!esUuid(id)) return false
-  const { data, error } = await createAdminClient()
+/** Cambia el boceto solo si está en el estado `desde` y, si se pide, sin cambios desde `leido`. Devuelve su nueva fecha, o null. */
+async function cambiar(id: string, desde: MailBorrador['estado'], cambios: Record<string, unknown>, leido?: string): Promise<string | null> {
+  if (!esUuid(id)) return null
+  const update = createAdminClient()
     .from('notas_mail_borradores')
     .update({ ...cambios, updated_at: ahora() })
     .eq('id', id)
     .eq('estado', desde)
-    .select('id')
+  const { data, error } = await (leido === undefined ? update : update.eq('updated_at', leido)).select('updated_at')
   if (error) throw error
-  return !!data?.length
+  return data?.[0]?.updated_at ?? null
+}
+
+async function leer(id: string): Promise<MailBorrador | null> {
+  if (!esUuid(id)) return null
+  const { data, error } = await createAdminClient().from('notas_mail_borradores').select(COLUMNAS).eq('id', id).maybeSingle()
+  if (error) throw error
+  return data ? mapear(data) : null
+}
+
+/**
+ * Guarda sobre la versión `leido` del boceto, sin pisar lo que se haya escrito
+ * en otro dispositivo. Si la base ya tiene este mismo contenido no es conflicto:
+ * es el reintento de un guardado que sí había entrado.
+ */
+async function guardarSobre(id: string, limpio: Contenido, leido: string, cambios: Record<string, unknown> = {}): Promise<R<{ updatedAt: string }> | Conflicto> {
+  if (typeof leido !== 'string') return { ok: false, error: 'No se pudo leer el boceto a guardar.' }
+  const guardado = await cambiar(id, 'borrador', { ...limpio, ...cambios }, leido)
+  if (guardado) return { ok: true, updatedAt: guardado }
+
+  const vigente = await leer(id)
+  if (vigente?.estado !== 'borrador') return { ok: false, conflicto: true, error: NO_EDITABLE }
+  const igual = vigente.para === limpio.para && vigente.asunto === limpio.asunto && vigente.cuerpo === limpio.cuerpo
+  if (!igual) return { ok: false, conflicto: true, error: CONFLICTO }
+  if (Object.keys(cambios).length === 0) return { ok: true, updatedAt: vigente.updatedAt }
+  const segundo = await cambiar(id, 'borrador', { ...limpio, ...cambios }, vigente.updatedAt)
+  return segundo ? { ok: true, updatedAt: segundo } : { ok: false, conflicto: true, error: CONFLICTO }
 }
 
 /** Pide a Claude asunto y cuerpo en texto plano. */
@@ -134,11 +163,35 @@ export async function listarBorradores(): Promise<R<{ borradores: MailBorrador[]
   })
 }
 
-export async function guardarBorrador(id: string, contenido: Contenido): Promise<R> {
-  return accionNotas('operar', async () => {
+/** Un boceto tal como está en la base, para abrirlo. */
+export async function leerBorrador(id: string): Promise<R<{ borrador: MailBorrador }>> {
+  return accionNotas('ver', async () => {
+    const borrador = await leer(id)
+    return borrador?.estado === 'borrador' ? { ok: true, borrador } : { ok: false, error: NO_EDITABLE }
+  })
+}
+
+/** `leido` es el updatedAt que se leyó o que devolvió el último guardado. */
+export async function guardarBorrador(id: string, contenido: Contenido, leido: string): Promise<R<{ updatedAt: string }> | Conflicto> {
+  return accionNotas<{ updatedAt: string }, Conflicto>('operar', async () => {
     const limpio = contenidoLimpio(contenido)
     if (!limpio) return { ok: false, error: 'No se pudo leer el boceto a guardar.' }
-    return (await cambiar(id, 'borrador', { ...limpio })) ? { ok: true } : { ok: false, error: NO_EDITABLE }
+    return guardarSobre(id, limpio, leido)
+  })
+}
+
+/** Boceto nuevo con el texto de la pantalla, cuando el original cambió en otro dispositivo. */
+export async function duplicarBorrador(nodoId: string | null, contenido: Contenido): Promise<R<{ borrador: MailBorrador }>> {
+  return accionNotas('operar', async () => {
+    const limpio = contenidoLimpio(contenido)
+    if (!limpio || (nodoId !== null && !esUuid(nodoId))) return { ok: false, error: 'No se pudo leer el boceto a guardar.' }
+    const { data, error } = await createAdminClient()
+      .from('notas_mail_borradores')
+      .insert({ nodo_id: nodoId, ...limpio, estado: 'borrador', updated_at: ahora() })
+      .select(COLUMNAS)
+      .single()
+    if (error) throw error
+    return { ok: true, borrador: mapear(data) }
   })
 }
 
@@ -163,8 +216,9 @@ export async function eliminarBorrador(id: string): Promise<R> {
 export async function enviarBorrador(
   id: string,
   contenido: Contenido & { adjuntos: AdjuntoNuevo[] },
-): Promise<R | { ok: false; error: string; incierto: true }> {
-  return accionNotas<unknown, { ok: false; error: string; incierto: true }>('operar', async () => {
+  leido: string,
+): Promise<R | Conflicto | { ok: false; error: string; incierto: true }> {
+  return accionNotas<unknown, Conflicto | { ok: false; error: string; incierto: true }>('operar', async () => {
     const limpio = contenidoLimpio(contenido)
     if (!limpio) return { ok: false, error: 'No se pudo leer el boceto a enviar.' }
     if (!limpio.para.includes('@')) return { ok: false, error: 'Destinatario inválido' }
@@ -174,7 +228,8 @@ export async function enviarBorrador(
     if (!token) return { ok: false, error: NO_CONECTADO }
     const mime = armarMime({ ...limpio, html: cuerpoAHtml(limpio.cuerpo), adjuntos: contenido.adjuntos ?? [] })
 
-    if (!(await cambiar(id, 'borrador', { ...limpio, estado: 'enviando' }))) return { ok: false, error: NO_EDITABLE }
+    const tomado = await guardarSobre(id, limpio, leido, { estado: 'enviando' })
+    if (!tomado.ok) return tomado
 
     let status = 0
     let detalle = ''

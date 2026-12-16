@@ -39,6 +39,7 @@ const NODO = '10000000-0000-4000-8000-000000000001'
 const contenido = { para: 'a@b.com', asunto: 'Hola', cuerpo: '<p>x</p>' }
 const envio = { ...contenido, adjuntos: [] }
 const borrador = () => falso.db.notas_mail_borradores[0]
+const leido = () => borrador().updated_at as string
 const fetchMock = vi.fn()
 const respuesta = (json: unknown, extra = {}) => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(json) }], ...extra })
 
@@ -117,7 +118,7 @@ describe('generarBorrador', () => {
 
 describe('enviarBorrador', () => {
   it('doble envío llama a Gmail una sola vez', async () => {
-    const rs = await Promise.all([acc.enviarBorrador(ID, envio), acc.enviarBorrador(ID, envio)])
+    const rs = await Promise.all([acc.enviarBorrador(ID, envio, leido()), acc.enviarBorrador(ID, envio, leido())])
     expect(rs.filter(r => r.ok)).toHaveLength(1)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(borrador()).toMatchObject({ estado: 'enviado', ...contenido })
@@ -125,14 +126,14 @@ describe('enviarBorrador', () => {
   })
   it('400 vuelve a borrador y conserva el contenido final', async () => {
     fetchMock.mockResolvedValue(new Response('Invalid To header', { status: 400 }))
-    const r = await acc.enviarBorrador(ID, envio)
+    const r = await acc.enviarBorrador(ID, envio, leido())
     expect(r.ok).toBe(false)
     expect(r).not.toHaveProperty('incierto')
     expect(borrador()).toMatchObject({ estado: 'borrador', ...contenido })
   })
   it('503 y corte quedan en enviando, inciertos', async () => {
     fetchMock.mockResolvedValue(new Response('', { status: 503 }))
-    expect(await acc.enviarBorrador(ID, envio)).toMatchObject({ ok: false, incierto: true })
+    expect(await acc.enviarBorrador(ID, envio, leido())).toMatchObject({ ok: false, incierto: true })
     expect(borrador().estado).toBe('enviando')
     // Recién enviado puede seguir en curso: no se libera hasta los dos minutos
     expect((await acc.liberarBorrador(ID)).ok).toBe(false)
@@ -141,21 +142,21 @@ describe('enviarBorrador', () => {
     expect(await acc.liberarBorrador(ID)).toEqual({ ok: true })
     expect(borrador().estado).toBe('borrador')
     fetchMock.mockRejectedValue(new TypeError('fetch failed'))
-    expect(await acc.enviarBorrador(ID, envio)).toMatchObject({ ok: false, incierto: true })
+    expect(await acc.enviarBorrador(ID, envio, leido())).toMatchObject({ ok: false, incierto: true })
     expect(borrador().estado).toBe('enviando')
   })
   it('si Gmail lo aceptó pero no se pudo marcar, igual informa enviado', async () => {
     falso.fallarUnaVez('notas_mail_borradores', 'update', undefined, p => (p as { estado: string }).estado === 'enviado')
-    expect(await acc.enviarBorrador(ID, envio)).toEqual({ ok: true })
+    expect(await acc.enviarBorrador(ID, envio, leido())).toEqual({ ok: true })
     expect(borrador().estado).toBe('enviando')
   })
   it('sin Gmail conectado, sin destinatario o sin permiso no sale ni cambia el estado', async () => {
     h.token = null
-    expect((await acc.enviarBorrador(ID, envio)).ok).toBe(false)
+    expect((await acc.enviarBorrador(ID, envio, leido())).ok).toBe(false)
     h.token = 'tok'
-    expect((await acc.enviarBorrador(ID, { ...envio, para: 'nadie' })).ok).toBe(false)
+    expect((await acc.enviarBorrador(ID, { ...envio, para: 'nadie' }, leido())).ok).toBe(false)
     h.nivel = 'ver'
-    expect((await acc.enviarBorrador(ID, envio)).ok).toBe(false)
+    expect((await acc.enviarBorrador(ID, envio, leido())).ok).toBe(false)
     expect(fetchMock).not.toHaveBeenCalled()
     expect(borrador().estado).toBe('borrador')
   })
@@ -163,11 +164,37 @@ describe('enviarBorrador', () => {
 
 describe('guardar, listar y eliminar', () => {
   it('guarda solo en estado borrador, saneado', async () => {
-    expect(await acc.guardarBorrador(ID, { ...contenido, cuerpo: '<b>a</b><script>x</script>' })).toEqual({ ok: true })
+    expect(await acc.guardarBorrador(ID, { ...contenido, cuerpo: '<b>a</b><script>x</script>' }, 't')).toEqual({ ok: true, updatedAt: leido() })
     expect(borrador().cuerpo).toBe('<b>a</b>')
     borrador().estado = 'enviando'
-    expect((await acc.guardarBorrador(ID, contenido)).ok).toBe(false)
+    expect((await acc.guardarBorrador(ID, contenido, leido())).ok).toBe(false)
     expect(borrador().cuerpo).toBe('<b>a</b>')
+  })
+  it('no pisa lo que se editó en otro dispositivo, ni al guardar ni al enviar', async () => {
+    Object.assign(borrador(), { cuerpo: 'de otro', updated_at: 't2' })
+    expect(await acc.guardarBorrador(ID, contenido, 't')).toMatchObject({ ok: false, conflicto: true })
+    expect(await acc.enviarBorrador(ID, envio, 't')).toMatchObject({ ok: false, conflicto: true })
+    expect(borrador()).toMatchObject({ cuerpo: 'de otro', estado: 'borrador', updated_at: 't2' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    const copia = await acc.duplicarBorrador(NODO, contenido)
+    expect(copia).toMatchObject({ ok: true, borrador: { nodoId: NODO, ...contenido } })
+    expect(falso.db.notas_mail_borradores).toHaveLength(2)
+  })
+  it('repetir un guardado que había entrado no es conflicto, y se puede enviar', async () => {
+    const r = await acc.guardarBorrador(ID, contenido, 't')
+    expect(await acc.guardarBorrador(ID, contenido, 't')).toEqual(r)
+    expect(await acc.enviarBorrador(ID, envio, 't')).toEqual({ ok: true })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+  it('saca la coma final del destinatario al guardar, leer y enviar', async () => {
+    borrador().para = 'viejo@b.com, , '
+    const r = await acc.leerBorrador(ID)
+    expect(r.ok && r.borrador.para).toBe('viejo@b.com')
+    await acc.guardarBorrador(ID, { ...contenido, para: ' a@b.com, c@d.com, ' }, leido())
+    expect(borrador().para).toBe('a@b.com, c@d.com')
+    await acc.enviarBorrador(ID, { ...envio, para: 'a@b.com, ' }, leido())
+    expect(borrador()).toMatchObject({ para: 'a@b.com', estado: 'enviado' })
+    expect((await acc.leerBorrador(ID)).ok).toBe(false)
   })
   it('lista borradores y enviando, no enviados', async () => {
     falso.db.notas_mail_borradores.push({ ...borrador(), id: 'e', estado: 'enviando' }, { ...borrador(), id: 'f', estado: 'enviado' })
