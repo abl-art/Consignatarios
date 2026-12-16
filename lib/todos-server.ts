@@ -10,6 +10,27 @@ const INTENTOS = 5
 export type ResultadoTodos = { ok: true; todos: TodosPorFecha } | { ok: false; error: string }
 
 /**
+ * Todos los ToDo, sin control de permiso: para procesos sin usuario (crons) y
+ * para las actions que ya lo validaron. Vacío es vacío; una falla es error.
+ */
+export async function leerTodos(): Promise<ResultadoTodos> {
+  try {
+    const { data, error } = await createAdminClient().from('flujo_config').select('value').eq('key', KEY).maybeSingle()
+    if (error) throw error
+    return { ok: true, todos: parsear(data?.value) }
+  } catch (e) {
+    console.error('[todos] error leyendo', e)
+    return { ok: false, error: 'No se pudieron leer los ToDo. Probá de nuevo.' }
+  }
+}
+
+/** Formato viejo: una lista suelta, que la pantalla ya trataba como vacía. */
+function parsear(value: string | null | undefined): TodosPorFecha {
+  const leido = value ? JSON.parse(value) : {}
+  return Array.isArray(leido) ? {} : leido
+}
+
+/**
  * Lee, transforma y guarda los ToDo. Si la lectura falla no escribe (antes se
  * asumía lista vacía y se pisaba todo), y si otro guardó en el medio relee y
  * vuelve a aplicar `fn`, que puede correr más de una vez.
@@ -25,9 +46,7 @@ export async function modificarTodos(fn: (todos: TodosPorFecha) => TodosPorFecha
         .maybeSingle()
       if (error) throw error
 
-      const leido = fila?.value ? JSON.parse(fila.value) : {}
-      // Formato viejo: una lista suelta, que la pantalla ya trataba como vacía
-      const todos: TodosPorFecha = Array.isArray(leido) ? {} : leido
+      const todos = parsear(fila?.value)
       const antes = JSON.stringify(todos)
       const nuevos = fn(todos)
       const value = JSON.stringify(nuevos)

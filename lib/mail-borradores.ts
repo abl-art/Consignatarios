@@ -14,26 +14,37 @@ function escapar(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
+/** Sin la coma y los espacios que deja el autocompletado al final. */
+export function limpiarPara(para: string): string {
+  return para.replace(/[\s,]+$/, '').trim()
+}
+
 /** Texto plano de la IA a HTML del editor: escapa todo y arma párrafos y listas. */
 export function textoAHtml(texto: string): string {
-  const bloques: { tag: 'p' | 'ul' | 'ol'; lineas: string[] }[] = []
+  const bloques: { tag: 'p' | 'ul' | 'ol'; lineas: string[]; desde: number }[] = []
   let abierto = false
   for (const linea of texto.split(/\r?\n/).map(l => l.trim())) {
     if (!linea) {
       abierto = false
       continue
     }
-    const item = linea.match(/^(?:([-*•])|\d{1,2}[.)])\s+(.*)$/)
-    const tag = !item ? 'p' : item[1] ? 'ul' : 'ol'
+    const item = linea.match(/^(?:[-*•]|(\d{1,2})[.)])\s+(.*)$/)
+    const numero = item?.[1] ? Number(item[1]) : 1
+    const tag = !item ? 'p' : item[1] ? 'ol' : 'ul'
     const contenido = escapar(item ? item[2] : linea)
     const ultimo = bloques[bloques.length - 1]
-    if (abierto && ultimo.tag === tag) ultimo.lineas.push(contenido)
-    else bloques.push({ tag, lineas: [contenido] })
+    // Una línea en blanco entre ítems no corta la numeración
+    const sigue = tag === 'ol' && ultimo?.tag === 'ol' && numero === ultimo.desde + ultimo.lineas.length
+    if ((abierto && ultimo.tag === tag) || sigue) ultimo.lineas.push(contenido)
+    else bloques.push({ tag, lineas: [contenido], desde: numero })
     abierto = true
   }
   return bloques
-    .map(({ tag, lineas }) =>
-      tag === 'p' ? `<p>${lineas.join('<br>')}</p>` : `<${tag}>${lineas.map(l => `<li>${l}</li>`).join('')}</${tag}>`)
+    .map(({ tag, lineas, desde }) => {
+      if (tag === 'p') return `<p>${lineas.join('<br>')}</p>`
+      const start = tag === 'ol' && desde !== 1 ? ` start="${desde}"` : ''
+      return `<${tag}${start}>${lineas.map(l => `<li>${l}</li>`).join('')}</${tag}>`
+    })
     .join('')
 }
 

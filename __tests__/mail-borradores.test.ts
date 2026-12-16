@@ -66,6 +66,11 @@ describe('textoAHtml', () => {
       '<p>Hola:</p><p>Te paso:</p><ul><li>uno</li><li>dos</li></ul><ol><li>a</li><li>b</li></ol><p>Saludos,<br>yo</p>',
     )
   })
+  it('la numeración sigue aunque haya líneas en blanco o texto en el medio', () => {
+    expect(textoAHtml('1. a\n\n2. b\n\n3. c')).toBe('<ol><li>a</li><li>b</li><li>c</li></ol>')
+    expect(textoAHtml('1. a\n\ndetalle\n\n2. b')).toBe('<ol><li>a</li></ol><p>detalle</p><ol start="2"><li>b</li></ol>')
+    expect(textoAHtml('1. a\n\n1. otra lista')).toBe('<ol><li>a</li></ol><ol><li>otra lista</li></ol>')
+  })
   it('escapa el HTML', () => {
     expect(textoAHtml('<script>alert("1")</script> & más')).toBe('<p>&lt;script&gt;alert(&quot;1&quot;)&lt;/script&gt; &amp; más</p>')
   })

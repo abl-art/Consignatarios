@@ -48,7 +48,7 @@ export interface DepositoResumen {
   pendientesRegreso: number
 }
 export interface AgendaHoy {
-  todos: { texto: string; fecha: string; urgente: boolean }[]
+  todos: { texto: string; fecha: string; urgente: boolean }[] | null
   eventos: { titulo: string; horaInicio: string; horaFin: string }[] | null
 }
 export interface DatosInforme {
@@ -519,7 +519,9 @@ function bloqueAgenda(d: DatosInforme): string {
   if (!d.agenda) return tarjeta('Agenda de hoy', fallback('No disponible.'))
   const a = d.agenda
   let cuerpo = ''
-  if (a.todos.length === 0) {
+  if (a.todos === null) {
+    cuerpo += fallback('No se pudieron leer los ToDos.')
+  } else if (a.todos.length === 0) {
     cuerpo += fallback('Sin ToDos pendientes.')
   } else {
     cuerpo += tabla(

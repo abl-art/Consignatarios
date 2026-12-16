@@ -61,8 +61,10 @@ export async function reenviarMailBacklog(id: string): Promise<{ ok?: true; erro
 }
 
 /**
- * Yami marca la tarea como realizada: se cierra y se le carga a Emiliano un
- * ToDo en la fecha de HOY (el id estable backlog-<id> evita duplicados si se re-marca).
+ * Yami marca la tarea como realizada: se le carga a Emiliano un ToDo en la
+ * fecha de HOY y después se cierra. En ese orden, si algo falla la tarea sigue
+ * pendiente y se puede volver a marcar; el id estable backlog-<id> evita que el
+ * reintento duplique el ToDo, aunque sea otro día.
  */
 export async function marcarRealizadaBacklog(id: string): Promise<{ ok?: true; error?: string }> {
   const sinPermiso = await errorPermisoNotas('operar')
@@ -72,18 +74,19 @@ export async function marcarRealizadaBacklog(id: string): Promise<{ ok?: true; e
   if (!fila) return { error: 'Tarea no encontrada.' }
   if (fila.realizado_at) return { error: 'Ya estaba marcada como realizada.' }
 
+  const item = todoDeCompletada({ id, titulo: fila.titulo as string })
+  const res = await modificarTodos(todos => {
+    const yaEsta = Object.values(todos).some(dia => Array.isArray(dia) && dia.some(t => t.id === item.id))
+    return yaEsta ? todos : aplicarOps(todos, [{ t: 'add', fecha: hoyArgentina(), item }])
+  })
+  if (!res.ok) return { error: `La tarea sigue pendiente porque no se pudo cargar el ToDo. ${res.error}` }
+
   const { error } = await admin
     .from('backlog_operaciones')
     .update({ realizado_at: new Date().toISOString() })
     .eq('id', id)
-  if (error) return { error: error.message }
-
-  // ToDo para Emiliano el día de la completación
-  const item = todoDeCompletada({ id, titulo: fila.titulo as string })
-  const res = await modificarTodos(todos => aplicarOps(todos, [{ t: 'add', fecha: hoyArgentina(), item }]))
-
   revalidatePath('/notas')
-  if (!res.ok) return { error: `La tarea quedó realizada, pero no se pudo cargar el ToDo: ${res.error}` }
+  if (error) return { error: `No se pudo marcar como realizada: ${error.message}` }
   return { ok: true }
 }
 

@@ -36,7 +36,7 @@ import { getWarehouseReport } from '@/lib/actions/warehouse-andreani'
 import { fetchAlertasEnvios, fetchDemorasEntrega } from '@/lib/gocelular'
 import { getArrepentimientos } from '@/lib/actions/arrepentimientos'
 import { getPendientesRegreso } from '@/lib/actions/envios-regreso'
-import { fetchTodos } from '@/app/(admin)/notas/actions'
+import { leerTodos } from '@/lib/todos-server'
 import { eventosDelDia } from '@/lib/calendar-google'
 
 // ─── Fechas ART ───────────────────────────────────────────────────────────
@@ -280,9 +280,11 @@ async function bloqueDeposito(ayer: string, fecha: string): Promise<DatosInforme
 }
 
 async function bloqueAgenda(hoy: string): Promise<DatosInforme['agenda']> {
-  const todosRaw = await fetchTodos()
+  // Sin control de permiso: el informe sale de un cron, sin usuario
+  const leidos = await leerTodos()
+  if (!leidos.ok) console.error('informe-diario: no se pudieron leer los ToDo:', leidos.error)
   // Solo los ToDos del día (pedido de Emiliano 19/11: sin los vencidos viejos)
-  const todos = todosDelDia(todosRaw, hoy)
+  const todos = leidos.ok ? todosDelDia(leidos.todos, hoy) : null
 
   let eventos: { titulo: string; horaInicio: string; horaFin: string }[] | null
   try {

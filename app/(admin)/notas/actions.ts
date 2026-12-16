@@ -3,7 +3,7 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { errorPermisoNotas } from '@/lib/notas-permisos'
 import { aplicarOps, validarOps, type TodoOp } from '@/lib/todos'
-import { modificarTodos, type ResultadoTodos } from '@/lib/todos-server'
+import { leerTodos, modificarTodos, type ResultadoTodos } from '@/lib/todos-server'
 
 type SaveResult = { ok: true } | { ok: false; error: string }
 
@@ -36,11 +36,8 @@ async function leerConfig(key: string) {
 
 export async function fetchTodos(): Promise<Record<string, unknown>> {
   if (await errorPermisoNotas('ver')) return {}
-  const sb = createAdminClient()
-  const { data } = await sb.from('flujo_config').select('value').eq('key', 'app_todos').single()
-  if (!data?.value) return {}
-  const raw = JSON.parse(data.value)
-  return Array.isArray(raw) ? {} : raw
+  const r = await leerTodos()
+  return r.ok ? r.todos : {}
 }
 
 /** Aplica cambios puntuales sobre los ToDo y devuelve la lista completa ya guardada. */
