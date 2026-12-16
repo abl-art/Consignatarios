@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react'
 import { fetchTodos, aplicarTodos, guardarNotasEventos, fetchNotasEventos } from './actions'
-import { esPasajero, SIN_CONEXION, sinExcepcion } from '@/lib/cola-guardado'
+import { ColaGuardado, esPasajero, SIN_CONEXION, sinExcepcion, type EstadoGuardado } from '@/lib/cola-guardado'
 import { aplicarOps, hoyArgentina, recordatoriosVencidos, type Todo, type TodoOp } from '@/lib/todos'
 
 type WeekData = Record<string, Todo[]>
@@ -68,6 +68,9 @@ interface CalEvent {
   asistentes: string[]
 }
 
+/** Clave única: las notas de eventos se guardan todas juntas. */
+const EVENTOS = 'eventos'
+
 type EventosMeta = Record<string, { texto?: string; color?: string; done?: boolean }>
 
 export default function TodoTab({ initialData, initialNotasEventos, refresco, onAbrirNota }: {
@@ -84,9 +87,17 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
   const [showCrear, setShowCrear] = useState<string | null>(null)
   const [eventoAbierto, setEventoAbierto] = useState<CalEvent | null>(null)
   const [notasEventos, setNotasEventos] = useState<EventosMeta>(initialNotasEventos)
-  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved')
-  const notasEvTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [errorGuardado, setErrorGuardado] = useState<string | null>(null)
+  // Cada cola tiene su estado: que una termine no dice nada de la otra
+  const [estadoTodos, setEstadoTodos] = useState<EstadoGuardado>({ tipo: 'guardado' })
+  const [estadoEventos, setEstadoEventos] = useState<EstadoGuardado>({ tipo: 'guardado' })
+  const colaEventosRef = useRef<ColaGuardado<EventosMeta> | null>(null)
+  colaEventosRef.current ??= new ColaGuardado<EventosMeta>({
+    guardar: (_, metas) => guardarNotasEventos(metas),
+    alCambiar: (_, estado) => setEstadoEventos(estado),
+    espera: 500,
+  })
+  const colaEventos = colaEventosRef.current
+  const evDataRef = useRef(initialNotasEventos)
   // Última lista leída de la base, sin los cambios pendientes
   const baseRef = useRef<WeekData>(initialData)
   const saveQueue = useRef<Promise<void>>(Promise.resolve())
@@ -104,24 +115,31 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
       const r = await sinExcepcion(() => aplicarTodos([]))
       if (r.ok) {
         mostrar(r.todos)
-        if (pendientes.current.length === 0) informar(null)
+        informar(null)
         return
       }
       const leidos = await fetchTodos().catch(() => ({})) as WeekData
       if (Object.keys(leidos).length > 0) mostrar(leidos)
       else if ('corte' in r || esPasajero(r.error)) informar('No se pudieron actualizar los ToDo.')
     })
+    if (colaEventos.sucio(EVENTOS)) {
+      void colaEventos.enviar(EVENTOS)
+      return
+    }
+    const antes = evDataRef.current
     fetchNotasEventos().then(fresh => {
-      // Vacío también puede ser una falla de lectura: queda lo que ya se ve
-      if (Object.keys(fresh).length === 0) return
+      // Vacío también puede ser una falla de lectura: queda lo que ya se ve.
+      // Y si se editó mientras llegaba, esta lectura es vieja
+      if (Object.keys(fresh).length === 0 || evDataRef.current !== antes) return
       setNotasEventos(fresh)
       evDataRef.current = fresh
     }).catch(() => {})
   }
 
   function informar(error: string | null) {
-    setErrorGuardado(error)
-    setSaveStatus(error ? 'error' : 'saved')
+    if (error) setEstadoTodos({ tipo: 'error', error })
+    // Pudo entrar otro cambio mientras se guardaba este
+    else setEstadoTodos({ tipo: pendientes.current.length > 0 ? 'guardando' : 'guardado' })
   }
 
   // Al montar y cuando otra pestaña agrega un ToDo: cargar datos frescos
@@ -134,22 +152,21 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
       if (document.visibilityState === 'hidden') {
         // Guardar al salir
         enviarPendientes()
-        const evPayload = JSON.stringify(evDataRef.current)
-        saveQueue.current = saveQueue.current.then(async () => {
-          try {
-            await guardarNotasEventos(JSON.parse(evPayload))
-          } catch { /* best effort */ }
-        })
+        colaEventos.enviarTodo()
       } else {
         // Al volver: re-fetch para sincronizar con otros dispositivos
         syncFromDB()
       }
     }
+    const onOnline = () => { enviarPendientes(); colaEventos.enviarTodo() }
+    colaEventos.activa = true
     document.addEventListener('visibilitychange', onVisibilityChange)
-    window.addEventListener('online', enviarPendientes)
+    window.addEventListener('online', onOnline)
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange)
-      window.removeEventListener('online', enviarPendientes)
+      window.removeEventListener('online', onOnline)
+      colaEventos.activa = false
+      colaEventos.enviarTodo()
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -185,7 +202,7 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
     saveQueue.current = saveQueue.current.then(async () => {
       const lote = pendientes.current
       if (lote.length === 0) return
-      setSaveStatus('saving')
+      setEstadoTodos({ tipo: 'guardando' })
       const result = await saveWithRetry(async () => {
         const r = await aplicarTodos(lote)
         if (r.ok) {
@@ -206,7 +223,7 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
   function cambiarTodos(op: TodoOp) {
     pendientes.current = [...pendientes.current, op]
     mostrar(baseRef.current)
-    setSaveStatus('saving')
+    setEstadoTodos({ tipo: 'guardando' })
     enviarPendientes()
   }
 
@@ -226,29 +243,13 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
   function updateText(fecha: string, id: string, text: string) {
     cambiarTodos({ t: 'set', fecha, id, cambios: { text } })
   }
-  const evSaveQueue = useRef<Promise<void>>(Promise.resolve())
-  const evDataRef = useRef(initialNotasEventos)
-
-  function persistEventos(updated: EventosMeta) {
-    evDataRef.current = updated
-    lsSet(LS_KEYS.notasEventos, updated)
-    setSaveStatus('saving')
-    evSaveQueue.current = evSaveQueue.current.then(async () => {
-      const result = await saveWithRetry(() => guardarNotasEventos(evDataRef.current))
-      informar(result.ok ? null : result.error)
-    })
-  }
 
   function updateEventoMeta(eventId: string, partial: Partial<{ texto: string; color: string; done: boolean }>) {
-    const current = notasEventos[eventId] || {}
-    const updated = { ...notasEventos, [eventId]: { ...current, ...partial } }
+    const updated = { ...evDataRef.current, [eventId]: { ...evDataRef.current[eventId], ...partial } }
+    evDataRef.current = updated
     setNotasEventos(updated)
-    if ('texto' in partial) {
-      if (notasEvTimeout.current) clearTimeout(notasEvTimeout.current)
-      notasEvTimeout.current = setTimeout(() => { persistEventos(updated) }, 500)
-    } else {
-      persistEventos(updated)
-    }
+    lsSet(LS_KEYS.notasEventos, updated)
+    colaEventos.editar(EVENTOS, updated)
   }
 
   function ciclarPrioridad(fecha: string, id: string) {
@@ -258,6 +259,8 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
   }
 
   const vencidos = recordatoriosVencidos(data, hoy)
+  const error = [estadoTodos, estadoEventos].find(e => e.tipo === 'error')
+  const guardado = estadoTodos.tipo === 'guardado' && estadoEventos.tipo === 'guardado'
 
   return (
     <div>
@@ -265,10 +268,10 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
         <button onClick={() => setWeekOffset(w => w - 1)} className="px-3 py-1.5 text-sm text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">&larr; Anterior</button>
         <div className="text-center">
           <p className="text-sm font-semibold text-gray-900">{`Semana ${fechaCorta(dias[0].fecha)} al ${fechaCorta(dias[4].fecha)}`}</p>
-          <p role="status" className={`text-[10px] ${saveStatus === 'saving' ? 'text-yellow-600' : saveStatus === 'error' ? 'text-red-600' : 'text-green-600'}`}>
-            {saveStatus === 'saving' ? '● Guardando...' : saveStatus === 'error' ? `● ${errorGuardado ?? 'No se pudo guardar.'}` : '● Guardado'}
+          <p role="status" className={`text-[10px] ${error ? 'text-red-600' : guardado ? 'text-green-600' : 'text-yellow-600'}`}>
+            {error ? `● ${error.error}` : guardado ? '● Guardado' : '● Guardando...'}
           </p>
-          {saveStatus === 'error' && <button onClick={syncFromDB} className="text-xs text-magenta-600 hover:underline">Reintentar</button>}
+          {error && <button onClick={syncFromDB} className="text-xs text-magenta-600 hover:underline">Reintentar</button>}
           {weekOffset !== 0 && <button onClick={() => setWeekOffset(0)} className="text-xs text-magenta-600 hover:underline">Ir a esta semana</button>}
         </div>
         <div className="flex items-center gap-2">

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { crearNodo, eliminarNodo, fetchNodos, guardarContenido, moverNodo, renombrarNodo, restaurarNodo } from './arbol-actions'
 import { borrarClave, borrarRespaldo, guardarRespaldo, tomarRecuperables, type Respaldo } from './respaldo-notas'
-import { ColaGuardado, sinExcepcion, type EstadoGuardado, type ResultadoGuardado } from '@/lib/cola-guardado'
+import { ColaGuardado, DEMASIADO_PESADO, pesaDemasiado, sinExcepcion, type EstadoGuardado, type ResultadoGuardado } from '@/lib/cola-guardado'
 import { descendientes, rutaDe, type Nodo } from '@/lib/notas-arbol'
 
 export interface Aviso {
@@ -88,10 +88,12 @@ export function useNotas() {
     if (!t) return { ok: true }
     const envios = t.enDuda !== undefined && t.enDuda !== html ? [t.enDuda, html] : [html]
     for (const envio of envios) {
+      if (pesaDemasiado(envio)) return { ok: false, error: DEMASIADO_PESADO }
       t.enDuda = envio
       const r = await guardarContenido(id, envio, t.version)
-      if (!r.ok) return r
+      // Hubo respuesta: ya no hay duda. Solo un corte (excepción) la deja
       t.enDuda = undefined
+      if (!r.ok) return r
       if (r.copia) {
         pasarACopia(id, envio, r.copia)
         return { ok: true }
@@ -237,6 +239,10 @@ export function useNotas() {
   }
 
   async function recuperar(r: Respaldo) {
+    if (pesaDemasiado(r.html)) {
+      setAviso({ tipo: 'error', texto: DEMASIADO_PESADO })
+      return
+    }
     if (!(await cola.enviar(r.id))) {
       setAviso({ tipo: 'error', texto: 'Primero hay que guardar lo que estás escribiendo en esa nota. Probá de nuevo.' })
       return

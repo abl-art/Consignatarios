@@ -7,6 +7,18 @@ export type EstadoGuardado = { tipo: 'guardado' | 'pendiente' | 'guardando' } | 
 
 export const SIN_CONEXION = 'Sin conexión. Lo que escribiste sigue acá.'
 
+// Las server actions aceptan hasta 5 MB por pedido (next.config.mjs) y Vercel
+// corta en 4,5 MB. Pasado eso el pedido ni llega y parece un corte de red.
+const MAX_BYTES = 4 * 1024 * 1024
+
+export const DEMASIADO_PESADO =
+  'Es demasiado pesado para guardarse: el máximo son 4 MB. Sacá alguna imagen o pasá una parte a otro lado y se guarda solo.'
+
+/** Mide lo que viaja: UTF-8, con las comillas y saltos escapados. */
+export function pesaDemasiado(texto: string): boolean {
+  return new TextEncoder().encode(JSON.stringify(texto)).length > MAX_BYTES
+}
+
 /** El servidor termina así las fallas pasajeras. Repetir el resto (permiso, dato inválido) no cambia nada. */
 export function esPasajero(error: string): boolean {
   return error.endsWith('Probá de nuevo.')

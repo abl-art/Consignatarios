@@ -27,6 +27,7 @@ beforeEach(() => {
   base = [nodo('N1', null), nodo('N2', 'N1'), nodo('N3', 'N2'), nodo('N4', 'N3'), nodo('N5', 'N4'), nodo('Otra', null, { orden: 2 })]
   arbol.fetchNodos.mockImplementation(async () => ({ ok: true, nodos: structuredClone(base) }))
   todos.fetchNotasEventos.mockResolvedValue({})
+  todos.guardarNotasEventos.mockResolvedValue({ ok: true })
   vi.stubGlobal('fetch', vi.fn(async () => ({ status: 401 })))
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals() })
@@ -154,6 +155,19 @@ describe('guardado de notas', () => {
     expect(Object.keys(localStorage).some(k => k.startsWith('notas_re'))).toBe(false)
   })
 
+  it('un texto demasiado pesado no se manda ni traba lo que sigue', async () => {
+    arbol.guardarContenido.mockResolvedValue({ ok: true, version: 2 })
+    await abrirNotas()
+    fireEvent.click(item('Otra'))
+    escribir('ñ'.repeat(2.2 * 1024 * 1024)) // 2,2 M de caracteres, 4,4 MB en UTF-8
+    fireEvent.click(screen.getByRole('button', { name: 'Mandar mail' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Redactar boceto' }))
+    expect(await screen.findByText(/demasiado pesado/)).toBeInTheDocument()
+    expect(arbol.guardarContenido).not.toHaveBeenCalled()
+    escribir('más liviano')
+    await waitFor(() => expect(arbol.guardarContenido.mock.calls).toEqual([['Otra', 'más liviano', 1]]), { timeout: 2000 })
+  })
+
   it('si falla la carga no muestra un árbol vacío', async () => {
     arbol.fetchNodos.mockResolvedValueOnce({ ok: false, error: 'No se pudo completar la operación. Probá de nuevo.' })
     render(<NotasTab pedido={null} onRecordatorio={() => {}} onBorrador={() => {}} />)
@@ -208,6 +222,28 @@ describe('ToDo', () => {
     expect(await screen.findByText(/Sin permiso/)).toBeInTheDocument()
     expect(textos()).toEqual(['fresco'])
     expect(todos.aplicarTodos.mock.calls.length).toBe(antes + 1)
+  })
+
+  it('no dice Guardado mientras quede algo pendiente en alguna de las dos colas', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ status: 200, json: async () => ({ events: [{ id: 'ev', titulo: 'Reunión', horaInicio: '', horaFin: '', asistentes: [] }] }) })))
+    todos.aplicarTodos.mockResolvedValue({ ok: true, todos: {} })
+    montar({})
+    const evento = (await screen.findAllByRole('button', { name: 'Reunión' }))[0]
+    await waitFor(() => expect(screen.getByText('● Guardado')).toBeInTheDocument())
+
+    let soltar = (_: unknown) => {}
+    todos.guardarNotasEventos.mockImplementationOnce(() => new Promise(r => { soltar = r }))
+    fireEvent.click(evento.parentElement!.querySelector('input')!)
+    agregar('x') // esta cola termina enseguida
+    await waitFor(() => expect(todos.aplicarTodos.mock.calls.filter(c => c[0].length > 0)).toHaveLength(1))
+    await waitFor(() => expect(todos.guardarNotasEventos).toHaveBeenCalled())
+    expect(screen.getByText('● Guardando...')).toBeInTheDocument()
+    await act(async () => { soltar(SIN_PERMISO) })
+    expect(screen.getByText(/Sin permiso/)).toBeInTheDocument()
+    agregar('y')
+    await waitFor(() => expect(todos.aplicarTodos.mock.calls.filter(c => c[0].length > 0)).toHaveLength(2))
+    expect(screen.getByText(/Sin permiso/)).toBeInTheDocument()
+    expect(screen.queryByText('● Guardado')).toBeNull()
   })
 
   it('un recordatorio vencido se ve arriba y abre su nota', async () => {
