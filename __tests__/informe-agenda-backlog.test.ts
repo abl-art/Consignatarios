@@ -46,7 +46,7 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 describe('informe diario sin usuario', () => {
   it('incluye los ToDo del día, y fetchTodos sigue exigiendo permiso', async () => {
     expect((await recolectarDatosInforme()).agenda?.todos?.map(t => t.texto)).toEqual(['Llamar'])
-    expect(await fetchTodos()).toEqual({})
+    expect(await fetchTodos()).toEqual({ ok: false, error: 'Sin permiso para esta acción' })
   })
   it('si falla la lectura lo registra y no lo informa como lista vacía', async () => {
     falso.fallarUnaVez('flujo_config', 'select')

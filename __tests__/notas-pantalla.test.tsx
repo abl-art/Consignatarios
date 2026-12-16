@@ -26,7 +26,8 @@ beforeEach(() => {
   document.queryCommandState = () => false
   base = [nodo('N1', null), nodo('N2', 'N1'), nodo('N3', 'N2'), nodo('N4', 'N3'), nodo('N5', 'N4'), nodo('Otra', null, { orden: 2 })]
   arbol.fetchNodos.mockImplementation(async () => ({ ok: true, nodos: structuredClone(base) }))
-  todos.fetchNotasEventos.mockResolvedValue({})
+  todos.fetchTodos.mockImplementation(async () => ({ ok: true, todos: {} }))
+  todos.fetchNotasEventos.mockResolvedValue({ ok: true, eventos: {} })
   todos.guardarNotasEventos.mockResolvedValue({ ok: true })
   vi.stubGlobal('fetch', vi.fn(async () => ({ status: 401 })))
 })
@@ -95,7 +96,7 @@ describe('árbol', () => {
 describe('guardado de notas', () => {
   it('en un conflicto sigue en la copia y no pisa el original', async () => {
     const copia = nodo('copia', null, { titulo: 'Otra (copia en conflicto)', contenido: 'local' })
-    let responder = (_: unknown) => {}
+    let responder: (r: unknown) => void = () => {}
     arbol.guardarContenido.mockImplementationOnce(() => new Promise(r => { responder = r })).mockResolvedValue({ ok: true, version: 2 })
     await abrirNotas()
     fireEvent.click(item('Otra'))
@@ -195,9 +196,10 @@ describe('ToDo', () => {
   it('muestra el cambio al instante y lo reaplica sobre lo que llega de la base', async () => {
     expect(hoyArgentina()).toBe(HOY)
     let servidor: TodosPorFecha = { [HOY]: [t('a')] }
+    todos.fetchTodos.mockImplementation(async () => ({ ok: true, todos: servidor }))
     todos.aplicarTodos.mockImplementation(async (ops: TodoOp[]) => ({ ok: true, todos: (servidor = aplicarOps(servidor, ops)) }))
     montar({ [HOY]: [t('a')] })
-    await waitFor(() => expect(todos.aplicarTodos).toHaveBeenCalledWith([]))
+    await waitFor(() => expect(todos.fetchTodos).toHaveBeenCalled())
     servidor = { [HOY]: [t('a'), t('de otro')] }
     agregar('nueva')
     expect(textos()).toEqual(['a', 'nueva'])
@@ -205,8 +207,7 @@ describe('ToDo', () => {
   })
 
   it('una falla de lectura no vacía la pantalla', async () => {
-    todos.aplicarTodos.mockResolvedValue({ ok: false, error: 'No se pudieron guardar los ToDo. Probá de nuevo.' })
-    todos.fetchTodos.mockResolvedValue({})
+    todos.fetchTodos.mockResolvedValue({ ok: false, error: 'No se pudieron leer los ToDo. Probá de nuevo.', pasajero: true })
     montar({ [HOY]: [t('a')] })
     expect(await screen.findByText(/No se pudieron actualizar los ToDo/)).toBeInTheDocument()
     expect(textos()).toEqual(['a'])
@@ -214,14 +215,13 @@ describe('ToDo', () => {
 
   it('quien solo puede ver lee igual, y al escribir ve el error sin reintentos', async () => {
     todos.aplicarTodos.mockResolvedValue(SIN_PERMISO)
-    todos.fetchTodos.mockResolvedValue({ [HOY]: [t('fresco')] })
+    todos.fetchTodos.mockResolvedValue({ ok: true, todos: { [HOY]: [t('fresco')] } })
     montar({})
     await waitFor(() => expect(textos()).toEqual(['fresco']))
-    const antes = todos.aplicarTodos.mock.calls.length
     agregar('x')
     expect(await screen.findByText(/Sin permiso/)).toBeInTheDocument()
     expect(textos()).toEqual(['fresco'])
-    expect(todos.aplicarTodos.mock.calls.length).toBe(antes + 1)
+    expect(todos.aplicarTodos).toHaveBeenCalledTimes(1)
   })
 
   it('no dice Guardado mientras quede algo pendiente en alguna de las dos colas', async () => {
@@ -231,28 +231,28 @@ describe('ToDo', () => {
     const evento = (await screen.findAllByRole('button', { name: 'Reunión' }))[0]
     await waitFor(() => expect(screen.getByText('● Guardado')).toBeInTheDocument())
 
-    let soltar = (_: unknown) => {}
+    let soltar: (r: unknown) => void = () => {}
     todos.guardarNotasEventos.mockImplementationOnce(() => new Promise(r => { soltar = r }))
     fireEvent.click(evento.parentElement!.querySelector('input')!)
     agregar('x') // esta cola termina enseguida
-    await waitFor(() => expect(todos.aplicarTodos.mock.calls.filter(c => c[0].length > 0)).toHaveLength(1))
+    await waitFor(() => expect(todos.aplicarTodos.mock.calls).toHaveLength(1))
     await waitFor(() => expect(todos.guardarNotasEventos).toHaveBeenCalled())
     expect(screen.getByText('● Guardando...')).toBeInTheDocument()
     await act(async () => { soltar(SIN_PERMISO) })
     expect(screen.getByText(/Sin permiso/)).toBeInTheDocument()
     agregar('y')
-    await waitFor(() => expect(todos.aplicarTodos.mock.calls.filter(c => c[0].length > 0)).toHaveLength(2))
+    await waitFor(() => expect(todos.aplicarTodos.mock.calls).toHaveLength(2))
     expect(screen.getByText(/Sin permiso/)).toBeInTheDocument()
     expect(screen.queryByText('● Guardado')).toBeNull()
   })
 
   it('un recordatorio vencido se ve arriba y abre su nota', async () => {
     const datos = { '2026-12-10': [t('Compras > Samsung', { recordatorio: true, notaId: 'n9' }), t('vieja')] }
-    todos.aplicarTodos.mockResolvedValue({ ok: true, todos: datos })
+    todos.fetchTodos.mockResolvedValue({ ok: true, todos: datos })
     const abrir = montar(datos)
     expect(screen.getByText('Vencidos (1)')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Abrir la nota: Compras > Samsung' }))
     expect(abrir).toHaveBeenCalledWith('n9')
-    await waitFor(() => expect(todos.aplicarTodos).toHaveBeenCalled())
+    await waitFor(() => expect(todos.fetchTodos).toHaveBeenCalled())
   })
 })

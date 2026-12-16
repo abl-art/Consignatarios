@@ -1,7 +1,10 @@
 // Autoguardado con una cola por clave (una nota, un boceto). Sin React ni I/O
 // propia: la usan las pantallas de /notas.
 
-export type ResultadoGuardado = { ok: true } | { ok: false; error: string }
+/** `pasajero`: repetir lo mismo puede funcionar. Sin la marca (permiso, dato inválido) repetirlo no cambia nada. */
+export type Falla = { ok: false; error: string; pasajero?: true }
+
+export type ResultadoGuardado = { ok: true } | Falla
 
 export type EstadoGuardado = { tipo: 'guardado' | 'pendiente' | 'guardando' } | { tipo: 'error'; error: string }
 
@@ -19,17 +22,12 @@ export function pesaDemasiado(texto: string): boolean {
   return new TextEncoder().encode(JSON.stringify(texto)).length > MAX_BYTES
 }
 
-/** El servidor termina así las fallas pasajeras. Repetir el resto (permiso, dato inválido) no cambia nada. */
-export function esPasajero(error: string): boolean {
-  return error.endsWith('Probá de nuevo.')
-}
-
 /** Llama a una server action y convierte un corte de red en un resultado con error. */
-export async function sinExcepcion<T>(accion: () => Promise<T>): Promise<T | { ok: false; error: string; corte: true }> {
+export async function sinExcepcion<T>(accion: () => Promise<T>): Promise<T | { ok: false; error: string; pasajero: true; corte: true }> {
   try {
     return await accion()
   } catch {
-    return { ok: false, error: SIN_CONEXION, corte: true }
+    return { ok: false, error: SIN_CONEXION, pasajero: true, corte: true }
   }
 }
 
@@ -111,7 +109,7 @@ export class ColaGuardado<T> {
         e.fallos++
         this.opciones.alCambiar?.(id, { tipo: 'error', error: r.error })
         // Un corte de red se reintenta hasta que vuelva; un error del servidor, pocas veces
-        if ('corte' in r || (esPasajero(r.error) && e.fallos <= MAX_REINTENTOS)) {
+        if ('corte' in r || (r.pasajero && e.fallos <= MAX_REINTENTOS)) {
           this.programar(id, e, Math.min(ESPERA_MAXIMA, 1000 * 2 ** e.fallos))
         }
         return false

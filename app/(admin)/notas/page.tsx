@@ -2,27 +2,13 @@ export const dynamic = 'force-dynamic'
 // Redactar un boceto de mail con Claude puede tardar (lib/actions/mail-borradores.ts)
 export const maxDuration = 120
 
-import { createAdminClient } from '@/lib/supabase/admin'
+import { fetchNotasEventos, fetchTodos } from './actions'
 import NotasClient from './NotasClient'
 
-async function getData() {
-  const sb = createAdminClient()
-  const [{ data: todosRow }, { data: notasEvRow }] = await Promise.all([
-    sb.from('flujo_config').select('value').eq('key', 'app_todos').single(),
-    sb.from('flujo_config').select('value').eq('key', 'app_notas_eventos').single(),
-  ])
-  const todosRaw = todosRow?.value ? JSON.parse(todosRow.value) : {}
-  const todos = Array.isArray(todosRaw) ? {} : todosRaw
-  const notasEvRaw = notasEvRow?.value ? JSON.parse(notasEvRow.value) : {}
-  // Compatibilidad: si los valores son strings (formato viejo), convertir a objeto
-  const notasEventos: Record<string, { texto?: string; color?: string; done?: boolean }> = {}
-  for (const [k, v] of Object.entries(notasEvRaw)) {
-    notasEventos[k] = typeof v === 'string' ? { texto: v } : (v as { texto?: string; color?: string; done?: boolean })
-  }
-  return { todos, notasEventos }
-}
-
 export default async function NotasPage() {
-  const { todos, notasEventos } = await getData()
-  return <NotasClient initialTodos={todos} initialNotasEventos={notasEventos} />
+  // Las actions controlan el permiso. El layout no alcanza: en una navegación
+  // del cliente Next puede pedir solo la página, sin volver a correrlo.
+  const [todos, eventos] = await Promise.all([fetchTodos(), fetchNotasEventos()])
+  // Si algo falló arranca vacío: al montarse, la pantalla vuelve a leer y avisa
+  return <NotasClient initialTodos={todos.ok ? todos.todos : {}} initialNotasEventos={eventos.ok ? eventos.eventos : {}} />
 }

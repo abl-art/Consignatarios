@@ -2,12 +2,13 @@
 // server actions, no es una action en sí misma.
 
 import { createAdminClient } from '@/lib/supabase/admin'
+import type { Falla } from '@/lib/cola-guardado'
 import type { TodosPorFecha } from '@/lib/todos'
 
 const KEY = 'app_todos'
 const INTENTOS = 5
 
-export type ResultadoTodos = { ok: true; todos: TodosPorFecha } | { ok: false; error: string }
+export type ResultadoTodos = { ok: true; todos: TodosPorFecha } | Falla
 
 /**
  * Todos los ToDo, sin control de permiso: para procesos sin usuario (crons) y
@@ -20,7 +21,7 @@ export async function leerTodos(): Promise<ResultadoTodos> {
     return { ok: true, todos: parsear(data?.value) }
   } catch (e) {
     console.error('[todos] error leyendo', e)
-    return { ok: false, error: 'No se pudieron leer los ToDo. Probá de nuevo.' }
+    return { ok: false, error: 'No se pudieron leer los ToDo. Probá de nuevo.', pasajero: true }
   }
 }
 
@@ -67,9 +68,9 @@ export async function modificarTodos(fn: (todos: TodosPorFecha) => TodosPorFecha
       if (errorGuardar) throw errorGuardar
       if (guardadas?.length) return { ok: true, todos: nuevos }
     }
-    return { ok: false, error: 'Otro dispositivo está guardando al mismo tiempo. Probá de nuevo.' }
+    return { ok: false, error: 'Otro dispositivo está guardando al mismo tiempo. Probá de nuevo.', pasajero: true }
   } catch (e) {
     console.error('[todos] error guardando', e)
-    return { ok: false, error: 'No se pudieron guardar los ToDo. Probá de nuevo.' }
+    return { ok: false, error: 'No se pudieron guardar los ToDo. Probá de nuevo.', pasajero: true }
   }
 }

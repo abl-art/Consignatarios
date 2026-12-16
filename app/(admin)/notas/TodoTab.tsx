@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from 'react'
 import { fetchTodos, aplicarTodos, guardarNotasEventos, fetchNotasEventos } from './actions'
-import { ColaGuardado, esPasajero, SIN_CONEXION, sinExcepcion, type EstadoGuardado } from '@/lib/cola-guardado'
+import { ColaGuardado, SIN_CONEXION, sinExcepcion, type EstadoGuardado, type ResultadoGuardado } from '@/lib/cola-guardado'
 import { aplicarOps, hoyArgentina, recordatoriosVencidos, type Todo, type TodoOp } from '@/lib/todos'
 
 type WeekData = Record<string, Todo[]>
@@ -43,13 +43,13 @@ function lsSet(key: string, value: unknown) {
 // ─── Save with retry ───────────────────────────────────────────────────────
 
 async function saveWithRetry(
-  fn: () => Promise<{ ok: true } | { ok: false; error: string }>,
+  fn: () => Promise<ResultadoGuardado>,
   maxRetries = 3
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<ResultadoGuardado> {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const result = await sinExcepcion(fn)
     if (result.ok) return result
-    if (attempt < maxRetries && ('corte' in result || esPasajero(result.error ?? ''))) {
+    if (attempt < maxRetries && result.pasajero) {
       await new Promise(r => setTimeout(r, 500 * Math.pow(2, attempt)))
     } else {
       return result
@@ -110,30 +110,21 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
     enviarPendientes()
     // En la misma cola que los guardados, para no mostrar una lectura anterior a ellos
     saveQueue.current = saveQueue.current.then(async () => {
-      // Sin cambios, aplicarTodos es una lectura que informa si falló. Exige operar:
-      // quien solo puede ver usa fetchTodos, que ante una falla devuelve vacío.
-      const r = await sinExcepcion(() => aplicarTodos([]))
-      if (r.ok) {
-        mostrar(r.todos)
-        informar(null)
-        return
-      }
-      const leidos = await fetchTodos().catch(() => ({})) as WeekData
-      if (Object.keys(leidos).length > 0) mostrar(leidos)
-      else if ('corte' in r || esPasajero(r.error)) informar('No se pudieron actualizar los ToDo.')
+      const r = await sinExcepcion(fetchTodos)
+      if (r.ok) mostrar(r.todos)
+      informar(r.ok ? null : 'No se pudieron actualizar los ToDo.')
     })
     if (colaEventos.sucio(EVENTOS)) {
       void colaEventos.enviar(EVENTOS)
       return
     }
     const antes = evDataRef.current
-    fetchNotasEventos().then(fresh => {
-      // Vacío también puede ser una falla de lectura: queda lo que ya se ve.
-      // Y si se editó mientras llegaba, esta lectura es vieja
-      if (Object.keys(fresh).length === 0 || evDataRef.current !== antes) return
-      setNotasEventos(fresh)
-      evDataRef.current = fresh
-    }).catch(() => {})
+    void sinExcepcion(fetchNotasEventos).then(r => {
+      // Si falló queda lo que ya se ve. Y si se editó mientras llegaba, esta lectura es vieja
+      if (!r.ok || evDataRef.current !== antes) return
+      setNotasEventos(r.eventos)
+      evDataRef.current = r.eventos
+    })
   }
 
   function informar(error: string | null) {
@@ -211,7 +202,7 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
         }
         return r
       })
-      if (!result.ok && result.error !== SIN_CONEXION && !esPasajero(result.error)) {
+      if (!result.ok && !result.pasajero) {
         // Rechazado (por ejemplo, sin permiso): repetirlo no sirve, así que se deshace en pantalla
         pendientes.current = pendientes.current.slice(lote.length)
         mostrar(baseRef.current)

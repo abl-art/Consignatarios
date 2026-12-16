@@ -4,8 +4,8 @@ import { errorPermisoNotas } from '@/lib/notas-permisos'
 
 // El middleware no pasa por /api: el permiso se controla acá.
 async function sinPermiso(nivel: 'ver' | 'operar') {
-  const error = await errorPermisoNotas(nivel)
-  return error ? NextResponse.json({ error }, { status: 403 }) : null
+  const falla = await errorPermisoNotas(nivel)
+  return falla ? NextResponse.json({ error: falla.error }, { status: 403 }) : null
 }
 
 // GET: eventos del día

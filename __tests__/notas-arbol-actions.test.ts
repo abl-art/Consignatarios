@@ -14,12 +14,9 @@ vi.mock('@/lib/permisos-server', () => ({
     }
   },
 }))
-vi.mock('@/lib/google', () => ({ getGoogleAccessToken: async () => { throw new Error('no debería llegar a Google') } }))
 
 import * as arbol from '@/app/(admin)/notas/arbol-actions'
 import * as notas from '@/app/(admin)/notas/actions'
-import * as gmail from '@/lib/actions/gmail'
-import * as backlog from '@/lib/actions/backlog-operaciones'
 import { errorPermisoNotas } from '@/lib/notas-permisos'
 
 const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -160,56 +157,9 @@ describe('notas de eventos', () => {
 })
 
 describe('permisos', () => {
-  const SIN = 'Sin permiso para esta acción'
-  const mail = { para: 'a@b.com', asunto: '', cuerpo: '' }
-  const escrituras: [string, () => Promise<unknown>][] = [
-    ['crearNodo', () => arbol.crearNodo(null, 'x')],
-    ['renombrarNodo', () => arbol.renombrarNodo(id(1), 'x')],
-    ['moverNodo', () => arbol.moverNodo(id(2), null)],
-    ['guardarContenido', () => arbol.guardarContenido(id(1), 'x', 1)],
-    ['eliminarNodo', () => arbol.eliminarNodo(id(1))],
-    ['restaurarNodo', () => arbol.restaurarNodo(id(1))],
-    ['crearRecordatorio', () => arbol.crearRecordatorio(id(1), '2099-01-01')],
-    ['aplicarTodos', () => notas.aplicarTodos([])],
-    ['guardarNotasEventos', () => notas.guardarNotasEventos({})],
-    ['ocultarMailApp', () => gmail.ocultarMailApp('x')],
-    ['marcarTodosLeidos', () => gmail.marcarTodosLeidos('inbox')],
-    ['eliminarMail', () => gmail.eliminarMail('x')],
-    ['archivarMail', () => gmail.archivarMail('x')],
-    ['marcarImportante', () => gmail.marcarImportante('x')],
-    ['quitarImportante', () => gmail.quitarImportante('x')],
-    ['marcarNoLeido', () => gmail.marcarNoLeido('x')],
-    ['enviarMailNuevo', () => gmail.enviarMailNuevo(mail)],
-    ['responderMail', () => gmail.responderMail({ ...mail, threadId: 'x', messageIdHeader: 'x' })],
-    ['pasarAPendiente', () => gmail.pasarAPendiente('x')],
-    ['crearTareaBacklog', () => backlog.crearTareaBacklog('x', '', 'urgente')],
-    ['reenviarMailBacklog', () => backlog.reenviarMailBacklog('x')],
-    ['marcarRealizadaBacklog', () => backlog.marcarRealizadaBacklog('x')],
-    ['borrarTareaBacklog', () => backlog.borrarTareaBacklog('x')],
-  ]
-  it.each(escrituras)('%s exige operar', async (_, accion) => {
-    permiso.nivel = 'ver'
-    expect(await accion()).toMatchObject({ error: SIN })
-    expect(falso.llamadas).toHaveLength(0)
-  })
-
-  it('las lecturas exigen ver', async () => {
-    permiso.nivel = null
-    expect(await arbol.fetchNodos()).toEqual({ ok: false, error: SIN })
-    expect(await gmail.listarMails()).toEqual({ error: SIN })
-    expect(await gmail.leerMail('x')).toEqual({ error: SIN })
-    expect(await gmail.descargarAdjunto('x', 'y')).toEqual({ error: SIN })
-    expect(await gmail.getConteosVistas()).toEqual({})
-    expect(await gmail.getContactos()).toEqual({ contactos: [], miEmail: '' })
-    expect(await gmail.archivarSpsAutomatico()).toEqual({ archivados: 0 })
-    expect(await notas.fetchTodos()).toEqual({})
-    expect(await notas.fetchNotasEventos()).toEqual({})
-    expect(await backlog.getBacklog()).toEqual([])
-    expect(falso.llamadas).toHaveLength(0)
-  })
-
+  // Que cada action lo pida está en permisos-notas-actions.test.ts
   it('una falla al consultar el permiso niega sin mostrar el error crudo', async () => {
     permiso.falla = new Error('ECONNREFUSED 10.0.0.1')
-    expect(await errorPermisoNotas('ver')).toBe('No se pudo verificar tu permiso. Probá de nuevo.')
+    expect(await errorPermisoNotas('ver')).toEqual({ ok: false, error: 'No se pudo verificar tu permiso. Probá de nuevo.', pasajero: true })
   })
 })

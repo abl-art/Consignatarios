@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { crearNodo, eliminarNodo, fetchNodos, guardarContenido, moverNodo, renombrarNodo, restaurarNodo } from './arbol-actions'
 import { borrarClave, borrarRespaldo, guardarRespaldo, tomarRecuperables, type Respaldo } from './respaldo-notas'
 import { ColaGuardado, DEMASIADO_PESADO, pesaDemasiado, sinExcepcion, type EstadoGuardado, type ResultadoGuardado } from '@/lib/cola-guardado'
+import type { R } from '@/lib/notas-accion'
 import { descendientes, rutaDe, type Nodo } from '@/lib/notas-arbol'
 
 export interface Aviso {
@@ -176,7 +177,7 @@ export function useNotas() {
   }
 
   /** Corre un cambio del árbol. Devuelve el error para mostrar, o null. */
-  async function cambiar<T>(accion: () => Promise<({ ok: true } & T) | { ok: false; error: string }>, alSalirBien: (r: T) => void): Promise<string | null> {
+  async function cambiar<T>(accion: () => Promise<R<T>>, alSalirBien: (r: T) => void): Promise<string | null> {
     cambios.current++
     const r = await sinExcepcion(accion)
     cambios.current++

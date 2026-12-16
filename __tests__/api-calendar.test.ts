@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
-  permiso: vi.fn<(nivel: string) => Promise<string | null>>(),
+  permiso: vi.fn<(nivel: string) => Promise<{ ok: false; error: string } | null>>(),
   eventos: vi.fn(async () => []),
   token: vi.fn(async () => 'tok'),
 }))
@@ -19,7 +19,7 @@ describe('/api/calendar', () => {
   beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal('fetch', fetchMock) })
 
   it('sin permiso responde 403 y no toca Google', async () => {
-    h.permiso.mockResolvedValue('Sin permiso para esta acción')
+    h.permiso.mockResolvedValue({ ok: false, error: 'Sin permiso para esta acción' })
     for (const [metodo, fn] of [['GET', GET], ['POST', POST], ['PATCH', PATCH]] as const) {
       expect((await fn(pedido(metodo))).status).toBe(403)
     }

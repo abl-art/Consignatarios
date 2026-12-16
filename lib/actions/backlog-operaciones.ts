@@ -5,7 +5,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { enviarMail } from '@/lib/mailer'
 import { aplicarOps, hoyArgentina } from '@/lib/todos'
 import { modificarTodos } from '@/lib/todos-server'
-import { errorPermisoNotas } from '@/lib/notas-permisos'
+import { conPermisoNotas, soloError } from '@/lib/notas-permisos'
 import { crearTareaYAvisar, DESTINATARIA } from '@/lib/backlog-server'
 import {
   armarMailBacklog,
@@ -27,10 +27,11 @@ function mapear(r: Record<string, unknown>): TareaBacklog {
 }
 
 export async function getBacklog(): Promise<TareaBacklog[]> {
-  if (await errorPermisoNotas('ver')) return []
-  const admin = createAdminClient()
-  const { data } = await admin.from('backlog_operaciones').select('*').order('creado_at', { ascending: true })
-  return (data ?? []).map(mapear)
+  return conPermisoNotas('ver', async () => {
+    const admin = createAdminClient()
+    const { data } = await admin.from('backlog_operaciones').select('*').order('creado_at', { ascending: true })
+    return (data ?? []).map(mapear)
+  }, () => [])
 }
 
 /** Crea la tarea desde /notas. Ver crearTareaYAvisar. */
@@ -39,25 +40,25 @@ export async function crearTareaBacklog(
   detalle: string,
   prioridad: PrioridadBacklog,
 ): Promise<{ ok?: true; mailError?: string; error?: string }> {
-  const sinPermiso = await errorPermisoNotas('operar')
-  if (sinPermiso) return { error: sinPermiso }
-  return crearTareaYAvisar(titulo, detalle, prioridad)
+  return conPermisoNotas('operar', async () => {
+    return crearTareaYAvisar(titulo, detalle, prioridad)
+  }, soloError)
 }
 
 /** Reintenta el aviso por mail de una tarea cuyo envío falló. */
 export async function reenviarMailBacklog(id: string): Promise<{ ok?: true; error?: string }> {
-  const sinPermiso = await errorPermisoNotas('operar')
-  if (sinPermiso) return { error: sinPermiso }
-  const admin = createAdminClient()
-  const { data: fila } = await admin.from('backlog_operaciones').select('*').eq('id', id).single()
-  if (!fila) return { error: 'Tarea no encontrada.' }
-  const t = mapear(fila)
-  const mail = armarMailBacklog(t)
-  const envio = await enviarMail({ para: DESTINATARIA, asunto: mail.asunto, texto: mail.cuerpo })
-  if (!envio.ok) return { error: envio.error }
-  await admin.from('backlog_operaciones').update({ mail_enviado_at: new Date().toISOString() }).eq('id', id)
-  revalidatePath('/notas')
-  return { ok: true }
+  return conPermisoNotas('operar', async () => {
+    const admin = createAdminClient()
+    const { data: fila } = await admin.from('backlog_operaciones').select('*').eq('id', id).single()
+    if (!fila) return { error: 'Tarea no encontrada.' }
+    const t = mapear(fila)
+    const mail = armarMailBacklog(t)
+    const envio = await enviarMail({ para: DESTINATARIA, asunto: mail.asunto, texto: mail.cuerpo })
+    if (!envio.ok) return { error: envio.error }
+    await admin.from('backlog_operaciones').update({ mail_enviado_at: new Date().toISOString() }).eq('id', id)
+    revalidatePath('/notas')
+    return { ok: true }
+  }, soloError)
 }
 
 /**
@@ -67,39 +68,39 @@ export async function reenviarMailBacklog(id: string): Promise<{ ok?: true; erro
  * reintento duplique el ToDo, aunque sea otro día.
  */
 export async function marcarRealizadaBacklog(id: string): Promise<{ ok?: true; error?: string }> {
-  const sinPermiso = await errorPermisoNotas('operar')
-  if (sinPermiso) return { error: sinPermiso }
-  const admin = createAdminClient()
-  const { data: fila } = await admin.from('backlog_operaciones').select('*').eq('id', id).single()
-  if (!fila) return { error: 'Tarea no encontrada.' }
-  if (fila.realizado_at) return { error: 'Ya estaba marcada como realizada.' }
+  return conPermisoNotas('operar', async () => {
+    const admin = createAdminClient()
+    const { data: fila } = await admin.from('backlog_operaciones').select('*').eq('id', id).single()
+    if (!fila) return { error: 'Tarea no encontrada.' }
+    if (fila.realizado_at) return { error: 'Ya estaba marcada como realizada.' }
 
-  const item = todoDeCompletada({ id, titulo: fila.titulo as string })
-  const res = await modificarTodos(todos => {
-    const yaEsta = Object.values(todos).some(dia => Array.isArray(dia) && dia.some(t => t.id === item.id))
-    return yaEsta ? todos : aplicarOps(todos, [{ t: 'add', fecha: hoyArgentina(), item }])
-  })
-  if (!res.ok) return { error: `La tarea sigue pendiente porque no se pudo cargar el ToDo. ${res.error}` }
+    const item = todoDeCompletada({ id, titulo: fila.titulo as string })
+    const res = await modificarTodos(todos => {
+      const yaEsta = Object.values(todos).some(dia => Array.isArray(dia) && dia.some(t => t.id === item.id))
+      return yaEsta ? todos : aplicarOps(todos, [{ t: 'add', fecha: hoyArgentina(), item }])
+    })
+    if (!res.ok) return { error: `La tarea sigue pendiente porque no se pudo cargar el ToDo. ${res.error}` }
 
-  const { error } = await admin
-    .from('backlog_operaciones')
-    .update({ realizado_at: new Date().toISOString() })
-    .eq('id', id)
-  revalidatePath('/notas')
-  if (error) return { error: `No se pudo marcar como realizada: ${error.message}` }
-  return { ok: true }
+    const { error } = await admin
+      .from('backlog_operaciones')
+      .update({ realizado_at: new Date().toISOString() })
+      .eq('id', id)
+    revalidatePath('/notas')
+    if (error) return { error: `No se pudo marcar como realizada: ${error.message}` }
+    return { ok: true }
+  }, soloError)
 }
 
 /** Borra una tarea pendiente cargada por error (las realizadas quedan como historial). */
 export async function borrarTareaBacklog(id: string): Promise<{ ok?: true; error?: string }> {
-  const sinPermiso = await errorPermisoNotas('operar')
-  if (sinPermiso) return { error: sinPermiso }
-  const admin = createAdminClient()
-  const { data: fila } = await admin.from('backlog_operaciones').select('realizado_at').eq('id', id).single()
-  if (!fila) return { error: 'Tarea no encontrada.' }
-  if (fila.realizado_at) return { error: 'Las realizadas quedan como historial.' }
-  const { error } = await admin.from('backlog_operaciones').delete().eq('id', id)
-  if (error) return { error: error.message }
-  revalidatePath('/notas')
-  return { ok: true }
+  return conPermisoNotas('operar', async () => {
+    const admin = createAdminClient()
+    const { data: fila } = await admin.from('backlog_operaciones').select('realizado_at').eq('id', id).single()
+    if (!fila) return { error: 'Tarea no encontrada.' }
+    if (fila.realizado_at) return { error: 'Las realizadas quedan como historial.' }
+    const { error } = await admin.from('backlog_operaciones').delete().eq('id', id)
+    if (error) return { error: error.message }
+    revalidatePath('/notas')
+    return { ok: true }
+  }, soloError)
 }
