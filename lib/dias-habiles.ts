@@ -31,3 +31,44 @@ const LETRAS = ['D', 'L', 'M', 'M', 'J', 'V', 'S']
 export function letraDia(iso: string): string {
   return LETRAS[dow(iso)]
 }
+
+// Primer día hábil del mes en Argentina (planilla de seguros al broker). Solo
+// contempla los feriados que pueden correr el primer día hábil de un mes: los
+// demás nacionales caen siempre más adelante. Los puentes turísticos se fijan
+// por decreto cada año y no están incluidos.
+
+const FERIADOS_FIJOS = ['01-01', '04-02', '05-01']
+
+/** Domingo de Pascua (algoritmo gregoriano anónimo), en ms UTC. */
+function pascua(anio: number): number {
+  const a = anio % 19
+  const b = Math.floor(anio / 100)
+  const c = anio % 100
+  const d = Math.floor(b / 4)
+  const e = b % 4
+  const f = Math.floor((b + 8) / 25)
+  const g = Math.floor((b - f + 1) / 3)
+  const h = (19 * a + b - d - g + 15) % 30
+  const i = Math.floor(c / 4)
+  const k = c % 4
+  const l = (32 + 2 * e + 2 * i - h - k) % 7
+  const m = Math.floor((a + 11 * h + 22 * l) / 451)
+  const mes = Math.floor((h + l - 7 * m + 114) / 31)
+  const dia = ((h + l - 7 * m + 114) % 31) + 1
+  return Date.UTC(anio, mes - 1, dia)
+}
+
+function esFeriado(fecha: string): boolean {
+  if (FERIADOS_FIJOS.includes(fecha.slice(5))) return true
+  const diasDesdePascua = Math.round((Date.parse(`${fecha}T00:00:00Z`) - pascua(Number(fecha.slice(0, 4)))) / 86400000)
+  // Lunes y martes de carnaval, Viernes Santo.
+  return [-48, -47, -2].includes(diasDesdePascua)
+}
+
+/** Primer día hábil del mes 'YYYY-MM'. */
+export function primerDiaHabil(mes: string): string {
+  for (let dia = 1; ; dia++) {
+    const fecha = `${mes}-${String(dia).padStart(2, '0')}`
+    if (!esFinde(fecha) && !esFeriado(fecha)) return fecha
+  }
+}

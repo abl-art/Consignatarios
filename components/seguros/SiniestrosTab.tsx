@@ -13,11 +13,14 @@ import {
   getDenunciaUrl,
   setEstadoSiniestro,
   resolverSiniestro,
+  mandarSiniestroBroker,
+  setRecuperado,
   type SiniestroRow,
   type EstadoSiniestro,
 } from '@/lib/actions/seguros'
 import type { ConsultaEnacom } from '@/lib/enacom'
 import { formatearMoneda } from '@/lib/utils'
+import MailBroker from '@/components/seguros/MailBroker'
 
 function fecha(iso: string | null): string {
   if (!iso) return '—'
@@ -378,7 +381,42 @@ function ResolverPanel({ id }: { id: string }) {
   )
 }
 
-function FilaCaso({ s, resuelta }: { s: SiniestroRow; resuelta: boolean }) {
+// Tilde "Recuperado": control de que el siniestro fue pagado.
+function RecuperadoCheck({ id, recuperadoAt, operar }: { id: string; recuperadoAt: string | null; operar: boolean }) {
+  const router = useRouter()
+  const [pending, startTransition] = useTransition()
+  const [error, setError] = useState<string | null>(null)
+
+  const cambiar = (valor: boolean) => {
+    setError(null)
+    startTransition(async () => {
+      try {
+        await setRecuperado(id, valor)
+        router.refresh()
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Error inesperado')
+      }
+    })
+  }
+
+  return (
+    <div>
+      <label className="flex items-center gap-1.5 text-xs text-gray-600 whitespace-nowrap">
+        <input
+          type="checkbox"
+          aria-label="Recuperado"
+          checked={recuperadoAt !== null}
+          disabled={!operar || pending}
+          onChange={(e) => cambiar(e.target.checked)}
+        />
+        {recuperadoAt ? fecha(recuperadoAt) : 'Pendiente'}
+      </label>
+      {error && <div className="text-[10px] text-red-600">{error}</div>}
+    </div>
+  )
+}
+
+function FilaCaso({ s, resuelta, operar }: { s: SiniestroRow; resuelta: boolean; operar: boolean }) {
   return (
     <tr className="hover:bg-gray-50 align-top">
       <td className="px-4 py-3 text-gray-900">
@@ -427,6 +465,16 @@ function FilaCaso({ s, resuelta }: { s: SiniestroRow; resuelta: boolean }) {
             <div className="truncate" title={s.nota ?? undefined}>{s.nota || '—'}</div>
             <div className="text-xs text-gray-400">{fecha(s.resueltoAt)}</div>
           </td>
+          <td className="px-4 py-3">
+            {s.estado === 'resuelto_positivo' ? (
+              <MailBroker enviadoAt={s.mailBrokerAt} operar={operar} enviar={(reenviar) => mandarSiniestroBroker(s.id, reenviar)} />
+            ) : '—'}
+          </td>
+          <td className="px-4 py-3">
+            {s.estado === 'resuelto_positivo' ? (
+              <RecuperadoCheck id={s.id} recuperadoAt={s.recuperadoAt} operar={operar} />
+            ) : '—'}
+          </td>
         </>
       ) : (
         <td className="px-4 py-3">
@@ -441,16 +489,30 @@ function FilaCaso({ s, resuelta }: { s: SiniestroRow; resuelta: boolean }) {
   )
 }
 
-export default function SiniestrosTab({ siniestros }: { siniestros: SiniestroRow[] }) {
+export default function SiniestrosTab({ siniestros, operar }: { siniestros: SiniestroRow[]; operar: boolean }) {
   const pendientes = siniestros.filter((s) => s.estado !== 'resuelto_positivo' && s.estado !== 'resuelto_negativo')
   const resueltos = siniestros.filter((s) => s.estado === 'resuelto_positivo' || s.estado === 'resuelto_negativo')
+  const positivos = resueltos.filter((s) => s.estado === 'resuelto_positivo')
+  const sinMail = positivos.filter((s) => s.mailBrokerAt === null).length
+  const sinCobrar = positivos.filter((s) => s.recuperadoAt === null)
+  const montoSinCobrar = sinCobrar.reduce((total, s) => total + (s.montoReconocido ?? s.sumaAsegurada ?? 0), 0)
 
   return (
     <div className="space-y-4">
+      {sinCobrar.length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-sm text-amber-800" title="Monto reconocido; si no se cargó, suma asegurada">
+          Pendiente de recuperar: <b>{formatearMoneda(montoSinCobrar)}</b> en {sinCobrar.length} {sinCobrar.length === 1 ? 'siniestro' : 'siniestros'}
+        </div>
+      )}
+      {sinMail > 0 && (
+        <div className="bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-sm text-red-700">
+          {sinMail === 1 ? 'Hay 1 siniestro resuelto' : `Hay ${sinMail} siniestros resueltos`} sin mail enviado al broker. Mandalo desde Resueltos, abajo.
+        </div>
+      )}
       <p className="text-xs text-gray-500">
         Denuncias de robo cargadas por el cliente desde el formulario público. Seguí el caso (nuevo → en gestión →
         reclamado) y cerralo: positivo marca el certificado como siniestrado (deja de devengar prima y aparece con
-        fecha de siniestro en el export del broker); negativo solo cierra la denuncia, el certificado sigue vigente.
+        fecha de siniestro en el export del broker) y le manda el caso al broker por mail, con la denuncia adjunta; negativo solo cierra la denuncia, el certificado sigue vigente.
         El voucher al cliente lo entrega Yami a mano, fuera de la app. La mora es información de backoffice — nunca
         se muestra al cliente. Reclamar a la aseguradora recién cuando ENACOM confirme el bloqueo del IMEI (la
         operadora lo informa con 24-48 hs de demora después del *910).
@@ -478,7 +540,7 @@ export default function SiniestrosTab({ siniestros }: { siniestros: SiniestroRow
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {pendientes.map((s) => <FilaCaso key={s.id} s={s} resuelta={false} />)}
+              {pendientes.map((s) => <FilaCaso key={s.id} s={s} resuelta={false} operar={operar} />)}
             </tbody>
           </table>
         </div>
@@ -501,10 +563,12 @@ export default function SiniestrosTab({ siniestros }: { siniestros: SiniestroRow
                   <th className="text-left px-4 py-3 font-medium text-gray-600">Resultado</th>
                   <th className="text-right px-4 py-3 font-medium text-gray-600">Monto reconocido</th>
                   <th className="text-left px-4 py-3 font-medium text-gray-600">Nota / fecha</th>
+                  <th className="text-left px-4 py-3 font-medium text-gray-600">Mail al broker</th>
+                  <th className="text-left px-4 py-3 font-medium text-gray-600" title="Tildar cuando el siniestro fue pagado">Recuperado</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {resueltos.map((s) => <FilaCaso key={s.id} s={s} resuelta={true} />)}
+                {resueltos.map((s) => <FilaCaso key={s.id} s={s} resuelta={true} operar={operar} />)}
               </tbody>
             </table>
           </div>

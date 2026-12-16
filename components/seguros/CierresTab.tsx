@@ -6,8 +6,9 @@
 
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { congelarCierre, type CierreRow } from '@/lib/actions/seguros'
+import { congelarCierre, mandarPlanillaBroker, type CierreRow } from '@/lib/actions/seguros'
 import { formatearMoneda } from '@/lib/utils'
+import MailBroker from '@/components/seguros/MailBroker'
 
 const MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
 
@@ -106,6 +107,7 @@ export default function CierresTab({ cierres, operar }: Props) {
               <th className="px-3 py-2.5 text-right text-xs font-medium text-gray-500">Ingreso</th>
               <th className="px-3 py-2.5 text-right text-xs font-medium text-gray-500">Resultado</th>
               <th className="px-3 py-2.5 text-right text-xs font-medium text-gray-500">Excel</th>
+              <th className="px-3 py-2.5 text-left text-xs font-medium text-gray-500" title="Se manda sola el primer día hábil del mes">Mail al broker</th>
             </tr>
           </thead>
           <tbody>
@@ -132,11 +134,18 @@ export default function CierresTab({ cierres, operar }: Props) {
                     ⬇ Excel
                   </a>
                 </td>
+                <td className="px-3 py-2">
+                  <MailBroker
+                    enviadoAt={c.mailEnviadoAt}
+                    operar={operar}
+                    enviar={(reenviar) => mandarPlanillaBroker(c.mes, reenviar)}
+                  />
+                </td>
               </tr>
             ))}
             {cierres.length === 0 && (
               <tr>
-                <td colSpan={11} className="px-3 py-8 text-center text-sm text-gray-400">
+                <td colSpan={12} className="px-3 py-8 text-center text-sm text-gray-400">
                   Todavía no hay cierres — el primer cierre se congela solo el día 1 del mes que viene, o manualmente acá.
                 </td>
               </tr>
