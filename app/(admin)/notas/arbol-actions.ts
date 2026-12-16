@@ -1,57 +1,22 @@
 'use server'
 
 import { randomUUID } from 'crypto'
+import { aDiaHabilSiguiente } from '@/lib/dias-habiles'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { accionNotas, esUuid, leerTodo, NIVEL_MAXIMO, type R } from '@/lib/notas-accion'
-import { MAX_NIVELES, puedeMover, rutaDe, type Nodo } from '@/lib/notas-arbol'
+import { accionNotas, esUuid, NIVEL_MAXIMO, type R } from '@/lib/notas-accion'
+import { ancestros, MAX_NIVELES, normalizarTitulo, ordenFinal, puedeMover, rutaDe, type Nodo } from '@/lib/notas-arbol'
 import { sanearHtml } from '@/lib/notas-html'
-import { aplicarOps, diaHabil, hoyArgentina } from '@/lib/todos'
+import { COLUMNAS_NODO, leerEstructura, leerNodos, mapearNodo } from '@/lib/notas-nodos-server'
+import { aplicarOps, hoyArgentina } from '@/lib/todos'
 import { modificarTodos } from '@/lib/todos-server'
 
 const NO_EXISTE = 'Esa pestaña ya no existe. Actualizá la página.'
-const COLUMNAS = 'id, parent_id, titulo, contenido, orden, version, updated_at'
 const MAX_TITULO = 200
 
 type Sb = ReturnType<typeof createAdminClient>
 
-interface Fila {
-  id: string
-  parent_id: string | null
-  titulo: string
-  contenido?: string
-  orden: number
-  version: number
-  updated_at: string
-}
-
-function mapear(f: Fila): Nodo {
-  return {
-    id: f.id,
-    parentId: f.parent_id,
-    titulo: f.titulo,
-    contenido: sanearHtml(f.contenido ?? ''),
-    orden: f.orden,
-    version: f.version,
-    updatedAt: f.updated_at,
-  }
-}
-
-async function leerNodos(sb: Sb, columnas: string): Promise<Nodo[]> {
-  const filas = await leerTodo<unknown>((desde, hasta) =>
-    sb.from('notas_nodos').select(columnas).is('eliminado_at', null).order('id').range(desde, hasta),
-  )
-  return (filas as Fila[]).map(mapear)
-}
-
-/** El árbol sin los textos, para validar posiciones y armar rutas. */
-const leerEstructura = (sb: Sb) => leerNodos(sb, 'id, parent_id, titulo, orden, version, updated_at')
-
-function ordenFinal(nodos: Nodo[], parentId: string | null): number {
-  return Math.max(0, ...nodos.filter(n => n.parentId === parentId).map(n => n.orden)) + 1
-}
-
 function tituloLimpio(titulo: unknown): string | null {
-  const limpio = typeof titulo === 'string' ? titulo.trim().replace(/\s+/g, ' ') : ''
+  const limpio = typeof titulo === 'string' ? normalizarTitulo(titulo) : ''
   return limpio && limpio.length <= MAX_TITULO ? limpio : null
 }
 
@@ -68,14 +33,14 @@ async function insertar(sb: Sb, nodo: { parentId: string | null; titulo: string;
       version: 1,
       updated_at: new Date().toISOString(),
     })
-    .select(COLUMNAS)
+    .select(COLUMNAS_NODO)
     .single()
   if (error) throw error
-  return mapear(data)
+  return mapearNodo(data)
 }
 
 export async function fetchNodos(): Promise<R<{ nodos: Nodo[] }>> {
-  return accionNotas('ver', async () => ({ ok: true, nodos: await leerNodos(createAdminClient(), COLUMNAS) }))
+  return accionNotas('ver', async () => ({ ok: true, nodos: await leerNodos(createAdminClient()) }))
 }
 
 export async function crearNodo(parentId: string | null, titulo: string): Promise<R<{ nodo: Nodo }>> {
@@ -87,10 +52,9 @@ export async function crearNodo(parentId: string | null, titulo: string): Promis
     const sb = createAdminClient()
     const nodos = await leerEstructura(sb)
     if (parentId !== null) {
-      let nivel = 0
-      if (!rutaDe(nodos, parentId)) return { ok: false, error: NO_EXISTE }
-      for (let p: string | null = parentId; p !== null; p = nodos.find(n => n.id === p)!.parentId) nivel++
-      if (nivel >= MAX_NIVELES) return { ok: false, error: NIVEL_MAXIMO }
+      const camino = ancestros(nodos, parentId)
+      if (!camino) return { ok: false, error: NO_EXISTE }
+      if (camino.length >= MAX_NIVELES) return { ok: false, error: NIVEL_MAXIMO }
     }
     return { ok: true, nodo: await insertar(sb, { parentId, titulo: limpio, contenido: '', orden: ordenFinal(nodos, parentId) }) }
   })
@@ -150,7 +114,7 @@ export async function guardarContenido(
 
     const { data: vigente, error: errorVigente } = await sb
       .from('notas_nodos')
-      .select(`${COLUMNAS}, eliminado_at`)
+      .select(`${COLUMNAS_NODO}, eliminado_at`)
       .eq('id', id)
       .maybeSingle()
     if (errorVigente) throw errorVigente
@@ -166,12 +130,12 @@ export async function guardarContenido(
     // El mismo reintento no debe dejar dos copias iguales
     const { data: copias, error: errorCopias } = await sb
       .from('notas_nodos')
-      .select(COLUMNAS)
+      .select(COLUMNAS_NODO)
       .eq('titulo', titulo)
       .is('eliminado_at', null)
       .limit(100)
     if (errorCopias) throw errorCopias
-    const previa = (copias ?? []).map(mapear).find(c => c.parentId === parentId && c.contenido === limpio)
+    const previa = (copias ?? []).map(mapearNodo).find(c => c.parentId === parentId && c.contenido === limpio)
 
     const copia = previa ?? await insertar(sb, { parentId, titulo, contenido: limpio, orden: ordenFinal(nodos, parentId) })
     return { ok: true, version: vigente.version, copia }
@@ -205,7 +169,7 @@ export async function crearRecordatorio(id: string, fecha: string): Promise<R<{ 
     const ruta = rutaDe(await leerEstructura(createAdminClient()), id)
     if (!ruta) return { ok: false, error: NO_EXISTE }
 
-    const dia = diaHabil(fecha)
+    const dia = aDiaHabilSiguiente(fecha)
     const item = { id: `recordatorio-${randomUUID()}`, text: ruta, done: false, recordatorio: true, notaId: id }
     const r = await modificarTodos(todos => aplicarOps(todos, [{ t: 'add', fecha: dia, item }]))
     if (!r.ok) throw new Error(r.error)

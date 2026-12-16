@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { aplicarOps, diaHabil, hoyArgentina, recordatoriosVencidos, type TodosPorFecha } from '@/lib/todos'
+import { aplicarOps, hoyArgentina, recordatoriosVencidos, type TodosPorFecha } from '@/lib/todos'
 
 const base: TodosPorFecha = { '2026-12-16': [{ id: 'a', text: 'A', done: false }, { id: 'b', text: 'B', done: false }] }
 
@@ -26,11 +26,6 @@ describe('aplicarOps', () => {
 })
 
 describe('fechas', () => {
-  it('pasa el fin de semana al lunes', () => {
-    expect(diaHabil('2026-12-18')).toBe('2026-12-18')
-    expect(diaHabil('2026-12-19')).toBe('2026-12-21')
-    expect(diaHabil('2026-12-20')).toBe('2026-12-21')
-  })
   it('después de las 21 sigue siendo hoy en Argentina', () => {
     expect(hoyArgentina(new Date('2026-12-17T01:00:00Z'))).toBe('2026-12-16')
   })

@@ -2,7 +2,8 @@
 
 import { useState, useRef, useEffect } from 'react'
 import { fetchTodos, aplicarTodos, guardarNotasEventos, fetchNotasEventos } from './actions'
-import { ColaGuardado, SIN_CONEXION, sinExcepcion, type EstadoGuardado, type ResultadoGuardado } from '@/lib/cola-guardado'
+import { useColaActiva } from './useColaActiva'
+import { ColaGuardado, sinExcepcion, type EstadoGuardado, type ResultadoGuardado } from '@/lib/cola-guardado'
 import { aplicarOps, hoyArgentina, recordatoriosVencidos, type Todo, type TodoOp } from '@/lib/todos'
 
 type WeekData = Record<string, Todo[]>
@@ -28,6 +29,7 @@ function fechaCorta(fecha: string): string {
 }
 
 // ─── LocalStorage backup ───────────────────────────────────────────────────
+// Solo para rescate manual: ninguna pantalla lo lee.
 
 const LS_KEYS = {
   todos: 'notas_backup_todos',
@@ -42,20 +44,12 @@ function lsSet(key: string, value: unknown) {
 
 // ─── Save with retry ───────────────────────────────────────────────────────
 
-async function saveWithRetry(
-  fn: () => Promise<ResultadoGuardado>,
-  maxRetries = 3
-): Promise<ResultadoGuardado> {
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const result = await sinExcepcion(fn)
-    if (result.ok) return result
-    if (attempt < maxRetries && result.pasajero) {
-      await new Promise(r => setTimeout(r, 500 * Math.pow(2, attempt)))
-    } else {
-      return result
-    }
+async function saveWithRetry(fn: () => Promise<ResultadoGuardado>): Promise<ResultadoGuardado> {
+  for (let intento = 0; ; intento++) {
+    const r = await sinExcepcion(fn)
+    if (r.ok || !r.pasajero || intento === 3) return r
+    await new Promise(listo => setTimeout(listo, 500 * 2 ** intento))
   }
-  return { ok: false, error: SIN_CONEXION }
 }
 
 // ─── ToDo Tab (vista semanal) ───────────────────────────────────────────────
@@ -97,6 +91,7 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
     espera: 500,
   })
   const colaEventos = colaEventosRef.current
+  useColaActiva(colaEventos)
   const evDataRef = useRef(initialNotasEventos)
   // Última lista leída de la base, sin los cambios pendientes
   const baseRef = useRef<WeekData>(initialData)
@@ -143,21 +138,16 @@ export default function TodoTab({ initialData, initialNotasEventos, refresco, on
       if (document.visibilityState === 'hidden') {
         // Guardar al salir
         enviarPendientes()
-        colaEventos.enviarTodo()
       } else {
         // Al volver: re-fetch para sincronizar con otros dispositivos
         syncFromDB()
       }
     }
-    const onOnline = () => { enviarPendientes(); colaEventos.enviarTodo() }
-    colaEventos.activa = true
     document.addEventListener('visibilitychange', onVisibilityChange)
-    window.addEventListener('online', onOnline)
+    window.addEventListener('online', enviarPendientes)
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange)
-      window.removeEventListener('online', onOnline)
-      colaEventos.activa = false
-      colaEventos.enviarTodo()
+      window.removeEventListener('online', enviarPendientes)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

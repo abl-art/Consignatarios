@@ -8,7 +8,7 @@ export type ResultadoGuardado = { ok: true } | Falla
 
 export type EstadoGuardado = { tipo: 'guardado' | 'pendiente' | 'guardando' } | { tipo: 'error'; error: string }
 
-export const SIN_CONEXION = 'Sin conexión. Lo que escribiste sigue acá.'
+const SIN_CONEXION = 'Sin conexión. Lo que escribiste sigue acá.'
 
 // Las server actions aceptan hasta 5 MB por pedido (next.config.mjs) y Vercel
 // corta en 4,5 MB. Pasado eso el pedido ni llega y parece un corte de red.

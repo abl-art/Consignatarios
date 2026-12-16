@@ -3,14 +3,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { crearRecordatorio } from './arbol-actions'
 import ArbolNotas from './ArbolNotas'
-import Dialogo, { BOTON_PRIMARIO, BOTON_SECUNDARIO, CAJA_ERROR } from './Dialogo'
+import Dialogo, { BOTON_PRIMARIO, BOTON_SECUNDARIO, CAJA_ERROR, useEnvio } from './Dialogo'
 import EditorNota from './EditorNota'
 import { useNotas, type Aviso } from './useNotas'
 import { generarBorrador } from '@/lib/actions/mail-borradores'
 import { sinExcepcion } from '@/lib/cola-guardado'
+import { aDiaHabilSiguiente } from '@/lib/dias-habiles'
 import type { MailBorrador } from '@/lib/mail-borradores'
 import { rutaDe } from '@/lib/notas-arbol'
-import { diaHabil, hoyArgentina } from '@/lib/todos'
+import { hoyArgentina } from '@/lib/todos'
 
 function fechaLarga(fecha: string): string {
   const d = new Date(`${fecha}T00:00:00Z`)
@@ -121,12 +122,12 @@ export default function NotasTab({ pedido, onRecordatorio, onBorrador }: {
           ruta={rutaDe(nodos, dialogo.id)}
           crear={async fecha => {
             await renombrando.current
-            return sinExcepcion(() => crearRecordatorio(dialogo.id, fecha))
-          }}
-          onListo={fecha => {
+            const r = await sinExcepcion(() => crearRecordatorio(dialogo.id, fecha))
+            if (!r.ok) return r.error
             setDialogo(null)
-            setAviso({ tipo: 'ok', texto: `Recordatorio agregado en ToDo para el ${fechaLarga(fecha)}.` })
+            setAviso({ tipo: 'ok', texto: `Recordatorio agregado en ToDo para el ${fechaLarga(r.fecha)}.` })
             onRecordatorio()
+            return null
           }}
           onCerrar={() => setDialogo(null)}
         />
@@ -136,14 +137,15 @@ export default function NotasTab({ pedido, onRecordatorio, onBorrador }: {
           generar={async indicacion => {
             await renombrando.current
             const id = await notas.guardarAhora(dialogo.id)
-            if (!id) return { ok: false, error: NO_GUARDO }
+            if (!id) return NO_GUARDO
             const r = await sinExcepcion(() => generarBorrador(id, indicacion))
-            if (!r.ok && 'corte' in r) {
-              return { ok: false, error: 'Se cortó la conexión. Antes de repetir, fijate en Mails > Borradores si el boceto llegó a crearse.' }
+            if (!r.ok) {
+              return 'corte' in r ? 'Se cortó la conexión. Antes de repetir, fijate en Mails > Borradores si el boceto llegó a crearse.' : r.error
             }
-            return r
+            setDialogo(null)
+            onBorrador(r.borrador)
+            return null
           }}
-          onListo={b => { setDialogo(null); onBorrador(b) }}
           onCerrar={() => setDialogo(null)}
         />
       )}
@@ -171,31 +173,20 @@ function CajaAviso({ aviso, onCerrar }: { aviso: Aviso; onCerrar: () => void }) 
   )
 }
 
-function DialogoRecordatorio({ ruta, crear, onListo, onCerrar }: {
+function DialogoRecordatorio({ ruta, crear, onCerrar }: {
   ruta: string
-  crear: (fecha: string) => Promise<{ ok: true; fecha: string } | { ok: false; error: string }>
-  onListo: (fecha: string) => void
+  crear: (fecha: string) => Promise<string | null>
   onCerrar: () => void
 }) {
   const hoy = hoyArgentina()
   const [fecha, setFecha] = useState('')
-  const [ocupado, setOcupado] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const { ocupado, error, enviar } = useEnvio()
   const valida = fecha >= hoy
-  const dia = valida ? diaHabil(fecha) : ''
-
-  async function agregar() {
-    setOcupado(true)
-    setError(null)
-    const r = await crear(fecha)
-    setOcupado(false)
-    if (r.ok) onListo(r.fecha)
-    else setError(r.error)
-  }
+  const dia = valida ? aDiaHabilSiguiente(fecha) : ''
 
   return (
     <Dialogo titulo="Agregar recordatorio" ocupado={ocupado} onCerrar={onCerrar}>
-      <form onSubmit={e => { e.preventDefault(); if (valida && !ocupado) void agregar() }}>
+      <form onSubmit={e => { e.preventDefault(); if (valida && !ocupado) void enviar(() => crear(fecha)) }}>
         <p className="text-sm text-gray-600 mb-3 break-words">En ToDo va a decir «{ruta}».</p>
         <label className="block text-xs text-gray-600">
           Fecha
@@ -222,23 +213,12 @@ function DialogoRecordatorio({ ruta, crear, onListo, onCerrar }: {
   )
 }
 
-function DialogoMail({ generar, onListo, onCerrar }: {
-  generar: (indicacion: string) => Promise<{ ok: true; borrador: MailBorrador } | { ok: false; error: string }>
-  onListo: (b: MailBorrador) => void
+function DialogoMail({ generar, onCerrar }: {
+  generar: (indicacion: string) => Promise<string | null>
   onCerrar: () => void
 }) {
   const [indicacion, setIndicacion] = useState('')
-  const [ocupado, setOcupado] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  async function redactar() {
-    setOcupado(true)
-    setError(null)
-    const r = await generar(indicacion)
-    setOcupado(false)
-    if (r.ok) onListo(r.borrador)
-    else setError(r.error)
-  }
+  const { ocupado, error, enviar } = useEnvio()
 
   return (
     <Dialogo titulo="Mandar mail" ocupado={ocupado} onCerrar={onCerrar}>
@@ -260,7 +240,7 @@ function DialogoMail({ generar, onListo, onCerrar }: {
       {error && <p role="alert" className={`${CAJA_ERROR} mt-3`}>{error}</p>}
       <div className="flex gap-2 justify-end mt-4">
         <button type="button" onClick={onCerrar} disabled={ocupado} className={BOTON_SECUNDARIO}>Cancelar</button>
-        <button type="button" onClick={() => void redactar()} disabled={ocupado} className={BOTON_PRIMARIO}>
+        <button type="button" onClick={() => void enviar(() => generar(indicacion))} disabled={ocupado} className={BOTON_PRIMARIO}>
           {ocupado ? 'Redactando…' : 'Redactar boceto'}
         </button>
       </div>

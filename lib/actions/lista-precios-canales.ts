@@ -37,7 +37,7 @@ import {
   type ProductoLista,
 } from '@/lib/lista-precios'
 import { recargoSeguroMultiplo } from '@/lib/seguros'
-import { aplicarOps, type TodoOp } from '@/lib/todos'
+import { aplicarOps, hoyArgentina, type TodoOp } from '@/lib/todos'
 import { modificarTodos } from '@/lib/todos-server'
 
 const MULTIPLO_KEY = 'listaprecios_multiplo_'
@@ -90,16 +90,11 @@ function mapBonoRow(r: BonoRow): BonoRegistro {
   }
 }
 
-function hoyIso(): string {
-  // fecha argentina: el bono vale hasta las 23:59 ART del día `hasta`
-  return ahoraArgentina().toISOString().slice(0, 10)
-}
-
 // El bono que aplica hoy en la lista: la fila cuya vigencia incluye la fecha
 // actual (si hubiera más de una —no debería, se valida al guardar— gana la de
 // desde más reciente). Sin vigente, el próximo futuro: la lista lo muestra
 // como "arranca el X" y el editor lo edita en vez de chocar por solapamiento.
-function bonosVigentesPorProducto(registros: BonoRegistro[], dia: string = hoyIso()): Record<string, BonoRegistro> {
+function bonosVigentesPorProducto(registros: BonoRegistro[], dia: string = hoyArgentina()): Record<string, BonoRegistro> {
   const map: Record<string, BonoRegistro> = {}
   const futuros = registros
     .filter(r => r.desde && r.desde > dia)
@@ -146,7 +141,7 @@ export async function agregarTodosReajuste(
   entradas: { id: string; texto: string; urgente: boolean }[],
 ): Promise<void> {
   if (!entradas.length) return
-  const fecha = hoyIso()
+  const fecha = hoyArgentina()
   const ops = entradas.map((e): TodoOp => ({
     t: 'add',
     fecha,
@@ -403,7 +398,7 @@ export async function generarPdfAccion(bonoIds: string[]) {
   const proveedor = PROVEEDOR_NC[marca] ?? marca
   const desde = registros[0].desde
   const hasta = registros[0].hasta
-  const hoy = hoyIso()
+  const hoy = hoyArgentina()
 
   let ventas
   try {
@@ -440,7 +435,7 @@ export async function setBonoListaPrecios(productoId: string, bono: BonoModelo |
   const registros = (await fetchBonosRegistros(supabase)).filter(r => r.productoId === productoId)
   let vigente: BonoRegistro | null = bonosVigentesPorProducto(registros)[productoId] ?? null
   // bonosVigentesPorProducto también devuelve el próximo futuro (para editarlo)
-  const vigenteEsFuturo = !!vigente?.desde && vigente.desde > hoyIso()
+  const vigenteEsFuturo = !!vigente?.desde && vigente.desde > hoyArgentina()
 
   // Una campaña con cupo agotado es historia congelada: no se edita ni se
   // borra — se cierra (hasta = ayer) y lo nuevo va en una fila aparte.
@@ -471,7 +466,7 @@ export async function setBonoListaPrecios(productoId: string, bono: BonoModelo |
     }
   } else {
     // Sin desde se estampa hoy: sin fecha de inicio no se puede contar el cupo
-    const desde = bono.desde || vigente?.desde || hoyIso()
+    const desde = bono.desde || vigente?.desde || hoyArgentina()
     if (bono.hasta && desde > bono.hasta) {
       return { error: 'La vigencia "desde" no puede ser posterior a "hasta"' }
     }
@@ -510,7 +505,7 @@ export async function setBonoListaPrecios(productoId: string, bono: BonoModelo |
       ? await supabase.from('lista_precios_bonos').update(valores).eq('id', vigente.id)
       : await supabase.from('lista_precios_bonos').insert(valores)
     if (error) return { error: error.message }
-    if (desde > hoyIso()) bonoFuturo = desde
+    if (desde > hoyArgentina()) bonoFuturo = desde
     else publicarAhora = true
   }
   revalidatePath('/canales/lista-precios')
@@ -547,7 +542,7 @@ export async function generarPdfBono(bonoId: string) {
   if (!row) return { error: 'Bono no encontrado' }
   const bono = mapBonoRow(row as BonoRow)
 
-  const hoy = hoyIso()
+  const hoy = hoyArgentina()
   const desde = bono.desde ?? '2026-03-23'
   const hasta = bono.hasta && bono.hasta < hoy ? bono.hasta : hoy
 

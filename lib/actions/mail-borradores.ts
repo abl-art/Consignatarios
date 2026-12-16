@@ -6,8 +6,9 @@ import { getGoogleAccessToken } from '@/lib/google'
 import { armarMime, cuerpoAHtml, enviarMime, NO_CONECTADO, type AdjuntoNuevo } from '@/lib/gmail-api'
 import { ESQUEMA_BOCETO, limpiarPara, SISTEMA_BOCETO, textoAHtml, type MailBorrador } from '@/lib/mail-borradores'
 import { accionNotas, esUuid, leerTodo, type R } from '@/lib/notas-accion'
-import { rutaDe, type Nodo } from '@/lib/notas-arbol'
+import { rutaDe } from '@/lib/notas-arbol'
 import { htmlATexto, sanearHtml } from '@/lib/notas-html'
+import { leerEstructura } from '@/lib/notas-nodos-server'
 import { textoDeClaude } from '@/lib/reclutamiento'
 
 const COLUMNAS = 'id, nodo_id, para, asunto, cuerpo, estado, updated_at'
@@ -115,13 +116,7 @@ export async function generarBorrador(nodoId: string, indicacion?: string): Prom
     if (pedido.length > MAX_INDICACION) return { ok: false, error: `La indicación puede tener hasta ${MAX_INDICACION} caracteres.` }
 
     const sb = createAdminClient()
-    const filas = await leerTodo((desde, hasta) =>
-      sb.from('notas_nodos').select('id, parent_id, titulo').is('eliminado_at', null).order('id').range(desde, hasta),
-    )
-    const nodos: Nodo[] = filas.map(f => ({
-      id: f.id, parentId: f.parent_id, titulo: f.titulo, contenido: '', orden: 0, version: 1, updatedAt: '',
-    }))
-    const ruta = rutaDe(nodos, nodoId)
+    const ruta = rutaDe(await leerEstructura(sb), nodoId)
     if (!ruta) return { ok: false, error: 'Esa nota ya no existe. Actualizá la página.' }
 
     const { data: fila, error: errorNota } = await sb.from('notas_nodos').select('contenido').eq('id', nodoId).single()

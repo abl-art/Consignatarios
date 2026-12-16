@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { armarArbol, rutaDe, descendientes, puedeMover, type Nodo } from '@/lib/notas-arbol'
 
 const n = (id: string, parentId: string | null, orden = 0): Nodo =>
-  ({ id, parentId, titulo: id.toUpperCase(), contenido: '', orden, version: 1, updatedAt: '' })
+  ({ id, parentId, titulo: id.toUpperCase(), contenido: '', orden, version: 1 })
 
 // a > b > c > d > e (5 niveles); x > y
 const nodos = [n('e', 'd'), n('d', 'c'), n('c', 'b'), n('b', 'a'), n('a', null, 2), n('x', null, 1), n('y', 'x')]

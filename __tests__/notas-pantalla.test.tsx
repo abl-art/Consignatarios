@@ -16,7 +16,7 @@ import type { Nodo } from '@/lib/notas-arbol'
 import { aplicarOps, hoyArgentina, type TodoOp, type TodosPorFecha } from '@/lib/todos'
 
 const nodo = (id: string, parentId: string | null, extra: Partial<Nodo> = {}): Nodo =>
-  ({ id, parentId, titulo: id, contenido: '', orden: 1, version: 1, updatedAt: '', ...extra })
+  ({ id, parentId, titulo: id, contenido: '', orden: 1, version: 1, ...extra })
 const SIN_PERMISO = { ok: false, error: 'Sin permiso para esta acción' }
 
 let base: Nodo[]

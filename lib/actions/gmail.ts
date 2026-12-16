@@ -1,11 +1,12 @@
 'use server'
 
 import { randomUUID } from 'crypto'
+import { aDiaHabilSiguiente } from '@/lib/dias-habiles'
 import { getGoogleAccessToken } from '@/lib/google'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { armarMime, cuerpoAHtml, enviarMime, gmailFetch, NO_CONECTADO, type AdjuntoNuevo } from '@/lib/gmail-api'
 import { conPermisoNotas, errorPermisoNotas, soloError } from '@/lib/notas-permisos'
-import { aplicarOps, diaHabil, hoyArgentina } from '@/lib/todos'
+import { aplicarOps, hoyArgentina } from '@/lib/todos'
 import { modificarTodos } from '@/lib/todos-server'
 
 export type VistaMails = 'inbox' | 'importantes' | 'basecamp' | 'cristian' | 'soporte' | 'pedidos' | 'enviados'
@@ -580,7 +581,7 @@ export async function getContactos(): Promise<{ contactos: Contacto[]; miEmail: 
 export async function pasarAPendiente(texto: string): Promise<{ ok?: boolean; error?: string }> {
   return conPermisoNotas('operar', async () => {
     if (!texto.trim()) return { error: 'Texto vacío' }
-    const fecha = diaHabil(hoyArgentina())
+    const fecha = aDiaHabilSiguiente(hoyArgentina())
     const item = { id: randomUUID(), text: texto.trim(), done: false }
     const result = await modificarTodos(todos => aplicarOps(todos, [{ t: 'add', fecha, item }]))
     if (!result.ok) return { error: 'No se pudo guardar el pendiente' }

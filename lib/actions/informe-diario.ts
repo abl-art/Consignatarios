@@ -36,14 +36,9 @@ import { getWarehouseReport } from '@/lib/actions/warehouse-andreani'
 import { fetchAlertasEnvios, fetchDemorasEntrega } from '@/lib/gocelular'
 import { getArrepentimientos } from '@/lib/actions/arrepentimientos'
 import { getPendientesRegreso } from '@/lib/actions/envios-regreso'
+import { hoyArgentina } from '@/lib/todos'
 import { leerTodos } from '@/lib/todos-server'
 import { eventosDelDia } from '@/lib/calendar-google'
-
-// ─── Fechas ART ───────────────────────────────────────────────────────────
-
-function hoyArt(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' })
-}
 
 /** Ejecuta un bloque; si falla, loguea y devuelve null (el mail sale igual). */
 async function bloque<T>(nombre: string, fn: () => Promise<T>): Promise<T | null> {
@@ -313,7 +308,7 @@ async function bloqueAgenda(hoy: string): Promise<DatosInforme['agenda']> {
 export async function recolectarDatosInforme(fechaParam?: string): Promise<DatosInforme> {
   // Decisión 10 del spec: `fecha` desplaza SOLO el eje "ayer"; los bloques
   // vivos (forecast, caja, agenda) siempre usan el hoy real de la corrida
-  const { fecha, ayer, hoy } = fechasInforme(fechaParam, hoyArt())
+  const { fecha, ayer, hoy } = fechasInforme(fechaParam, hoyArgentina())
 
   // Secuencia cuidadosa con el pool de la réplica (max 5, compartido con la
   // app): bloques pesados de a pares; caja (base directa) al final, sola.

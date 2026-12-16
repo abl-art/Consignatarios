@@ -25,8 +25,10 @@ import {
 } from '@/lib/actions/gmail'
 import BorradoresMail from './BorradoresMail'
 import { Estado } from './EditorNota'
+import { useColaActiva } from './useColaActiva'
 import { duplicarBorrador, enviarBorrador, guardarBorrador, leerBorrador, listarBorradores } from '@/lib/actions/mail-borradores'
 import { ColaGuardado, DEMASIADO_PESADO, pesaDemasiado, sinExcepcion, type EstadoGuardado, type ResultadoGuardado } from '@/lib/cola-guardado'
+import { escaparHtml } from '@/lib/escapar-html'
 import type { AdjuntoNuevo } from '@/lib/gmail-api'
 import type { MailBorrador } from '@/lib/mail-borradores'
 
@@ -87,15 +89,11 @@ function ordenar(mails: MailResumen[]): MailResumen[] {
   })
 }
 
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
 // Cita del mail original para armar la cadena al responder
 function armarCita(mail: MailDetalle): string {
   const original = mail.html
     ? mail.html.replace(/<script[\s\S]*?<\/script>/gi, '')
-    : escapeHtml(mail.texto ?? '').replace(/\n/g, '<br>')
+    : escaparHtml(mail.texto ?? '').replace(/\n/g, '<br>')
   const fecha = new Date(mail.fecha)
   const fechaStr = isNaN(fecha.getTime())
     ? mail.fecha
@@ -106,9 +104,9 @@ function armarCita(mail: MailDetalle): string {
     '<br><br><div style="color:#555;font-size:13px">El ' +
     fechaStr +
     ', ' +
-    escapeHtml(mail.remitente) +
+    escaparHtml(mail.remitente) +
     ' &lt;' +
-    escapeHtml(mail.remitenteEmail) +
+    escaparHtml(mail.remitenteEmail) +
     '&gt; escribió:</div>' +
     '<blockquote style="border-left:2px solid #ccc;margin:8px 0 0 0;padding-left:12px;color:#555">' +
     original +
@@ -193,6 +191,7 @@ export default function MailsTab({ active, pedido }: {
     alCambiar: (id, estado) => { if (id === abiertoRef.current?.id) setEstadoBorrador(estado) },
   })
   const cola = colaRef.current
+  useColaActiva(cola)
 
   function marcarConflicto(motivo: string | null) {
     conflictoRef.current = motivo !== null
@@ -244,19 +243,6 @@ export default function MailsTab({ active, pedido }: {
   useEffect(() => {
     if (active) void cargarBorradores()
   }, [active, cargarBorradores])
-
-  useEffect(() => {
-    cola.activa = true
-    const guardarYa = () => cola.enviarTodo()
-    document.addEventListener('visibilitychange', guardarYa)
-    window.addEventListener('online', guardarYa)
-    return () => {
-      document.removeEventListener('visibilitychange', guardarYa)
-      window.removeEventListener('online', guardarYa)
-      cola.activa = false
-      cola.enviarTodo()
-    }
-  }, [cola])
 
   const mostrarAviso = (texto: string) => {
     setAviso(texto)

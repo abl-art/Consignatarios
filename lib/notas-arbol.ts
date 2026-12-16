@@ -10,8 +10,10 @@ export interface Nodo {
   contenido: string
   orden: number
   version: number
-  updatedAt: string
 }
+
+/** Lo que alcanza para ubicar un nodo. */
+type Posicion = Pick<Nodo, 'id' | 'parentId' | 'titulo'>
 
 export interface NodoArbol extends Nodo {
   nivel: number
@@ -35,9 +37,9 @@ export function armarArbol(nodos: Nodo[]): NodoArbol[] {
 }
 
 /** Del nodo a la raíz. null si no existe o si falta algún padre (no se ve en el árbol). */
-function ancestros(nodos: Nodo[], id: string): Nodo[] | null {
+export function ancestros(nodos: Posicion[], id: string): Posicion[] | null {
   const porId = new Map(nodos.map(n => [n.id, n]))
-  const camino: Nodo[] = []
+  const camino: Posicion[] = []
   let actual: string | null = id
   while (actual !== null) {
     const nodo = porId.get(actual)
@@ -49,8 +51,18 @@ function ancestros(nodos: Nodo[], id: string): Nodo[] | null {
 }
 
 /** 'Compras > Samsung > Negociación'. Vacía si el nodo no se ve en el árbol. */
-export function rutaDe(nodos: Nodo[], id: string): string {
+export function rutaDe(nodos: Posicion[], id: string): string {
   return (ancestros(nodos, id) ?? []).reverse().map(n => n.titulo).join(' > ')
+}
+
+/** Orden para que un nodo quede último entre los hijos de `parentId`. */
+export function ordenFinal(nodos: Nodo[], parentId: string | null): number {
+  return Math.max(0, ...nodos.filter(n => n.parentId === parentId).map(n => n.orden)) + 1
+}
+
+/** Como se guarda un título: en una línea y sin espacios de más. */
+export function normalizarTitulo(titulo: string): string {
+  return titulo.trim().replace(/\s+/g, ' ')
 }
 
 /** Ids de toda la rama, sin el propio nodo. */

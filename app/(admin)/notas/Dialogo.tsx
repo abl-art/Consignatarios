@@ -1,6 +1,21 @@
 'use client'
 
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+
+/** Envío de un diálogo. `accion` devuelve el error para mostrar, o null si salió bien (y ahí cierra quien lo abrió). */
+export function useEnvio() {
+  const [ocupado, setOcupado] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function enviar(accion: () => Promise<string | null>) {
+    setOcupado(true)
+    setError(null)
+    setError(await accion())
+    setOcupado(false)
+  }
+
+  return { ocupado, error, enviar }
+}
 
 /** Ventana modal de /notas. Cierra con Escape o tocando afuera, salvo que esté `ocupado`. */
 export default function Dialogo({ titulo, ocupado = false, onCerrar, children }: {

@@ -1,5 +1,7 @@
 // Lógica pura de los bocetos de mail que salen de una nota de /notas.
 
+import { escaparHtml } from '@/lib/escapar-html'
+
 export interface MailBorrador {
   id: string
   nodoId: string | null
@@ -8,10 +10,6 @@ export interface MailBorrador {
   cuerpo: string
   estado: 'borrador' | 'enviando' | 'enviado'
   updatedAt: string
-}
-
-function escapar(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
 /** Sin la coma y los espacios que deja el autocompletado al final. */
@@ -31,7 +29,7 @@ export function textoAHtml(texto: string): string {
     const item = linea.match(/^(?:[-*•]|(\d{1,2})[.)])\s+(.*)$/)
     const numero = item?.[1] ? Number(item[1]) : 1
     const tag = !item ? 'p' : item[1] ? 'ol' : 'ul'
-    const contenido = escapar(item ? item[2] : linea)
+    const contenido = escaparHtml(item ? item[2] : linea)
     const ultimo = bloques[bloques.length - 1]
     // Una línea en blanco entre ítems no corta la numeración
     const sigue = tag === 'ol' && ultimo?.tag === 'ol' && numero === ultimo.desde + ultimo.lineas.length

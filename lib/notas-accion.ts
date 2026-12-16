@@ -2,6 +2,7 @@
 // permiso, errores como resultado y lectura completa. No lleva 'use server'.
 
 import type { Falla } from '@/lib/cola-guardado'
+import { leerTodo as leerPaginas, type ErrorDb } from '@/lib/compras-import/leer-todo'
 import { errorPermisoNotas } from '@/lib/notas-permisos'
 
 export type R<T = unknown> = ({ ok: true } & T) | Falla
@@ -23,19 +24,13 @@ export async function accionNotas<T, E = never>(nivel: 'ver' | 'operar', fn: () 
   }
 }
 
-const PAGINA = 1000
-
-/** Lee todas las páginas (supabase-js corta en 1000 filas). La consulta tiene que ordenar por id. */
+/** Lee todas las páginas, o lanza. La consulta tiene que ordenar por id. */
 export async function leerTodo<T>(
-  pagina: (desde: number, hasta: number) => PromiseLike<{ data: T[] | null; error: unknown }>,
+  pagina: (desde: number, hasta: number) => PromiseLike<{ data: T[] | null; error: ErrorDb }>,
 ): Promise<T[]> {
-  const out: T[] = []
-  for (;;) {
-    const { data, error } = await pagina(out.length, out.length + PAGINA - 1)
-    if (error) throw error
-    out.push(...(data ?? []))
-    if ((data ?? []).length < PAGINA) return out
-  }
+  const { data, error } = await leerPaginas<T>(pagina)
+  if (error) throw error
+  return data
 }
 
 export function esUuid(id: unknown): id is string {

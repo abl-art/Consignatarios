@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { crearNodo, eliminarNodo, fetchNodos, guardarContenido, moverNodo, renombrarNodo, restaurarNodo } from './arbol-actions'
+import { useColaActiva } from './useColaActiva'
 import { borrarClave, borrarRespaldo, guardarRespaldo, tomarRecuperables, type Respaldo } from './respaldo-notas'
 import { ColaGuardado, DEMASIADO_PESADO, pesaDemasiado, sinExcepcion, type EstadoGuardado, type ResultadoGuardado } from '@/lib/cola-guardado'
 import type { R } from '@/lib/notas-accion'
-import { descendientes, rutaDe, type Nodo } from '@/lib/notas-arbol'
+import { descendientes, normalizarTitulo, ordenFinal, rutaDe, type Nodo } from '@/lib/notas-arbol'
 
 export interface Aviso {
   tipo: 'ok' | 'alerta' | 'error'
@@ -198,13 +199,13 @@ export function useNotas() {
 
   const renombrar = (id: string, titulo: string) =>
     cambiar(() => renombrarNodo(id, titulo), () => {
-      const limpio = titulo.trim().replace(/\s+/g, ' ')
+      const limpio = normalizarTitulo(titulo)
       poner(nodosRef.current.map(n => (n.id === id ? { ...n, titulo: limpio } : n)))
     })
 
   const mover = (id: string, destino: string | null) =>
     cambiar(() => moverNodo(id, destino), () => {
-      const orden = Math.max(0, ...nodosRef.current.filter(n => n.parentId === destino).map(n => n.orden)) + 1
+      const orden = ordenFinal(nodosRef.current, destino)
       poner(nodosRef.current.map(n => (n.id === id ? { ...n, parentId: destino, orden } : n)))
     })
 
@@ -269,23 +270,13 @@ export function useNotas() {
   const refrescarRef = useRef(refrescar)
   refrescarRef.current = refrescar
 
+  useColaActiva(cola)
   useEffect(() => {
-    cola.activa = true
     void refrescarRef.current()
-    const alCambiarVisibilidad = () => {
-      cola.enviarTodo()
-      if (document.visibilityState === 'visible') void refrescarRef.current()
-    }
-    const alVolverLaRed = () => cola.enviarTodo()
-    document.addEventListener('visibilitychange', alCambiarVisibilidad)
-    window.addEventListener('online', alVolverLaRed)
-    return () => {
-      document.removeEventListener('visibilitychange', alCambiarVisibilidad)
-      window.removeEventListener('online', alVolverLaRed)
-      cola.activa = false
-      cola.enviarTodo()
-    }
-  }, [cola])
+    const alVolver = () => { if (document.visibilityState === 'visible') void refrescarRef.current() }
+    document.addEventListener('visibilitychange', alVolver)
+    return () => document.removeEventListener('visibilitychange', alVolver)
+  }, [])
 
   const cerrarAviso = useCallback(() => setAviso(null), [])
 

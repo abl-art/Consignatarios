@@ -1,9 +1,9 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import Dialogo, { BOTON_SECUNDARIO, CAJA_ERROR } from './Dialogo'
+import Dialogo, { BOTON_SECUNDARIO, CAJA_ERROR, useEnvio } from './Dialogo'
 import type { EstadoGuardado } from '@/lib/cola-guardado'
-import { armarArbol, descendientes, MAX_NIVELES, puedeMover, rutaDe, type Nodo, type NodoArbol } from '@/lib/notas-arbol'
+import { ancestros, armarArbol, descendientes, MAX_NIVELES, puedeMover, rutaDe, type Nodo, type NodoArbol } from '@/lib/notas-arbol'
 
 const LS_ABIERTOS = 'notas_arbol_abiertos'
 const ALTO_MENU = 130
@@ -58,10 +58,8 @@ export default function ArbolNotas({ nodos, seleccion, estados, onSeleccionar, o
   }
 
   // La nota abierta siempre se puede ubicar: al elegirla o moverla se despliega su rama
-  const porId = new Map(nodos.map(n => [n.id, n]))
-  const padres: string[] = []
-  for (let p = seleccion && porId.get(seleccion)?.parentId; p && !padres.includes(p); p = porId.get(p)?.parentId) padres.push(p)
-  const clavePadres = padres.join(',')
+  const camino = (seleccion !== null && ancestros(nodos, seleccion)) || []
+  const clavePadres = camino.slice(1).map(n => n.id).join(',')
   useEffect(() => {
     if (clavePadres) expandir(clavePadres.split(','))
   }, [seleccion, clavePadres])
@@ -236,20 +234,31 @@ export default function ArbolNotas({ nodos, seleccion, estados, onSeleccionar, o
           ]}
         />
       )}
-      {moviendo && porId.has(moviendo) && (
+      {moviendo && nodos.some(n => n.id === moviendo) && (
         <DialogoMover
           nodos={nodos}
           id={moviendo}
           onMover={async destino => {
             const error = await onMover(moviendo, destino)
-            if (!error && destino) expandir([destino])
-            return error
+            if (error) return error
+            if (destino) expandir([destino])
+            setMoviendo(null)
+            return null
           }}
           onCerrar={() => setMoviendo(null)}
         />
       )}
-      {eliminando && porId.has(eliminando) && (
-        <DialogoEliminar nodos={nodos} id={eliminando} onEliminar={() => onEliminar(eliminando)} onCerrar={() => setEliminando(null)} />
+      {eliminando && nodos.some(n => n.id === eliminando) && (
+        <DialogoEliminar
+          nodos={nodos}
+          id={eliminando}
+          onEliminar={async () => {
+            const error = await onEliminar(eliminando)
+            if (!error) setEliminando(null)
+            return error
+          }}
+          onCerrar={() => setEliminando(null)}
+        />
       )}
     </div>
   )
@@ -370,8 +379,7 @@ function DialogoMover({ nodos, id, onMover, onCerrar }: {
   onMover: (destino: string | null) => Resultado
   onCerrar: () => void
 }) {
-  const [ocupado, setOcupado] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const { ocupado, error, enviar } = useEnvio()
   const nodo = nodos.find(n => n.id === id)!
   const destinos: { id: string | null; label: string }[] = [
     ...(nodo.parentId === null ? [] : [{ id: null, label: 'Nivel principal' }]),
@@ -380,14 +388,6 @@ function DialogoMover({ nodos, id, onMover, onCerrar }: {
       .map(n => ({ id: n.id, label: rutaDe(nodos, n.id) }))
       .sort((a, b) => a.label.localeCompare(b.label, 'es')),
   ]
-
-  async function elegir(destino: string | null) {
-    setOcupado(true)
-    const e = await onMover(destino)
-    setOcupado(false)
-    if (e) setError(e)
-    else onCerrar()
-  }
 
   return (
     <Dialogo titulo={`Mover «${nodo.titulo}»`} ocupado={ocupado} onCerrar={onCerrar}>
@@ -400,7 +400,7 @@ function DialogoMover({ nodos, id, onMover, onCerrar }: {
               <button
                 type="button"
                 disabled={ocupado}
-                onClick={() => void elegir(d.id)}
+                onClick={() => void enviar(() => onMover(d.id))}
                 className="w-full text-left px-3 py-2.5 text-sm text-gray-700 hover:bg-magenta-50 focus-visible:outline-none focus-visible:bg-magenta-50 disabled:opacity-50 break-words"
               >
                 {d.label}
@@ -423,17 +423,8 @@ function DialogoEliminar({ nodos, id, onEliminar, onCerrar }: {
   onEliminar: () => Resultado
   onCerrar: () => void
 }) {
-  const [ocupado, setOcupado] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const { ocupado, error, enviar } = useEnvio()
   const subpestanas = descendientes(nodos, id).length
-
-  async function confirmar() {
-    setOcupado(true)
-    const e = await onEliminar()
-    setOcupado(false)
-    if (e) setError(e)
-    else onCerrar()
-  }
 
   return (
     <Dialogo titulo={`¿Eliminar «${nodos.find(n => n.id === id)?.titulo}»?`} ocupado={ocupado} onCerrar={onCerrar}>
@@ -449,7 +440,7 @@ function DialogoEliminar({ nodos, id, onEliminar, onCerrar }: {
         <button
           type="button"
           data-foco
-          onClick={() => void confirmar()}
+          onClick={() => void enviar(onEliminar)}
           disabled={ocupado}
           className="px-4 py-2 bg-red-600 text-white text-sm font-semibold rounded-lg hover:bg-red-700 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-1"
         >
