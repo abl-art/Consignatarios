@@ -72,6 +72,9 @@ body {
 .texto-rico ul ul {
   list-style-type: circle;
 }
+.texto-rico ul ul ul {
+  list-style-type: square;
+}
 .texto-rico ol {
   list-style: decimal outside;
 }
