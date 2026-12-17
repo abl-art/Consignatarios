@@ -1,5 +1,7 @@
 import { getPool } from '@/lib/db-pool'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { categoriaAccesorio, type CategoriaAccesorio } from '@/lib/categoria-accesorio'
+import { valuarStock } from '@/lib/valuacion-stock'
 import { sqlDiaAr, SQL_HOY_AR, hoyArgentina, haceDiasArgentina } from '@/lib/fecha-ar'
 
 // ─── Config types ────────────────────────────────────────────────────────────
@@ -11,8 +13,8 @@ export interface CategoriaConfig {
   nombreUnificado: string
   /** Lowercase variant names as stored in store_order_items.display_name */
   variants: string[]
-  /** Keywords used to filter store_products by display_name */
-  keywords: string[]
+  /** Clasificación de store_products (misma regla que el stock por depósito) */
+  subcategoria: CategoriaAccesorio
 }
 
 // ─── Config constants ─────────────────────────────────────────────────────────
@@ -27,7 +29,7 @@ export const SMARTWATCHES_CONFIG: CategoriaConfig = {
     'mi band 9 active',
     'smart band 9 active',
   ],
-  keywords: ['pulsera', 'band', 'watch', 'smartwatch', 'reloj'],
+  subcategoria: 'smartwatch',
 }
 
 export const PARLANTES_CONFIG: CategoriaConfig = {
@@ -40,7 +42,7 @@ export const PARLANTES_CONFIG: CategoriaConfig = {
     'parlante bluetooth mi compact speaker 2',
     'jbl go essential',
   ],
-  keywords: ['speaker', 'parlante', 'bocina', 'altavoz', 'jbl'],
+  subcategoria: 'parlante',
 }
 
 export const AURICULARES_CONFIG: CategoriaConfig = {
@@ -50,7 +52,7 @@ export const AURICULARES_CONFIG: CategoriaConfig = {
     'auriculares redmi buds 6 play',
     'redmi buds 6 play',
   ],
-  keywords: ['buds', 'auricular', 'earphone', 'headphone', 'earbuds'],
+  subcategoria: 'auricular',
 }
 
 // ─── Return types ─────────────────────────────────────────────────────────────
@@ -70,6 +72,7 @@ export interface CierreMensual {
 
 export interface AccesorioKpis {
   stockDisponible: number
+  /** Promedio ponderado por stock */
   precioUnitario: number
   valuacion: number
   ventasMes: number
@@ -82,17 +85,10 @@ export interface AccesorioData {
   ventasDiarias: VentaDiaria[]
   cierres: CierreMensual[]
   /** Productos de tienda que componen la categoría, con su stock */
-  porProducto: { nombre: string; stock: number }[]
+  porProducto: { nombre: string; stock: number; precio: number }[]
   /** Ventas 30d cerrados por variante de nombre (display_name de la orden) */
   ventas30PorVariante: { nombre: string; cantidad: number }[]
   error: string | null
-}
-
-// ─── Helper ───────────────────────────────────────────────────────────────────
-
-function matchesKeywords(name: string, keywords: string[]): boolean {
-  const lower = name.toLowerCase()
-  return keywords.some(k => lower.includes(k))
 }
 
 // ─── Main fetch function ──────────────────────────────────────────────────────
@@ -116,17 +112,13 @@ export async function fetchAccesorioData(config: CategoriaConfig): Promise<Acces
     const stockRes = await client.query<{ display_name: string; stock: string; price: string }>(
       `SELECT display_name, COALESCE(stock, 0)::text AS stock, price
        FROM store_products
-       WHERE is_addon = true AND status = 'active' AND display_name NOT ILIKE '%E2E%'`
+       WHERE is_addon = true AND (status = 'active' OR stock > 0) AND display_name NOT ILIKE '%E2E%' -- pausado con stock también vale`
     )
-    const matchingProducts = stockRes.rows.filter(r => matchesKeywords(r.display_name, config.keywords))
+    const matchingProducts = stockRes.rows.filter(r => categoriaAccesorio('', r.display_name) === config.subcategoria)
 
-    let stockDisponible = 0
-    let precioUnitario = 0
-    for (const r of matchingProducts) {
-      stockDisponible += Number(r.stock)
-      if (Number(r.price) > 0) precioUnitario = Number(r.price) / 100
-    }
-    const valuacion = stockDisponible * precioUnitario
+    const { stock: stockDisponible, valuacion, precioPromedio: precioUnitario } = valuarStock(
+      matchingProducts.map(r => ({ stock: Number(r.stock), precio: Number(r.price) / 100 })),
+    )
 
     // 2. Ventas diarias from store_order_items JOIN store_orders JOIN gocuotas_orders
     const ventasRes = await client.query<{ fecha: string; cantidad: string; monto: string }>(
@@ -206,7 +198,7 @@ export async function fetchAccesorioData(config: CategoriaConfig): Promise<Acces
       kpis: { stockDisponible, precioUnitario, valuacion, ventasMes, ventasSemana, ventasAyer },
       ventasDiarias,
       cierres,
-      porProducto: matchingProducts.map(r => ({ nombre: r.display_name, stock: Number(r.stock) })),
+      porProducto: matchingProducts.map(r => ({ nombre: r.display_name, stock: Number(r.stock), precio: Number(r.price) / 100 })),
       ventas30PorVariante,
       error: null,
     }

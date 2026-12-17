@@ -7,6 +7,8 @@ import {
   AURICULARES_CONFIG,
   type CategoriaConfig,
 } from '@/lib/actions/accesorios-ventas'
+import { categoriaAccesorio } from '@/lib/categoria-accesorio'
+import { valuarStock } from '@/lib/valuacion-stock'
 import { getUltimosCostos } from '@/lib/actions/compras'
 import { fetchKitsStockAndreani } from '@/lib/gocelular-kits'
 
@@ -17,29 +19,23 @@ const CONFIGS = [SMARTWATCHES_CONFIG, PARLANTES_CONFIG, AURICULARES_CONFIG]
 async function getStockForConfig(config: CategoriaConfig): Promise<{
   stock: number
   precio: number
+  valuacion: number
 }> {
   const pool = getPool()
-  if (!pool) return { stock: 0, precio: 0 }
+  if (!pool) return { stock: 0, precio: 0, valuacion: 0 }
 
   const client = await pool.connect()
   try {
     const res = await client.query<{ display_name: string; stock: string; price: string }>(
       `SELECT display_name, COALESCE(stock, 0)::text AS stock, price
        FROM store_products
-       WHERE is_addon = true AND status = 'active' AND display_name NOT ILIKE '%E2E%'`
+       WHERE is_addon = true AND (status = 'active' OR stock > 0) AND display_name NOT ILIKE '%E2E%' -- pausado con stock también vale`
     )
-    const matchKeyword = (name: string) => {
-      const lower = name.toLowerCase()
-      return config.keywords.some(k => lower.includes(k))
-    }
-    const items = res.rows.filter(r => matchKeyword(r.display_name))
-    let stock = 0
-    let precio = 0
-    for (const r of items) {
-      stock += Number(r.stock)
-      if (Number(r.price) > 0) precio = Number(r.price) / 100
-    }
-    return { stock, precio }
+    const items = res.rows.filter(r => categoriaAccesorio('', r.display_name) === config.subcategoria)
+    const { stock, valuacion, precioPromedio } = valuarStock(
+      items.map(r => ({ stock: Number(r.stock), precio: Number(r.price) / 100 })),
+    )
+    return { stock, precio: Math.round(precioPromedio * 100) / 100, valuacion }
   } finally {
     client.release()
   }
@@ -73,7 +69,7 @@ export async function GET(request: Request) {
       continue
     }
 
-    const { stock, precio } = await getStockForConfig(config)
+    const { stock, precio, valuacion } = await getStockForConfig(config)
 
     const { error } = await admin.from('stock_cierre_mensual').insert({
       periodo,
@@ -81,13 +77,13 @@ export async function GET(request: Request) {
       producto: config.nombreUnificado,
       stock_final: stock,
       precio_unitario: precio,
-      valuacion: stock * precio,
+      valuacion,
     })
 
     if (error) {
       results.push(`${config.categoria}: ERROR ${error.message}`)
     } else {
-      results.push(`${config.categoria}: stock=${stock}, precio=${precio}, valuacion=${stock * precio}`)
+      results.push(`${config.categoria}: stock=${stock}, precio=${precio}, valuacion=${valuacion}`)
     }
   }
 
