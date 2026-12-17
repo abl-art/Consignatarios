@@ -1,5 +1,6 @@
 import { getPool } from '@/lib/db-pool'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { sqlDiaAr, SQL_HOY_AR, hoyArgentina, haceDiasArgentina } from '@/lib/fecha-ar'
 
 // ─── Config types ────────────────────────────────────────────────────────────
 
@@ -94,10 +95,6 @@ function matchesKeywords(name: string, keywords: string[]): boolean {
   return keywords.some(k => lower.includes(k))
 }
 
-function toDateStr(d: Date): string {
-  return d.toISOString().slice(0, 10)
-}
-
 // ─── Main fetch function ──────────────────────────────────────────────────────
 
 export async function fetchAccesorioData(config: CategoriaConfig): Promise<AccesorioData> {
@@ -133,7 +130,7 @@ export async function fetchAccesorioData(config: CategoriaConfig): Promise<Acces
 
     // 2. Ventas diarias from store_order_items JOIN store_orders JOIN gocuotas_orders
     const ventasRes = await client.query<{ fecha: string; cantidad: string; monto: string }>(
-      `SELECT so.created_at::date::text AS fecha,
+      `SELECT ${sqlDiaAr('so.created_at')}::text AS fecha,
               COALESCE(SUM(soi.quantity), 0)::text AS cantidad,
               COALESCE(SUM(
                 CASE WHEN go.total_order_amount > 5000000
@@ -166,18 +163,17 @@ export async function fetchAccesorioData(config: CategoriaConfig): Promise<Acces
        WHERE go.order_status = 'approved'
          AND go.order_discarded_at IS NULL
          AND LOWER(soi.display_name) = ANY($1)
-         AND so.created_at::date >= CURRENT_DATE - 30
-         AND so.created_at::date < CURRENT_DATE
+         AND ${sqlDiaAr('so.created_at')} >= ${SQL_HOY_AR} - 30
+         AND ${sqlDiaAr('so.created_at')} < ${SQL_HOY_AR}
        GROUP BY 1`,
       [config.variants]
     )
     const ventas30PorVariante = ventas30Res.rows.map(r => ({ nombre: r.nombre, cantidad: Number(r.cantidad) }))
 
     // 3. KPI calculations from ventasDiarias
-    const now = new Date()
-    const yesterday = toDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
-    const sevenDaysAgo = toDateStr(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7))
-    const firstOfMonth = toDateStr(new Date(now.getFullYear(), now.getMonth(), 1))
+    const yesterday = haceDiasArgentina(1)
+    const sevenDaysAgo = haceDiasArgentina(7)
+    const firstOfMonth = hoyArgentina().slice(0, 7) + '-01'
 
     let ventasAyer = 0
     let ventasSemana = 0

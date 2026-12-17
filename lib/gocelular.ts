@@ -2,6 +2,7 @@ import { unstable_cache } from 'next/cache'
 import { getPool, getGocuotasPool } from './db-pool'
 import type { VentaMensualDim, PuntoMensual } from './proyeccion-ventas'
 import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, SQL_IDS_TODOS, SQL_IDS_PROPIOS, SQL_IDS_NUESTROS, SQL_SIN_GOMARKET, esTercero as esTerceroClient, CLIENTES_TODOS, sqlCondicionClientes, type FiltroClientes } from './client-ids'
+import { sqlDiaAr, SQL_HOY_AR } from './fecha-ar'
 import type { OrdenDeDni } from './arrepentimientos'
 import type { VentaAsegurable } from './seguros'
 
@@ -118,7 +119,9 @@ export interface VentaDiaria {
 }
 
 /**
- * Ventas de hoy agrupadas por store_name (para el dashboard admin).
+ * Ventas de hoy (día argentino) agrupadas por store_name (para el dashboard admin).
+ * Mismo criterio que fetchVentasPorModelo (/inventario, píldora Hoy): órdenes
+ * confirmadas y no descartadas, por order_created_at. Si cambia uno, cambia el otro.
  */
 export async function fetchVentasHoy(): Promise<VentaDiaria[]> {
   const pool = getPool()
@@ -129,8 +132,9 @@ export async function fetchVentasHoy(): Promise<VentaDiaria[]> {
     const res = await client.query<{ store_name: string; client_id: string; ventas: string; monto: string }>(
       `SELECT go.store_name, go.client_id::text, COUNT(*)::text AS ventas, COALESCE(SUM(CASE WHEN go.total_order_amount > 5000000 THEN go.total_order_amount / 100.0 ELSE go.total_order_amount END), 0)::text AS monto
        FROM gocuotas_orders go
-       WHERE go.order_discarded_at IS NULL
-         AND go.created_at::date = CURRENT_DATE
+       WHERE go.order_delivered_at IS NOT NULL
+         AND go.order_discarded_at IS NULL
+         AND ${sqlDiaAr('go.order_created_at')} = ${SQL_HOY_AR}
          AND ${SQL_SIN_GOMARKET('go.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
        GROUP BY go.store_name, go.client_id
        ORDER BY ventas DESC`
@@ -148,8 +152,7 @@ export async function fetchVentasHoy(): Promise<VentaDiaria[]> {
 
 /**
  * Ventas de los últimos 30 días calendario cerrados (sin contar hoy),
- * agrupadas por store_name. Misma base que fetchVentasHoy (órdenes creadas,
- * no entregadas) para que los promedios sean comparables con el día.
+ * agrupadas por store_name. Misma base que fetchVentasHoy para que los promedios sean comparables con el día.
  */
 async function fetchVentasUlt30dLive(): Promise<VentaDiaria[]> {
   const pool = getPool()
@@ -160,9 +163,10 @@ async function fetchVentasUlt30dLive(): Promise<VentaDiaria[]> {
     const res = await client.query<{ store_name: string; client_id: string; ventas: string; monto: string }>(
       `SELECT go.store_name, go.client_id::text, COUNT(*)::text AS ventas, COALESCE(SUM(CASE WHEN go.total_order_amount > 5000000 THEN go.total_order_amount / 100.0 ELSE go.total_order_amount END), 0)::text AS monto
        FROM gocuotas_orders go
-       WHERE go.order_discarded_at IS NULL
-         AND go.created_at::date >= CURRENT_DATE - 30
-         AND go.created_at::date < CURRENT_DATE
+       WHERE go.order_delivered_at IS NOT NULL
+         AND go.order_discarded_at IS NULL
+         AND ${sqlDiaAr('go.order_created_at')} >= ${SQL_HOY_AR} - 30
+         AND ${sqlDiaAr('go.order_created_at')} < ${SQL_HOY_AR}
          AND ${SQL_SIN_GOMARKET('go.client_id::text')} -- GOmarket sale de commerce_orders (evita doble conteo)
        GROUP BY go.store_name, go.client_id`
     )
@@ -195,10 +199,10 @@ async function fetchVentasGomarketLive(): Promise<VentasGomarket> {
   try {
     const { rows } = await client.query<{ hoy_v: string; hoy_m: string; d30_v: string; d30_m: string }>(
       `SELECT
-         COUNT(*) FILTER (WHERE paid_at::date = CURRENT_DATE)::text AS hoy_v,
-         COALESCE(SUM(total) FILTER (WHERE paid_at::date = CURRENT_DATE), 0)::text AS hoy_m,
-         COUNT(*) FILTER (WHERE paid_at::date >= CURRENT_DATE - 30 AND paid_at::date < CURRENT_DATE)::text AS d30_v,
-         COALESCE(SUM(total) FILTER (WHERE paid_at::date >= CURRENT_DATE - 30 AND paid_at::date < CURRENT_DATE), 0)::text AS d30_m
+         COUNT(*) FILTER (WHERE ${sqlDiaAr('paid_at')} = ${SQL_HOY_AR})::text AS hoy_v,
+         COALESCE(SUM(total) FILTER (WHERE ${sqlDiaAr('paid_at')} = ${SQL_HOY_AR}), 0)::text AS hoy_m,
+         COUNT(*) FILTER (WHERE ${sqlDiaAr('paid_at')} >= ${SQL_HOY_AR} - 30 AND ${sqlDiaAr('paid_at')} < ${SQL_HOY_AR})::text AS d30_v,
+         COALESCE(SUM(total) FILTER (WHERE ${sqlDiaAr('paid_at')} >= ${SQL_HOY_AR} - 30 AND ${sqlDiaAr('paid_at')} < ${SQL_HOY_AR}), 0)::text AS d30_m
        FROM commerce_orders
        WHERE paid_at IS NOT NULL AND status NOT IN ('cancelled', 'returned', 'payment_expired')`
     )
@@ -242,6 +246,25 @@ async function fetchVentasGomarketPorProductoLive(): Promise<VentaGomarketProduc
   } finally {
     client.release()
   }
+}
+
+export interface OrdenesGomarketDia {
+  fecha: string
+  ordenes: number
+}
+
+// Órdenes GOmarket por día argentino. Una orden puede llevar varios productos:
+// esto es lo que compara contra "Ventas del día" (la serie por producto cuenta unidades).
+export async function fetchOrdenesGomarketPorDia(): Promise<OrdenesGomarketDia[]> {
+  const pool = getPool()
+  if (!pool) return []
+  const { rows } = await pool.query<{ fecha: string; ordenes: string }>(
+    `SELECT ${sqlDiaAr('paid_at')}::text AS fecha, COUNT(*)::text AS ordenes
+     FROM commerce_orders
+     WHERE paid_at IS NOT NULL AND status NOT IN ('cancelled', 'returned', 'payment_expired')
+     GROUP BY 1`
+  )
+  return rows.map(r => ({ fecha: r.fecha, ordenes: Number(r.ordenes) }))
 }
 
 import { armarAsns, armarAsnsGomarket, unirAsns, type AsnResumen } from './asn'
@@ -1127,14 +1150,14 @@ async function fetchVentasHistoricasLive(): Promise<VentaHistorica[]> {
   const client = await pool.connect()
   try {
     const res = await client.query<{
-      fecha: Date
+      fecha: string
       store_name: string
       client_id: string
       ventas: number
       monto: string
     }>(
       `SELECT
-        o.order_created_at::date AS fecha,
+        ${sqlDiaAr('o.order_created_at')}::text AS fecha,
         o.store_name,
         o.client_id::text,
         COUNT(*)::int AS ventas,
@@ -1149,17 +1172,16 @@ async function fetchVentasHistoricasLive(): Promise<VentaHistorica[]> {
     // GOmarket: la tienda GM-* paga con su propio client de GOcuotas que NO
     // está en la réplica — sus ventas salen de commerce_orders (pagas y no
     // canceladas; total ya viene en pesos).
-    const gm = await client.query<{ fecha: Date; ventas: number; monto: string }>(
-      `SELECT co.paid_at::date AS fecha, COUNT(*)::int AS ventas, COALESCE(SUM(co.total), 0) AS monto
+    const gm = await client.query<{ fecha: string; ventas: number; monto: string }>(
+      `SELECT ${sqlDiaAr('co.paid_at')}::text AS fecha, COUNT(*)::int AS ventas, COALESCE(SUM(co.total), 0) AS monto
        FROM commerce_orders co
-       WHERE co.paid_at IS NOT NULL AND co.status <> 'cancelled'
+       WHERE co.paid_at IS NOT NULL AND co.status NOT IN ('cancelled', 'returned', 'payment_expired')
        GROUP BY 1
        ORDER BY 1`
     )
-    const aFecha = (f: Date | string) => (f instanceof Date ? f.toISOString().slice(0, 10) : String(f))
     return [
       ...res.rows.map((r) => ({
-        fecha: aFecha(r.fecha),
+        fecha: r.fecha,
         store_name: r.store_name,
         client_id: r.client_id,
         ventas: r.ventas,
@@ -1167,7 +1189,7 @@ async function fetchVentasHistoricasLive(): Promise<VentaHistorica[]> {
         negocio: 'gocelular' as const,
       })),
       ...gm.rows.map((r) => ({
-        fecha: aFecha(r.fecha),
+        fecha: r.fecha,
         store_name: 'GOmarket',
         client_id: CLIENT_ID_GOMARKET,
         ventas: r.ventas,
@@ -1286,13 +1308,13 @@ async function fetchVentasPorModeloLive(): Promise<VentaPorModelo[]> {
   const client = await pool.connect()
   try {
     const res = await client.query<{
-      fecha: Date
+      fecha: string
       store_name: string
       modelo: string
       ventas: number
     }>(
       `SELECT
-        o.order_created_at::date AS fecha,
+        ${sqlDiaAr('o.order_created_at')}::text AS fecha,
         o.store_name,
         so.product_name AS modelo,
         COUNT(*)::int AS ventas
@@ -1307,7 +1329,7 @@ async function fetchVentasPorModeloLive(): Promise<VentaPorModelo[]> {
       ORDER BY 1`
     )
     return res.rows.map((r) => ({
-      fecha: r.fecha instanceof Date ? r.fecha.toISOString().slice(0, 10) : String(r.fecha),
+      fecha: r.fecha,
       store_name: r.store_name,
       modelo: r.modelo,
       ventas: r.ventas,
@@ -1536,8 +1558,8 @@ async function fetchSalidasKitsDiariasLive(): Promise<{ fecha: string; cantidad:
 
   const client = await pool.connect()
   try {
-    const res = await client.query<{ fecha: Date; cantidad: string }>(
-      `SELECT o.order_created_at::date AS fecha, COUNT(*)::text AS cantidad
+    const res = await client.query<{ fecha: string; cantidad: string }>(
+      `SELECT ${sqlDiaAr('o.order_created_at')}::text AS fecha, COUNT(*)::text AS cantidad
        FROM gocuotas_orders o
        JOIN store_orders so ON so.id::text = o.store_order_id
        WHERE o.order_delivered_at IS NOT NULL
@@ -1548,7 +1570,7 @@ async function fetchSalidasKitsDiariasLive(): Promise<{ fecha: string; cantidad:
        ORDER BY 1`
     )
     return res.rows.map((r) => ({
-      fecha: r.fecha instanceof Date ? r.fecha.toISOString().slice(0, 10) : String(r.fecha),
+      fecha: r.fecha,
       cantidad: Number(r.cantidad),
     }))
   } finally {
@@ -1750,8 +1772,7 @@ async function fetchVentasPorMarcaLive(desde: string, hasta: string): Promise<Ve
         AND o.order_discarded_at IS NULL
         AND o.client_id::text IN (${SQL_IDS_PROPIOS})
         AND so.product_name IS NOT NULL
-        AND o.order_created_at >= $1::date
-        AND o.order_created_at < ($2::date + 1)
+        AND ${sqlDiaAr('o.order_created_at')} BETWEEN $1::date AND $2::date
       GROUP BY marca
       ORDER BY ventas DESC`,
       [desde, hasta]
@@ -4111,21 +4132,23 @@ export async function fetchCostoPorImei(imeis: string[]): Promise<Map<string, nu
 // cachea y sigue en vivo más arriba.
 // ---------------------------------------------------------------------------
 export const fetchVentasGeografia = cachear(fetchVentasGeografiaLive, 'ventas-geografia', UNA_HORA)
-export const fetchVentasUlt30d = cachear(fetchVentasUlt30dLive, 'ventas-ult30d', UNA_HORA)
-export const fetchVentasGomarket = cachear(fetchVentasGomarketLive, 'ventas-gomarket', CINCO_MIN)
-export const fetchVentasGomarketPorProducto = cachear(fetchVentasGomarketPorProductoLive, 'ventas-gomarket-producto', CINCO_MIN)
+export const fetchVentasUlt30d = cachear(fetchVentasUlt30dLive, 'ventas-ult30d-ar', UNA_HORA)
+// Sin caché: "Ventas del día" y la píldora Hoy de /inventario muestran el mismo
+// número, y con TTL distintos se desfasan. Son consultas de menos de 0,5 s.
+export const fetchVentasGomarket = fetchVentasGomarketLive
+export const fetchVentasGomarketPorProducto = fetchVentasGomarketPorProductoLive
+export const fetchVentasPorModelo = fetchVentasPorModeloLive
 export const fetchVentasMensualesMarca13m = cachear(fetchVentasMensualesMarca13mLive, 'ventas-mensuales-marca13m', UNA_HORA)
 export const fetchVentasMensuales13m = cachear(fetchVentasMensuales13mLive, 'ventas-mensuales13m', UNA_HORA)
-export const fetchVentasHistoricas = cachear(fetchVentasHistoricasLive, 'ventas-historicas-v2', UNA_HORA)
+export const fetchVentasHistoricas = cachear(fetchVentasHistoricasLive, 'ventas-historicas-v3', UNA_HORA)
 export const fetchContracargos = cachear(fetchContracargosLive, 'contracargos', UNA_HORA)
 export const fetchOrderIdsConContracargo = cachear(fetchOrderIdsConContracargoLive, 'order-ids-con-contracargo', UNA_HORA)
 export const fetchOrderIdsTransicion30d = cachear(fetchOrderIdsTransicion30dLive, 'order-ids-transicion30d', UNA_HORA)
-export const fetchVentasPorModelo = cachear(fetchVentasPorModeloLive, 'ventas-por-modelo', UNA_HORA)
 export const fetchVentasPropiasPorModelo = cachear(fetchVentasPropiasPorModeloLive, 'ventas-propias-por-modelo', UNA_HORA)
-export const fetchSalidasKitsDiarias = cachear(fetchSalidasKitsDiariasLive, 'salidas-kits-diarias', UNA_HORA)
+export const fetchSalidasKitsDiarias = cachear(fetchSalidasKitsDiariasLive, 'salidas-kits-diarias-ar', UNA_HORA)
 export const fetchVentasTerceros = cachear(fetchVentasTercerosLive, 'ventas-terceros', UNA_HORA)
 export const fetchTrustonicStats = cachear(fetchTrustonicStatsLive, 'trustonic-stats', UNA_HORA)
-export const fetchVentasPorMarca = cachear(fetchVentasPorMarcaLive, 'ventas-por-marca', UNA_HORA)
+export const fetchVentasPorMarca = cachear(fetchVentasPorMarcaLive, 'ventas-por-marca-ar', UNA_HORA)
 export const fetchBloqueadosVsMora = cachear(fetchBloqueadosVsMoraLive, 'bloqueados-vs-mora', UNA_HORA)
 export const fetchConversionGocuotas = cachear(fetchConversionGocuotasLive, 'conversion-gocuotas-v2', UNA_HORA)
 export const fetchActivacionPorMes = cachear(fetchActivacionPorMesLive, 'activacion-por-mes', UNA_HORA)

@@ -35,10 +35,7 @@ export function aplicarOps(todos: TodosPorFecha, ops: TodoOp[]): TodosPorFecha {
   return out
 }
 
-/** Fecha de hoy en Argentina: en UTC, después de las 21 ya es mañana. */
-export function hoyArgentina(ahora: Date = new Date()): string {
-  return ahora.toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' })
-}
+export { hoyArgentina } from './fecha-ar'
 
 /** Recordatorios sin tildar de días anteriores, del más viejo al más nuevo. */
 export function recordatoriosVencidos(todos: TodosPorFecha, hoy: string): { fecha: string; todo: Todo }[] {
