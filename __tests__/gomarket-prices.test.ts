@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { armarDiffGomarket, traducirRespuestaPrecios, enviarPreciosGomarket, type LineaPrecioGm } from '@/lib/gomarket-prices'
+import { armarDiffGomarket, traducirRespuestaPrecios, enviarPreciosGomarket, resultadoDudoso, type LineaPrecioGm } from '@/lib/gomarket-prices'
 import { signWebhook } from '@/lib/gocelular-webhook'
 import type { FilaGomarket } from '@/lib/lista-precios-gomarket'
 
@@ -90,6 +90,25 @@ describe('armarDiffGomarket', () => {
     expect(excluidas).toHaveLength(1)
   })
 
+  it('código repetido: vale la fila que tiene costo, esté primera o segunda', () => {
+    const sin = { costo: null, pvp: null, cuota: null }
+    const { diff, excluidas } = armarDiffGomarket(
+      [fila({ productoId: 'x', nombre: 'Sin costo', ...sin }), fila({ productoId: 'y', nombre: 'Con costo' })],
+      { '32A42K': { price: '150000.00', compareAt: null } },
+    )
+    expect(excluidas).toEqual([])
+    expect(diff.map(d => d.nombre)).toEqual(['Con costo'])
+  })
+
+  it('código repetido con precios distintos: no se publica ninguno', () => {
+    const { diff, excluidas } = armarDiffGomarket(
+      [fila({ productoId: 'x' }), fila({ productoId: 'y', pvp: 141300, cuota: 15700 })],
+      { '32A42K': { price: '150000.00', compareAt: null } },
+    )
+    expect(diff).toEqual([])
+    expect(excluidas).toEqual([{ nombre: 'TV 32" Hisense', motivo: 'código repetido en la lista con precios distintos' }])
+  })
+
   it('dos productos con el mismo código dan una sola línea, numeradas de corrido', () => {
     const { diff } = armarDiffGomarket(
       [fila({ productoId: 'x' }), fila({ productoId: 'y' }), fila({ productoId: 'z', codigo: 'Z', multiploPropio: false })],
@@ -135,11 +154,16 @@ describe('traducirRespuestaPrecios', () => {
   })
 
   it('sin respuesta', () => {
-    expect(traducirRespuestaPrecios(skus, false, 0, null).mensaje).toBe('GOmarket no respondió. Podés reintentar: no se duplica.')
+    expect(traducirRespuestaPrecios(skus, false, 0, null).mensaje).toBe('GOmarket no respondió. Probá de nuevo en un momento.')
   })
 
   it('código desconocido: lo muestra tal cual', () => {
     expect(traducirRespuestaPrecios(skus, false, 400, { code: 'algo_raro' }).mensaje).toBe('GOmarket rechazó el envío (algo_raro).')
+  })
+
+  it('un 200 con una línea observada no la da por buena', () => {
+    const r = traducirRespuestaPrecios(skus, true, 200, { lines: [{ sku: 'A', status: 'invalid_price' }, { sku: 'B', status: 'valid' }] })
+    expect(r.porSku).toEqual({ A: { ok: false, texto: 'invalid_price' }, B: { ok: true, texto: 'valid' } })
   })
 
   it('una referencia que no mandamos no se le cuelga a otro producto', () => {
@@ -200,13 +224,27 @@ describe('enviarPreciosGomarket', () => {
     expect(f.mock.calls[2][1].body).toBe(f.mock.calls[0][1].body)
   })
 
-  it('un 200 sin cuerpo legible no cuenta como publicado', async () => {
+  it('un 2xx sin cuerpo legible no se repite y queda dudoso, no rechazado', async () => {
     const f = vi.fn().mockResolvedValue(res(200, null))
     vi.stubGlobal('fetch', f)
-    vi.useFakeTimers()
-    const p = enviarPreciosGomarket('apply', 'LP-GM-1', [linea])
-    await vi.runAllTimersAsync()
-    expect((await p).ok).toBe(false)
+    const r = await enviarPreciosGomarket('apply', 'LP-GM-1', [linea])
+    expect(r.ok).toBe(false)
+    expect(f).toHaveBeenCalledTimes(1)
+    expect(resultadoDudoso(r)).toBe(true)
+  })
+
+  it('un 201 con cuerpo vale como aceptado', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(res(201, { result: 'ok' })))
+    expect((await enviarPreciosGomarket('apply', 'LP-GM-1', [linea])).ok).toBe(true)
+  })
+
+  it('dudoso: sin respuesta y 5xx sí; rechazo, apagado y falta de clave no', () => {
+    expect(resultadoDudoso({ ok: false, status: 0, body: null })).toBe(true)
+    expect(resultadoDudoso({ ok: false, status: 502, body: { code: 'internal' } })).toBe(true)
+    expect(resultadoDudoso({ ok: false, status: 409, body: { code: 'price_drift' } })).toBe(false)
+    expect(resultadoDudoso({ ok: false, status: 403, body: { code: 'endpoint_disabled' } })).toBe(false)
+    expect(resultadoDudoso({ ok: false, status: 0, body: { code: 'secret_no_configurado' } })).toBe(false)
+    expect(resultadoDudoso({ ok: true, status: 200, body: {} })).toBe(false)
   })
 
   it('sin secret no llama', async () => {

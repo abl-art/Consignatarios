@@ -42,6 +42,15 @@ Pedro habilitó `POST /api/webhooks/commerce/v1/prices` (novedad 91acb760, 17/12
 - **Permiso**: operar en Canales → Lista de Precios.
 - Textos de la página que dicen «se publica a mano» se actualizan.
 
+## Ajustes tras la revisión de código (17/12/2026)
+
+- El navegador no manda precios: manda qué SKU tildó y el precio que vio. El servidor rearma las líneas y, si no coinciden, no publica.
+- Solo se publica lo que pasó por la prueba; si se tilda algo no probado hay que «Probar lo tildado».
+- Sin respuesta, 5xx o 2xx ilegible en un apply se informa como «no sabemos si se publicó», no como rechazo.
+- Tope de 90 s entre reintentos y `maxDuration = 120` en la página.
+- Código repetido en el gestor: vale la fila con costo; con precios distintos no se publica.
+- PVP sugerido de GOmarket: se limpia el ruido de punto flotante antes de redondear la cuota para arriba (VHU7079AR daba $802.800 en vez de $801.900). La misma fórmula en GOcelular (`lib/lista-precios.ts:404`) no se tocó.
+
 ## A confirmar con la primera prueba real
 
 - El SKU `00000050PUD7309/77` tiene una barra; el endpoint de altas no la admite.

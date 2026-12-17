@@ -1,4 +1,6 @@
 export const dynamic = 'force-dynamic'
+// Publicar precios en GOmarket reintenta hasta 90 s (lib/gomarket-prices.ts)
+export const maxDuration = 120
 
 import Link from 'next/link'
 import { getListaPrecios, getListaPreciosGomarket, getHistorialBonos, getMargenExtra, getModelosAgregables, getNotasCredito } from '@/lib/actions/lista-precios-canales'

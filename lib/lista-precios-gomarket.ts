@@ -38,10 +38,11 @@ export function armarListaGomarket(
     let cuota: number | null = null
     let pvp: number | null = null
     if (eleccion) {
-      // Al centavo antes de redondear para arriba: 364500 × 2,2 da
-      // 801900,0000000001 en punto flotante y sin esto la cuota subía $100
-      // de más (caso real VHU7079AR, 17/12/2026)
-      const base = Math.round(eleccion.costo.precio * multiplo * 100) / 100
+      // Se limpia el ruido del punto flotante antes de redondear para arriba:
+      // 364500 × 2,2 da 801900,0000000001 y sin esto la cuota subía $100 de
+      // más (caso real VHU7079AR, 17/12/2026). Cuatro decimales alcanzan:
+      // costo y múltiplo tienen hasta dos cada uno, así que el producto es exacto.
+      const base = Math.round(eleccion.costo.precio * multiplo * 10000) / 10000
       cuota = Math.ceil(base / 900) * 100
       pvp = cuota * 9
     }

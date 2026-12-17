@@ -62,13 +62,29 @@ export function armarDiffGomarket(
 ): { diff: FilaDiffGm[]; excluidas: ExcluidaGm[] } {
   const diff: FilaDiffGm[] = []
   const excluidas: ExcluidaGm[] = []
-  const vistos = new Set<string>()
 
+  // Un mismo código cargado dos veces en el gestor (caso real: Bicimoto): vale
+  // la fila con costo; si las dos tienen costo y dan precios distintos no se
+  // adivina cuál publicar.
+  const porSku = new Map<string, FilaGomarket[]>()
+  for (const f of filas) if (f.codigo) porSku.set(f.codigo, [...(porSku.get(f.codigo) ?? []), f])
+  const elegidas: FilaGomarket[] = []
+  const vistos = new Set<string>()
   for (const f of filas) {
+    if (!f.codigo) { elegidas.push(f); continue }
+    if (vistos.has(f.codigo)) continue
+    vistos.add(f.codigo)
+    const grupo = porSku.get(f.codigo) as FilaGomarket[]
+    const conPvp = grupo.filter(g => g.pvp !== null)
+    if (new Set(conPvp.map(g => g.pvp)).size > 1) {
+      excluidas.push({ nombre: f.nombre, motivo: 'código repetido en la lista con precios distintos' })
+      continue
+    }
+    elegidas.push(conPvp[0] ?? f)
+  }
+
+  for (const f of elegidas) {
     const sku = f.codigo
-    // Un mismo código cargado dos veces en el gestor (caso real: Bicimoto) cuenta una vez
-    if (sku && vistos.has(sku)) continue
-    if (sku) vistos.add(sku)
     const vigente = sku ? vigentes[sku] : undefined
     const actual = positivo(vigente?.price)
     if (f.pvp === null || f.cuota === null) {
@@ -172,7 +188,9 @@ export function traducirRespuestaPrecios(
   if (ok) {
     for (const l of body?.lines ?? []) {
       const sku = ubicar(l)
-      if (sku) porSku[sku] = { ok: true, texto: ESTADO[l.status ?? ''] ?? l.status ?? 'Aceptado' }
+      const estado = typeof l.status === 'string' ? l.status : ''
+      // Un 200 puede traer líneas observadas: un estado que suena a rechazo no se da por bueno
+      if (sku) porSku[sku] = { ok: !/error|invalid|reject|fail|drift|exceed/i.test(estado), texto: ESTADO[estado] ?? (estado || 'Aceptado') }
     }
     return { mensaje: '', porSku }
   }
@@ -187,7 +205,7 @@ export function traducirRespuestaPrecios(
   const code = body?.code ?? ''
   const n = Object.keys(porSku).length
   const base = GENERAL[code]
-    ?? (!code && (status === 0 || status >= 500) ? 'GOmarket no respondió. Podés reintentar: no se duplica.'
+    ?? (!code && (status === 0 || status >= 500) ? 'GOmarket no respondió. Probá de nuevo en un momento.'
       : n ? `GOmarket no aceptó ${n === 1 ? '1 producto' : `${n} productos`}. No se cambió ningún precio.`
         : `GOmarket rechazó el envío (${code || `HTTP ${status}`}).`)
   return { mensaje: [base, ...new Set(sueltos)].join(' '), porSku }
@@ -200,6 +218,16 @@ export interface ResultadoEnvioPrecios {
   status: number
   body: RespuestaPreciosGm | null
 }
+
+/** Entre todos los intentos no se pasa de acá: la página corta a los 120 s */
+const PRESUPUESTO_MS = 90_000
+
+/**
+ * true = no se sabe si el envío llegó a aplicarse (sin respuesta, error del
+ * servidor o respuesta ilegible). En un apply NO es un rechazo: pudo publicarse.
+ */
+export const resultadoDudoso = (r: ResultadoEnvioPrecios): boolean =>
+  !r.ok && r.body?.code !== 'secret_no_configurado' && (r.status === 0 || r.status >= 500 || (r.status >= 200 && r.status < 300))
 
 /**
  * Envía el lote. Reintenta solo red caída y 5xx (2 s y 4 s), siempre con el
@@ -216,8 +244,11 @@ export async function enviarPreciosGomarket(
 
   // Se serializa una sola vez: lo firmado es lo que viaja, byte a byte
   const rawBody = JSON.stringify({ mode, storefront: 'go-market', batch_reference: batchReference, lines })
+  const inicio = Date.now()
   let ultimo: ResultadoEnvioPrecios = { ok: false, status: 0, body: null }
   for (let intento = 0; intento < 3; intento++) {
+    const queda = PRESUPUESTO_MS - (Date.now() - inicio)
+    if (queda < 5_000) break
     const ts = buildTimestamp()
     try {
       const res = await fetch(process.env.GOMARKET_PRICES_URL || URL_PRECIOS, {
@@ -229,12 +260,13 @@ export async function enviarPreciosGomarket(
           'Idempotency-Key': batchReference,
         },
         body: rawBody,
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(Math.min(30_000, queda)),
       })
       const body = (await res.json().catch(() => null)) as RespuestaPreciosGm | null
-      // Un 200 sin cuerpo legible no prueba nada: queda como resultado dudoso
-      if (res.status === 200 && body) return { ok: true, status: 200, body }
+      const aceptado = res.status >= 200 && res.status < 300
+      if (aceptado && body) return { ok: true, status: res.status, body }
       ultimo = { ok: false, status: res.status, body }
+      // Un 2xx sin cuerpo legible queda dudoso (ver resultadoDudoso), no se repite a ciegas
       if (res.status < 500 || body?.code === 'endpoint_disabled' || body?.code === 'integration_disabled') return ultimo
     } catch (e) {
       console.error(`[precios-gm] intento ${intento + 1} sin respuesta:`, e instanceof Error ? e.name : 'error')

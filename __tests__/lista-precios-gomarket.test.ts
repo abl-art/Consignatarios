@@ -102,4 +102,10 @@ describe('armarListaGomarket: redondeo', () => {
     expect(f.cuota).toBe(89100)
     expect(f.pvp).toBe(801900)
   })
+
+  it('con centavos sigue redondeando siempre para arriba', () => {
+    // 3103.45 × 1.45 = 4500.0025: pasa de 4500 por un cuarto de centavo → cuota 600, no 500
+    const [f] = armarListaGomarket([prod()], { p1: [{ proveedor: 'X', precio: 3103.45 }] }, {}, 1.45, {})
+    expect(f.cuota).toBe(600)
+  })
 })

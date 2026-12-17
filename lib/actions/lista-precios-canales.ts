@@ -614,6 +614,8 @@ export async function getListaPreciosGomarket(opts?: { estricto?: boolean }): Pr
   filas: FilaGomarket[]
   categorias: string[]
   multiploDefault: number
+  /** Precio y tachado publicados por SKU, leídos en este mismo armado */
+  listings: Record<string, { price: string; compareAt: string | null }>
 }> {
   const supabase = createAdminClient()
   const lecturas = await Promise.all([
@@ -634,7 +636,10 @@ export async function getListaPreciosGomarket(opts?: { estricto?: boolean }): Pr
   const [{ data: prods }, { data: precios }, { data: provs }, { data: cfgDefault }, { data: cfgMultiplos }] = lecturas
   const [listings, categorias] =
     await Promise.all([
-      fetchListingsGomarketVivo().catch(() => ({} as Record<string, { price: string; compareAt: string | null }>)),
+      // Estricto: si no se puede leer lo publicado, falla (no se publica contra un dato vacío)
+      opts?.estricto
+        ? fetchListingsGomarketVivo()
+        : fetchListingsGomarketVivo().catch(() => ({} as Record<string, { price: string; compareAt: string | null }>)),
       getCategoriasGomarket().catch(() => [] as string[]),
     ])
 
@@ -680,6 +685,7 @@ export async function getListaPreciosGomarket(opts?: { estricto?: boolean }): Pr
     filas: armarListaGomarket(productos, costosPorProducto, multiplos, multiploDefault, preciosListing),
     categorias,
     multiploDefault,
+    listings,
   }
 }
 

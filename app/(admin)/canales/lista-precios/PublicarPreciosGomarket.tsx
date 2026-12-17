@@ -14,7 +14,9 @@ import {
 
 const peso = (n: number) => `$${Math.round(n).toLocaleString('es-AR')}`
 
-type Preview = Required<Pick<PreviewGomarket, 'batchReference' | 'diff' | 'excluidas'>> & Pick<PreviewGomarket, 'pruebaOk' | 'mensaje' | 'requestId'>
+type Preview = Required<Pick<PreviewGomarket, 'batchReference' | 'diff' | 'excluidas' | 'probados'>> & Pick<PreviewGomarket, 'pruebaOk' | 'mensaje' | 'requestId'>
+
+const SIN_RESPUESTA = 'Se cortó la conexión con 360.'
 
 export default function PublicarPreciosGomarket() {
   const router = useRouter()
@@ -30,16 +32,24 @@ export default function PublicarPreciosGomarket() {
     setHecho(null)
     setReintento(false)
     startTransition(async () => {
-      const r = await previewPreciosGomarket(skus)
+      let r: PreviewGomarket
+      try {
+        r = await previewPreciosGomarket(skus)
+      } catch {
+        r = { error: `${SIN_RESPUESTA} Probá de nuevo.` }
+      }
       if (r.error || !r.diff || !r.batchReference) {
         setError(r.error ?? 'La prueba no devolvió productos')
         if (!skus) setPreview(null)
         return
       }
-      setPreview({ batchReference: r.batchReference, diff: r.diff, excluidas: r.excluidas ?? [], pruebaOk: r.pruebaOk, mensaje: r.mensaje, requestId: r.requestId })
+      const probados = new Set(r.probados ?? [])
+      setPreview({ batchReference: r.batchReference, diff: r.diff, excluidas: r.excluidas ?? [], probados: r.probados ?? [], pruebaOk: r.pruebaOk, mensaje: r.mensaje, requestId: r.requestId })
+      // Tildadas: lo probado y no observado. En la primera prueba, además, solo
+      // lo que tiene múltiplo propio.
       setSeleccion(new Set(
         r.diff
-          .filter(d => d.cambia && d.estado?.ok !== false && (skus ? skus.includes(d.sku) : d.multiploPropio))
+          .filter(d => probados.has(d.sku) && d.estado?.ok !== false && (skus ? true : d.multiploPropio))
           .map(d => d.sku),
       ))
     })
@@ -49,11 +59,18 @@ export default function PublicarPreciosGomarket() {
     if (!preview) return
     setError(null)
     startTransition(async () => {
-      const r = await aplicarPreciosGomarket(preview.batchReference, preview.diff.filter(d => seleccion.has(d.sku)).map(d => d.linea))
+      const elegidos = preview.diff.filter(d => seleccion.has(d.sku)).map(d => ({ sku: d.sku, nuevo: d.linea.new_price }))
+      let r: Awaited<ReturnType<typeof aplicarPreciosGomarket>>
+      try {
+        r = await aplicarPreciosGomarket(preview.batchReference, elegidos)
+      } catch {
+        r = { ok: false, dudoso: true, mensaje: `${SIN_RESPUESTA} No sabemos si los precios se publicaron. Tocá "Probar lo tildado": los que ya no aparezcan con cambio, se publicaron.`, requestId: null, porSku: {} }
+      }
       if (!r.ok) {
         setError(r.mensaje)
-        setReintento(true)
-        setPreview({ ...preview, diff: preview.diff.map(d => ({ ...d, estado: r.porSku[d.sku] ?? d.estado })) })
+        setReintento(!r.dudoso)
+        // Dudoso: hay que volver a probar antes de mandar nada más
+        setPreview({ ...preview, pruebaOk: r.dudoso ? false : preview.pruebaOk, diff: preview.diff.map(d => ({ ...d, estado: r.porSku[d.sku] ?? d.estado })) })
         return
       }
       setHecho(r.mensaje)
@@ -72,6 +89,14 @@ export default function PublicarPreciosGomarket() {
   const cambian = preview?.diff.filter(d => d.cambia) ?? []
   const iguales = preview ? preview.diff.length - cambian.length : 0
   const rechazadaTildada = !!preview && preview.diff.some(d => seleccion.has(d.sku) && d.estado?.ok === false)
+  // Solo se publica lo que pasó la prueba: si se tildó algo que no fue probado
+  // (o la prueba no salió bien), primero "Probar lo tildado"
+  const sinProbar = !!preview && [...seleccion].some(sku => !preview.probados.includes(sku))
+  const bloqueo = !preview ? null
+    : rechazadaTildada ? 'Destildá los productos que GOmarket no aceptó'
+      : sinProbar ? 'Tildaste productos que no pasaron por la prueba: tocá "Probar lo tildado"'
+        : preview.pruebaOk !== true ? 'La prueba no salió bien: tocá "Probar lo tildado"'
+          : null
 
   return (
     <>
@@ -166,12 +191,13 @@ export default function PublicarPreciosGomarket() {
                   <p>
                     Prueba {preview.batchReference}
                     {preview.requestId ? ` · GOmarket ${preview.requestId}` : ''}
-                    {preview.pruebaOk ? ' · aceptada' : ' · rechazada'}
+                    {preview.pruebaOk ? ' · aceptada' : ' · no aceptada'}
                   </p>
                 )}
               </div>
               {preview.pruebaOk === false && preview.mensaje && !error && <p className="text-sm text-red-600 mt-3">{preview.mensaje}</p>}
               {error && <p className="text-sm text-red-600 mt-3">{error}</p>}
+              {!error && bloqueo && seleccion.size > 0 && !(preview.pruebaOk === false && preview.mensaje) && <p className="text-sm text-amber-700 mt-3">{bloqueo}.</p>}
             </div>
 
             <div className="px-6 py-4 border-t border-gray-200 flex items-center justify-end gap-3">
@@ -191,9 +217,9 @@ export default function PublicarPreciosGomarket() {
               {cambian.length > 0 && (
                 <button
                   onClick={publicar}
-                  disabled={cargando || seleccion.size === 0 || rechazadaTildada}
+                  disabled={cargando || seleccion.size === 0 || bloqueo !== null}
                   className="px-4 py-1.5 rounded-full text-sm font-medium bg-violet-700 text-white hover:bg-violet-800 disabled:opacity-50"
-                  title={rechazadaTildada ? 'Destildá los productos rechazados' : undefined}
+                  title={bloqueo ?? undefined}
                 >
                   {cargando ? 'Enviando…' : `${reintento ? 'Reintentar' : 'Publicar'} ${seleccion.size} ${seleccion.size === 1 ? 'precio' : 'precios'}`}
                 </button>
