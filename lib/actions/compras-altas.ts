@@ -13,7 +13,7 @@ import { esTablaFaltante, esUuid } from '@/lib/compras-import/carga'
 import { confirmarAltasExistentes } from '@/lib/compras-import/conciliar-altas'
 import { leerTodo } from '@/lib/compras-import/leer-todo'
 import {
-  MAX_LINEAS_LOTE, hashLineas, lineaAddon, lineaGomarket, prepararAltaAddon, prepararAltaGomarket, referenciaLote, traducirRespuesta,
+  MAX_LINEAS_LOTE, hashLineas, lineaAddon, lineaGomarket, prepararAltaAddon, prepararAltaGomarket, referenciaLote, skuValido, traducirRespuesta,
   type EnvioAlta, type ResultadoLinea,
 } from '@/lib/compras-import/alta-envio'
 
@@ -42,7 +42,7 @@ export interface AltaPanel {
   proveedor: string | null
   categoria: string | null
   envio: EnvioAlta
-  /** Un modelo de celular nuevo no se puede mandar por el endpoint */
+  /** Por qué no se puede mandar por el endpoint (celular nuevo, SKU con formato inválido); null = se puede */
   manual: string | null
 }
 
@@ -130,7 +130,11 @@ export async function getAltasPanel(): Promise<{ altas: AltaPanel[]; aviso: stri
       return {
         id: a.id, plataforma: a.plataforma, sku: a.sku, estado: a.estado, envio,
         proveedor: texto(a.datos?.proveedor_nombre), categoria: texto(a.datos?.categoria),
-        manual: esEquipo(a) ? 'Modelo de celular nuevo: lo tiene que crear un operador de GoCelular' : null,
+        manual: esEquipo(a)
+          ? 'Modelo de celular nuevo: lo tiene que crear un operador de GoCelular'
+          : a.plataforma === 'gomarket' && !skuValido(a.sku)
+            ? 'No se puede enviar: GoMarket no acepta espacios ni barras en el SKU. Hay que cambiarle el código'
+            : null,
       }
     }),
   }

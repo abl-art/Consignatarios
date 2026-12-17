@@ -70,6 +70,7 @@ describe('datos de la línea', () => {
     expect(v('Rojo', 'Cocina negra')).toBe('Rojo')
     expect(v(null, 'COCINA FLORENCIA 5537 negra con encendido y luz')).toBe('Negra')
     expect(v(null, 'POCHOCLERA STITCH DISNEY')).toBe('Único')
+    expect(colorDelNombre('Lavarropas 6.5KG- 800RPM-GRIS-TAMBOR INOX')).toBe('Gris')
     expect(colorDelNombre('LAVARROPA BGH 6,5KG DSILVER')).toBeNull()
   })
   it('«Único» no se suma al nombre del producto en 360', () => {
@@ -97,6 +98,12 @@ describe('getAltasPanel', () => {
     expect(de(A).estado).toBe('confirmada')
     expect(r.altas.map(a => a.sku)).toEqual(['FLOR5536'])
     expect(r.altas[0].envio.avisos.join()).toContain('LNV-FLOR5536')
+  })
+  it('un SKU con espacio o barra queda afuera del envío, con el motivo', async () => {
+    falso.actual.db.compras_altas = [alta(A, 'VT20 MI PIE'), alta(B, 'TACA/BR'), alta(K, 'OK-1')]
+    const r = await getAltasPanel()
+    if ('error' in r) throw new Error(r.error)
+    expect(r.altas.map(a => !!a.manual)).toEqual([true, true, false])
   })
   it('sin catálogo no confirma nada y lo avisa', async () => {
     catalogo.falla = true
@@ -130,6 +137,10 @@ describe('procesarAltas', () => {
     expect(envios[1].body.mode).toBe('apply')
     expect(envios[1].body.batch_reference).toBe(envios[0].body.batch_reference)
     expect([de(A).estado, de(B).estado]).toEqual(['confirmada', 'confirmada'])
+  })
+  it('corta un nombre largo para que variante + nombre entren en 60', async () => {
+    expect((await procesarAltas('gomarket', 'probar', [ed(A, { nombre: 'x'.repeat(80) })])).ok).toBe(true)
+    expect((envios[0].body.lines[0].product as { name: string }).name).toHaveLength(53)
   })
   it('misma marca y nombre comparten producto; distinto nombre no', async () => {
     await procesarAltas('gomarket', 'probar', [ed(A, { nombre: 'Cocina' }), ed(B, { nombre: 'COCINA', variante: 'Negra' })])
@@ -176,7 +187,9 @@ describe('procesarAltas', () => {
     expect(envios[0].body.lines[0]).toEqual({ line_reference: K, item_type: 'addon', sku: 'KS-1', ean_is_provisional: true, name: 'Heladera c', brand: 'Drean', serializado: false })
   })
   it('no manda nada si falta un dato, si es un celular nuevo, si no está pendiente o sin permiso', async () => {
-    expect((await procesarAltas('gomarket', 'aplicar', [ed(A, { nombre: 'x'.repeat(61) })])).ok).toBe(false)
+    de(A).datos.categoria_id = undefined as never
+    expect((await procesarAltas('gomarket', 'aplicar', [ed(A)])).ok).toBe(false)
+    de(A).datos.categoria_id = 'cat-1'
     de(B).estado = 'confirmada'
     expect((await procesarAltas('gomarket', 'aplicar', [ed(B)])).ok).toBe(false)
     db().push(alta(K, 'PB1', { grupo: 'Celulares' }, { plataforma: 'gocelular' }))
