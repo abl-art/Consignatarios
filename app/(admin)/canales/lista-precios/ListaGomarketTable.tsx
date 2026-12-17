@@ -5,10 +5,12 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { setMultiploListaPrecios, setMultiploDefaultGomarket } from '@/lib/actions/lista-precios-canales'
 import type { FilaGomarket } from '@/lib/lista-precios-gomarket'
+import PublicarPreciosGomarket from './PublicarPreciosGomarket'
 
-// Lista de precios de la tienda GOmarket. El PVP se publica A MANO en el
-// admin de GOmarket — la columna "Tienda GOmarket" trae el precio real
-// publicado y la Dif marca el desvío contra el PVP sugerido.
+// Lista de precios de la tienda GOmarket. El PVP se publica desde acá con
+// "Publicar precios en tienda" (PublicarPreciosGomarket) — la columna "Tienda
+// GOmarket" trae el precio real publicado y la Dif marca el desvío contra el
+// PVP sugerido.
 
 const peso = (n: number) => `$${Math.round(n).toLocaleString('es-AR')}`
 
@@ -131,7 +133,10 @@ export default function ListaGomarketTable({
             </button>
           ))}
         </div>
-        <InputMultiploDefault valor={multiploDefault} />
+        <div className="flex flex-wrap items-center gap-3">
+          <InputMultiploDefault valor={multiploDefault} />
+          <PublicarPreciosGomarket />
+        </div>
       </div>
 
       <div className="bg-white border border-gray-200 rounded-xl overflow-x-auto">
@@ -203,8 +208,8 @@ export default function ListaGomarketTable({
         </table>
       </div>
       <p className="text-xs text-gray-400 mt-3">
-        El PVP de GOmarket se publica a mano en su admin — esta lista sugiere el precio (costo × múltiplo, cuota de 9
-        redondeada a $100) y la columna Dif avisa si lo publicado quedó desalineado.
+        Esta lista calcula el precio (costo × múltiplo, cuota de 9 redondeada a $100) y la columna Dif avisa si lo
+        publicado quedó desalineado. Con &quot;Publicar precios en tienda&quot; elegís qué precios mandar a GOmarket.
       </p>
     </div>
   )

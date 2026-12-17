@@ -9,7 +9,7 @@
 import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import {
-  fetchPreciosListingGomarket,
+  fetchListingsGomarketVivo,
   fetchPreciosTiendaCelulares,
   fetchPreciosTiendaPorSku,
   fetchVentasPorModelo,
@@ -607,24 +607,47 @@ const DEFAULT_MULTIPLO_GM = 1.4
  * Vista GOmarket: todos los productos de esa plataforma (sin gate de ventas
  * mientras commerce no venda), costo del gestor, múltiplo por producto (mismo
  * mecanismo/clave que GOcelular) y el PVP real publicado en GOmarket para la
- * columna de control de desvíos. La publicación del PVP es manual en su admin.
+ * columna de control de desvíos. El PVP se publica desde la misma pantalla
+ * (lib/actions/publicar-precios-gomarket.ts).
  */
-export async function getListaPreciosGomarket(): Promise<{
+export async function getListaPreciosGomarket(opts?: { estricto?: boolean }): Promise<{
   filas: FilaGomarket[]
   categorias: string[]
   multiploDefault: number
+  /** Precio y tachado publicados por SKU, leídos en este mismo armado */
+  listings: Record<string, { price: string; compareAt: string | null }>
 }> {
   const supabase = createAdminClient()
-  const [{ data: prods }, { data: precios }, { data: provs }, { data: cfgDefault }, { data: cfgMultiplos }, preciosListing, categorias] =
+  const lecturas = await Promise.all([
+    supabase.from('compras_productos').select('id, nombre, codigo, categoria, oculto').eq('plataforma', 'gomarket'),
+    supabase.from('compras_precios').select('producto_id, proveedor_id, precio, created_at').order('created_at', { ascending: false }),
+    supabase.from('compras_proveedores').select('id, nombre'),
+    supabase.from('flujo_config').select('value').eq('key', DEFAULT_MULTIPLO_GM_KEY).maybeSingle(),
+    supabase.from('flujo_config').select('key, value').like('key', `${MULTIPLO_KEY}%`),
+  ])
+  // Al publicar (estricto) no se adivina: una lectura fallida o cortada en las
+  // 1000 filas de PostgREST daría costos o múltiplos equivocados, y de ahí un
+  // precio equivocado en la tienda. La pantalla sigue mostrando lo que haya.
+  if (opts?.estricto) {
+    const fallo = lecturas.find(l => l.error)
+    if (fallo?.error) throw new Error(`lista GOmarket: ${fallo.error.message}`)
+    if (lecturas.some(l => Array.isArray(l.data) && l.data.length >= 1000)) throw new Error('lista GOmarket: lectura cortada en 1000 filas')
+  }
+  const [{ data: prods }, { data: precios }, { data: provs }, { data: cfgDefault }, { data: cfgMultiplos }] = lecturas
+  const [listings, categorias] =
     await Promise.all([
-      supabase.from('compras_productos').select('id, nombre, codigo, categoria, oculto').eq('plataforma', 'gomarket'),
-      supabase.from('compras_precios').select('producto_id, proveedor_id, precio, created_at').order('created_at', { ascending: false }),
-      supabase.from('compras_proveedores').select('id, nombre'),
-      supabase.from('flujo_config').select('value').eq('key', DEFAULT_MULTIPLO_GM_KEY).maybeSingle(),
-      supabase.from('flujo_config').select('key, value').like('key', `${MULTIPLO_KEY}%`),
-      fetchPreciosListingGomarket().catch(() => ({} as Record<string, number>)),
+      // Estricto: si no se puede leer lo publicado, falla (no se publica contra un dato vacío)
+      opts?.estricto
+        ? fetchListingsGomarketVivo()
+        : fetchListingsGomarketVivo().catch(() => ({} as Record<string, { price: string; compareAt: string | null }>)),
       getCategoriasGomarket().catch(() => [] as string[]),
     ])
+
+  const preciosListing: Record<string, number> = {}
+  for (const [sku, l] of Object.entries(listings)) {
+    const precio = Number(l.price)
+    if (precio > 0) preciosListing[sku] = precio
+  }
 
   const productos = (prods ?? [])
     .filter(p => !p.oculto)
@@ -662,6 +685,7 @@ export async function getListaPreciosGomarket(): Promise<{
     filas: armarListaGomarket(productos, costosPorProducto, multiplos, multiploDefault, preciosListing),
     categorias,
     multiploDefault,
+    listings,
   }
 }
 

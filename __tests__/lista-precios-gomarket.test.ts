@@ -81,3 +81,31 @@ describe('armarListaGomarket', () => {
     expect(filas.map(f => f.productoId)).toEqual(['b', 'c', 'a'])
   })
 })
+
+describe('armarListaGomarket: múltiplo propio', () => {
+  it('distingue el múltiplo cargado del general', () => {
+    const filas = armarListaGomarket(
+      [prod({ id: 'a', nombre: 'A' }), prod({ id: 'b', nombre: 'B' })],
+      {},
+      { a: 2 },
+      1.4,
+      {},
+    )
+    expect(filas.map(f => [f.nombre, f.multiploPropio])).toEqual([['A', true], ['B', false]])
+  })
+})
+
+describe('armarListaGomarket: redondeo', () => {
+  it('un producto que da justo una cuota redonda no sube $100 por el punto flotante', () => {
+    // 364500 × 2.2 = 801900 exacto → cuota 89100 (en JS da 801900.0000000001)
+    const [f] = armarListaGomarket([prod()], { p1: [{ proveedor: 'X', precio: 364500 }] }, {}, 2.2, {})
+    expect(f.cuota).toBe(89100)
+    expect(f.pvp).toBe(801900)
+  })
+
+  it('con centavos sigue redondeando siempre para arriba', () => {
+    // 3103.45 × 1.45 = 4500.0025: pasa de 4500 por un cuarto de centavo → cuota 600, no 500
+    const [f] = armarListaGomarket([prod()], { p1: [{ proveedor: 'X', precio: 3103.45 }] }, {}, 1.45, {})
+    expect(f.cuota).toBe(600)
+  })
+})

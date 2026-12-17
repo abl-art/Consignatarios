@@ -13,6 +13,8 @@ export interface FilaGomarket {
   codigo: string | null
   costo: { proveedor: string; precio: number } | null
   multiplo: number
+  /** true = tiene múltiplo cargado; false = usa el general de GOmarket */
+  multiploPropio: boolean
   pvp: number | null
   cuota: number | null
   /** PVP real publicado en GOmarket (commerce_listing_skus, por SKU = codigo). */
@@ -36,7 +38,12 @@ export function armarListaGomarket(
     let cuota: number | null = null
     let pvp: number | null = null
     if (eleccion) {
-      cuota = Math.ceil((eleccion.costo.precio * multiplo) / 9 / 100) * 100
+      // Se limpia el ruido del punto flotante antes de redondear para arriba:
+      // 364500 × 2,2 da 801900,0000000001 y sin esto la cuota subía $100 de
+      // más (caso real VHU7079AR, 17/12/2026). Cuatro decimales alcanzan:
+      // costo y múltiplo tienen hasta dos cada uno, así que el producto es exacto.
+      const base = Math.round(eleccion.costo.precio * multiplo * 10000) / 10000
+      cuota = Math.ceil(base / 900) * 100
       pvp = cuota * 9
     }
 
@@ -53,6 +60,7 @@ export function armarListaGomarket(
       codigo: p.codigo,
       costo: eleccion ? { proveedor: eleccion.costo.proveedor, precio: eleccion.costo.precio } : null,
       multiplo,
+      multiploPropio: multiplos[p.id] !== undefined,
       pvp,
       cuota,
       precioTienda,
