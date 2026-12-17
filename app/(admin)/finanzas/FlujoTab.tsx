@@ -1,5 +1,6 @@
 'use client'
 
+import { hoyArgentina } from '@/lib/fecha-ar'
 import { useState } from 'react'
 import { formatearMoneda } from '@/lib/utils'
 import { esFinde, letraDia } from '@/lib/dias-habiles'
@@ -181,7 +182,7 @@ export default function FlujoTab({ canales, gomarketSincronizado, prestamos, lim
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {flujo.map((row, i) => {
-                  const hoy = new Date().toISOString().slice(0, 10)
+                  const hoy = hoyArgentina()
                   const esHoy = row.cash_date === hoy
                   return (
                   <tr key={i} className={`hover:bg-gray-50 ${esHoy ? 'bg-yellow-100' : ''}`}>

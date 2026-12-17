@@ -1,5 +1,6 @@
 'use client'
 
+import { hoyArgentina } from '@/lib/fecha-ar'
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { formatearMoneda } from '@/lib/utils'
@@ -25,7 +26,7 @@ export default function DeudaTab({ prestamos, movimientos, config, interesesMes,
   const [nuevoMonto, setNuevoMonto] = useState('')
   const [nuevoTasa, setNuevoTasa] = useState(String(config.tasa_bullet * 100))
   const [nuevoPlazo, setNuevoPlazo] = useState('30')
-  const [nuevoFecha, setNuevoFecha] = useState(new Date().toISOString().slice(0, 10))
+  const [nuevoFecha, setNuevoFecha] = useState(hoyArgentina())
 
   // Config form state
   const [tasaBullet, setTasaBullet] = useState(String(config.tasa_bullet * 100))
@@ -33,7 +34,7 @@ export default function DeudaTab({ prestamos, movimientos, config, interesesMes,
   const [limite, setLimite] = useState(String(config.limite))
   const [saldoMinimo, setSaldoMinimo] = useState(String(config.saldo_minimo))
 
-  const hoy = new Date().toISOString().slice(0, 10)
+  const hoy = hoyArgentina()
 
   // Vigentes = activos cuya fecha de toma ya pasó y fecha de vencimiento NO pasó
   const vigentes = prestamos.filter(p => p.estado === 'activo' && p.fecha_toma <= hoy && (!p.fecha_vencimiento || p.fecha_vencimiento > hoy))
@@ -185,7 +186,7 @@ export default function DeudaTab({ prestamos, movimientos, config, interesesMes,
                     })()}
                     <td className="px-4 py-3 text-center">
                       {(() => {
-                        const hoy = new Date().toISOString().slice(0, 10)
+                        const hoy = hoyArgentina()
                         const vencido = p.fecha_vencimiento && hoy >= p.fecha_vencimiento
                         if (p.estado === 'cancelado' || (vencido && p.estado === 'activo')) {
                           return <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-700">Devuelto</span>

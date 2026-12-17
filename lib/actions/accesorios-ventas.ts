@@ -130,17 +130,14 @@ export async function fetchAccesorioData(config: CategoriaConfig): Promise<Acces
 
     // 2. Ventas diarias from store_order_items JOIN store_orders JOIN gocuotas_orders
     const ventasRes = await client.query<{ fecha: string; cantidad: string; monto: string }>(
-      `SELECT ${sqlDiaAr('so.created_at')}::text AS fecha,
+      `SELECT ${sqlDiaAr('go.order_created_at')}::text AS fecha,
               COALESCE(SUM(soi.quantity), 0)::text AS cantidad,
-              COALESCE(SUM(
-                CASE WHEN go.total_order_amount > 5000000
-                     THEN go.total_order_amount / 100.0
-                     ELSE go.total_order_amount END
-              ), 0)::text AS monto
+              -- Solo el accesorio (unit_price en centavos), no el total de la orden
+              COALESCE(SUM(soi.unit_price * soi.quantity) / 100.0, 0)::text AS monto
        FROM store_order_items soi
        JOIN store_orders so ON so.id = soi.order_id
        JOIN gocuotas_orders go ON go.order_id = so.gocuotas_order_id
-       WHERE go.order_status = 'approved'
+       WHERE go.order_delivered_at IS NOT NULL
          AND go.order_discarded_at IS NULL
          AND LOWER(soi.display_name) = ANY($1)
        GROUP BY 1
@@ -160,11 +157,11 @@ export async function fetchAccesorioData(config: CategoriaConfig): Promise<Acces
        FROM store_order_items soi
        JOIN store_orders so ON so.id = soi.order_id
        JOIN gocuotas_orders go ON go.order_id = so.gocuotas_order_id
-       WHERE go.order_status = 'approved'
+       WHERE go.order_delivered_at IS NOT NULL
          AND go.order_discarded_at IS NULL
          AND LOWER(soi.display_name) = ANY($1)
-         AND ${sqlDiaAr('so.created_at')} >= ${SQL_HOY_AR} - 30
-         AND ${sqlDiaAr('so.created_at')} < ${SQL_HOY_AR}
+         AND ${sqlDiaAr('go.order_created_at')} >= ${SQL_HOY_AR} - 30
+         AND ${sqlDiaAr('go.order_created_at')} < ${SQL_HOY_AR}
        GROUP BY 1`,
       [config.variants]
     )

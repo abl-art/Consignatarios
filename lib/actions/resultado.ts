@@ -1,5 +1,6 @@
 'use server'
 
+import { sqlDiaAr } from '@/lib/fecha-ar'
 import { getPool } from '@/lib/db-pool'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { revalidatePath } from 'next/cache'
@@ -211,7 +212,7 @@ export async function fetchResultadoTienda(desde: string, hasta: string): Promis
       WHERE go2.order_delivered_at IS NOT NULL
         AND go2.order_discarded_at IS NULL
         AND go2.client_id::text = ANY($3)
-        AND go2.order_created_at >= $1::date AND go2.order_created_at < ($2::date + 1)
+        AND ${sqlDiaAr('go2.order_created_at')} BETWEEN $1::date AND $2::date
         AND oi.display_name NOT ILIKE '%test%' AND oi.display_name NOT ILIKE '%prueba%'
       GROUP BY oi.display_name, oi.kind
       ORDER BY units DESC
@@ -236,7 +237,7 @@ export async function fetchResultadoTienda(desde: string, hasta: string): Promis
       WHERE go2.order_delivered_at IS NOT NULL
         AND go2.order_discarded_at IS NULL
         AND go2.client_id::text = ANY($3)
-        AND go2.order_created_at >= $1::date AND go2.order_created_at < ($2::date + 1)
+        AND ${sqlDiaAr('go2.order_created_at')} BETWEEN $1::date AND $2::date
       ORDER BY go2.store_order_id, gi.installment_number
     `, [desde, hasta, CLIENT_IDS_PROPIOS])
 

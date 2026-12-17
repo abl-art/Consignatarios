@@ -2,7 +2,7 @@ import { unstable_cache } from 'next/cache'
 import { getPool, getGocuotasPool } from './db-pool'
 import type { VentaMensualDim, PuntoMensual } from './proyeccion-ventas'
 import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, SQL_IDS_TODOS, SQL_IDS_PROPIOS, SQL_IDS_NUESTROS, SQL_SIN_GOMARKET, esTercero as esTerceroClient, CLIENTES_TODOS, sqlCondicionClientes, type FiltroClientes } from './client-ids'
-import { sqlDiaAr, SQL_HOY_AR } from './fecha-ar'
+import { sqlDiaAr, sqlMesAr, sqlDesdeUtc, sqlInicioMesAr, SQL_HOY_AR, hoyArgentina } from './fecha-ar'
 import type { OrdenDeDni } from './arrepentimientos'
 import type { VentaAsegurable } from './seguros'
 
@@ -766,7 +766,7 @@ async function fetchVentasMensualesMarca13mLive(
   const client = await pool.connect()
   try {
     const res = await client.query<{ mes: string; total_v: string; total_m: string; marca_v: string; marca_m: string }>(
-      `SELECT to_char(go.created_at, 'YYYY-MM') AS mes,
+      `SELECT ${sqlMesAr('go.order_created_at')} AS mes,
               COUNT(*)::text AS total_v,
               COALESCE(SUM(CASE WHEN go.total_order_amount > 5000000 THEN go.total_order_amount / 100.0 ELSE go.total_order_amount END), 0)::text AS total_m,
               COUNT(*) FILTER (WHERE ${condMarca})::text AS marca_v,
@@ -775,8 +775,9 @@ async function fetchVentasMensualesMarca13mLive(
        LEFT JOIN LATERAL (
          SELECT MIN(brand) AS marca FROM devices d2 WHERE d2.order_id = go.order_id
        ) d ON true
-       WHERE go.order_discarded_at IS NULL
-         AND go.created_at >= date_trunc('month', CURRENT_DATE) - INTERVAL '13 months'
+       WHERE go.order_delivered_at IS NOT NULL
+         AND go.order_discarded_at IS NULL
+         AND go.order_created_at >= ${sqlInicioMesAr(13)}
          ${condCanal}
        GROUP BY 1 ORDER BY 1`
     )
@@ -799,10 +800,11 @@ async function fetchVentasMensuales13mLive(): Promise<VentaMensualDim[]> {
   const client = await pool.connect()
   try {
     const res = await client.query<{ mes: string; store_name: string; client_id: string; store_id: string | null; ventas: string; monto: string }>(
-      `SELECT to_char(go.created_at, 'YYYY-MM') AS mes, go.store_name, go.client_id::text, go.store_id::text, COUNT(*)::text AS ventas, COALESCE(SUM(CASE WHEN go.total_order_amount > 5000000 THEN go.total_order_amount / 100.0 ELSE go.total_order_amount END), 0)::text AS monto
+      `SELECT ${sqlMesAr('go.order_created_at')} AS mes, go.store_name, go.client_id::text, go.store_id::text, COUNT(*)::text AS ventas, COALESCE(SUM(CASE WHEN go.total_order_amount > 5000000 THEN go.total_order_amount / 100.0 ELSE go.total_order_amount END), 0)::text AS monto
        FROM gocuotas_orders go
-       WHERE go.order_discarded_at IS NULL
-         AND go.created_at >= date_trunc('month', CURRENT_DATE) - INTERVAL '13 months'
+       WHERE go.order_delivered_at IS NOT NULL
+         AND go.order_discarded_at IS NULL
+         AND go.order_created_at >= ${sqlInicioMesAr(13)}
        GROUP BY 1, go.store_name, go.client_id, go.store_id`
     )
     return res.rows.map((r) => ({
@@ -832,14 +834,14 @@ export async function fetchSerieMensualGocuotas(): Promise<PuntoMensual[]> {
   try {
     await client.query(`SET statement_timeout = '50s'`)
     const res = await client.query<{ mes: string; n: string }>(
-      `SELECT to_char(created_at, 'YYYY-MM') AS mes, COUNT(*)::text AS n
+      `SELECT ${sqlMesAr(sqlDesdeUtc('created_at'))} AS mes, COUNT(*)::text AS n
        FROM orders
-       WHERE created_at >= date_trunc('month', now()) - INTERVAL '26 months'
+       WHERE created_at >= ${sqlInicioMesAr(26)} AT TIME ZONE 'UTC'
        GROUP BY 1
        ORDER BY 1`
     )
     // El mes en curso está incompleto: no sirve ni para el índice ni como ratio
-    const mesActual = new Date().toISOString().slice(0, 7)
+    const mesActual = hoyArgentina().slice(0, 7)
     return res.rows.filter((r) => r.mes < mesActual).map((r) => ({ mes: r.mes, n: Number(r.n) }))
   } finally {
     client.release()
@@ -1895,12 +1897,12 @@ async function fetchConversionGocuotasLive(): Promise<ConversionGocuotas> {
       FROM orders
       WHERE client_id::text IN (${SQL_IDS_PROPIOS}, '${CLIENT_ID_GOMARKET}')
         AND discarded_at IS NULL
-        AND created_at >= '2026-01-01'
+        AND created_at >= '2026-01-01 03:00' -- 1/1 00:00 de Argentina, en UTC
       GROUP BY GROUPING SETS ((1, 2), (1))
       ORDER BY 1`
     type Fila = { fecha: string; negocio: string | null; total: string; delivered: string; usuarios: string; usuarios_conf: string }
-    const diaRes = await client.query<Fila>(selectConv(`created_at::date::text`))
-    const mesRes = await client.query<Fila>(selectConv(`to_char(created_at, 'YYYY-MM')`))
+    const diaRes = await client.query<Fila>(selectConv(`${sqlDiaAr(sqlDesdeUtc('created_at'))}::text`))
+    const mesRes = await client.query<Fila>(selectConv(sqlMesAr(sqlDesdeUtc('created_at'))))
     const ratioRes = await client.query<{ ratio: string | null }>(
       `SELECT ROUND(COUNT(*)::numeric / NULLIF(COUNT(DISTINCT user_id), 0), 2)::text AS ratio
        FROM orders
@@ -2237,14 +2239,14 @@ async function fetchPDHardCuota2Live(): Promise<PDHardRow[]> {
       mes: string; store_name: string; client_id: string; den_hard: string; num_hard: string
     }>(
       `SELECT
-        to_char(o.order_delivered_at, 'YYYY-MM') AS mes,
+        ${sqlMesAr('o.order_delivered_at')} AS mes,
         o.store_name,
         o.client_id::text AS client_id,
-        SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE THEN i.installment_amount ELSE 0 END)::text AS den_hard,
-        SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE
+        SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR} THEN i.installment_amount ELSE 0 END)::text AS den_hard,
+        SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
           AND (
             (i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL)
-            OR i.installment_collected_at::date > i.installment_due_at::date + 1
+            OR ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')} + 1
           ) THEN i.installment_amount ELSE 0 END)::text AS num_hard
       FROM gocuotas_installments i
       JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
@@ -2308,17 +2310,17 @@ async function fetchAlertasSucursalesLive(): Promise<AlertaSucursal[]> {
     }>(
       `SELECT o.store_name, o.client_id::text AS client_id,
         COUNT(DISTINCT o.order_id)::text AS ordenes,
-        SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE THEN i.installment_amount ELSE 0 END)::text AS den,
-        SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE
+        SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR} THEN i.installment_amount ELSE 0 END)::text AS den,
+        SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
           AND ((i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL)
-            OR i.installment_collected_at::date > i.installment_due_at::date + 1)
+            OR ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')} + 1)
           THEN i.installment_amount ELSE 0 END)::text AS num
       FROM gocuotas_installments i
       JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
       WHERE o.order_delivered_at IS NOT NULL
         AND o.order_discarded_at IS NULL
         AND i.installment_number = 2
-        AND o.order_created_at < CURRENT_DATE - 20
+        AND ${sqlDiaAr('o.order_created_at')} < ${SQL_HOY_AR} - 20
       GROUP BY 1, 2`
     )
 
@@ -2333,7 +2335,7 @@ async function fetchAlertasSucursalesLive(): Promise<AlertaSucursal[]> {
       JOIN gocuotas_orders go ON go.order_id = d.order_id
       WHERE (d.is_test_device = false OR d.is_test_device IS NULL)
         AND d.trustonic_status::text != 'idle'
-        AND go.order_created_at < CURRENT_DATE - 20
+        AND ${sqlDiaAr('go.order_created_at')} < ${SQL_HOY_AR} - 20
       GROUP BY 1, 2`
     )
 
@@ -2385,7 +2387,7 @@ async function fetchAlertasSucursalesLive(): Promise<AlertaSucursal[]> {
         LEFT JOIN devices d ON d.order_id = o.order_id::text
         WHERE o.order_delivered_at IS NOT NULL
           AND o.order_discarded_at IS NULL
-          AND o.order_created_at < CURRENT_DATE - 20
+          AND ${sqlDiaAr('o.order_created_at')} < ${SQL_HOY_AR} - 20
           AND o.store_name = ANY($1)
         ORDER BY o.store_name, o.order_created_at DESC`,
         [alertStores]
@@ -4138,8 +4140,8 @@ export const fetchVentasUlt30d = cachear(fetchVentasUlt30dLive, 'ventas-ult30d-a
 export const fetchVentasGomarket = fetchVentasGomarketLive
 export const fetchVentasGomarketPorProducto = fetchVentasGomarketPorProductoLive
 export const fetchVentasPorModelo = fetchVentasPorModeloLive
-export const fetchVentasMensualesMarca13m = cachear(fetchVentasMensualesMarca13mLive, 'ventas-mensuales-marca13m', UNA_HORA)
-export const fetchVentasMensuales13m = cachear(fetchVentasMensuales13mLive, 'ventas-mensuales13m', UNA_HORA)
+export const fetchVentasMensualesMarca13m = cachear(fetchVentasMensualesMarca13mLive, 'ventas-mensuales-marca13m-ar', UNA_HORA)
+export const fetchVentasMensuales13m = cachear(fetchVentasMensuales13mLive, 'ventas-mensuales13m-ar', UNA_HORA)
 export const fetchVentasHistoricas = cachear(fetchVentasHistoricasLive, 'ventas-historicas-v3', UNA_HORA)
 export const fetchContracargos = cachear(fetchContracargosLive, 'contracargos', UNA_HORA)
 export const fetchOrderIdsConContracargo = cachear(fetchOrderIdsConContracargoLive, 'order-ids-con-contracargo', UNA_HORA)
@@ -4150,10 +4152,10 @@ export const fetchVentasTerceros = cachear(fetchVentasTercerosLive, 'ventas-terc
 export const fetchTrustonicStats = cachear(fetchTrustonicStatsLive, 'trustonic-stats', UNA_HORA)
 export const fetchVentasPorMarca = cachear(fetchVentasPorMarcaLive, 'ventas-por-marca-ar', UNA_HORA)
 export const fetchBloqueadosVsMora = cachear(fetchBloqueadosVsMoraLive, 'bloqueados-vs-mora', UNA_HORA)
-export const fetchConversionGocuotas = cachear(fetchConversionGocuotasLive, 'conversion-gocuotas-v2', UNA_HORA)
+export const fetchConversionGocuotas = cachear(fetchConversionGocuotasLive, 'conversion-gocuotas-v3', UNA_HORA)
 export const fetchActivacionPorMes = cachear(fetchActivacionPorMesLive, 'activacion-por-mes', UNA_HORA)
-export const fetchPDHardCuota2 = cachear(fetchPDHardCuota2Live, 'pdhard-cuota2', UNA_HORA)
-export const fetchAlertasSucursales = cachear(fetchAlertasSucursalesLive, 'alertas-sucursales', UNA_HORA)
+export const fetchPDHardCuota2 = cachear(fetchPDHardCuota2Live, 'pdhard-cuota2-ar', UNA_HORA)
+export const fetchAlertasSucursales = cachear(fetchAlertasSucursalesLive, 'alertas-sucursales-ar', UNA_HORA)
 export const fetchAlertasCuota1 = cachear(fetchAlertasCuota1Live, 'alertas-cuota1', UNA_HORA)
 export const fetchAlertasDNI = cachear(fetchAlertasDNILive, 'alertas-dni', UNA_HORA)
 export const fetchAlertasTiendaDNI = cachear(fetchAlertasTiendaDNILive, 'alertas-tienda-dni', UNA_HORA)

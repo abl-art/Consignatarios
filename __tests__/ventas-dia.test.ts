@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { CLIENT_IDS_PROPIOS } from '@/lib/client-ids'
-import { resumenVentasDia, type VentaAgrupada } from '@/lib/ventas-dia'
+import { resumenVentasDia, entraEnCanal, type VentaAgrupada } from '@/lib/ventas-dia'
 
 const CLIENT_PROPIO = CLIENT_IDS_PROPIOS[0]
 
@@ -67,5 +67,22 @@ describe('resumenVentasDia', () => {
     expect(r.hoy.total).toEqual({ ventas: 3, monto: 1_500_000 })
     expect(r.prom30d.gomarket).toEqual({ ventas: 1, monto: 500_000 }) // total30d / 30
     expect(r.prom30d.general).toEqual({ ventas: 1, monto: 500_000 })
+  })
+})
+
+describe('entraEnCanal (píldoras de Ventas históricas)', () => {
+  const go = { store_name: 'x', client_id: CLIENT_PROPIO }
+  const gm = { store_name: 'GOmarket', client_id: '7110111' }
+  const tercero = { store_name: 'mayorista', client_id: '999' }
+  const consig = { store_name: 'Celia Norte', client_id: '1' }
+
+  it('Total suma GOcelular, GOmarket y terceros, sin consignatarios', () => {
+    expect([go, gm, tercero, consig].map(v => entraEnCanal(v, 'total', PREFIXES))).toEqual([true, true, true, false])
+  })
+
+  it('cada píldora trae solo su canal y ninguna a los consignatarios', () => {
+    expect([go, gm, tercero, consig].map(v => entraEnCanal(v, 'gocelular', PREFIXES))).toEqual([true, false, false, false])
+    expect([go, gm, tercero, consig].map(v => entraEnCanal(v, 'gomarket', PREFIXES))).toEqual([false, true, false, false])
+    expect([go, gm, tercero, consig].map(v => entraEnCanal(v, 'terceros', PREFIXES))).toEqual([false, false, true, false])
   })
 })

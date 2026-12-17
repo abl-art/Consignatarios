@@ -1,5 +1,6 @@
 'use server'
 
+import { sqlDiaAr } from '@/lib/fecha-ar'
 import { getPool } from '@/lib/db-pool'
 import { CLIENT_IDS_NUESTROS } from '@/lib/client-ids'
 import { fetchConfig, type ConfigResultado } from '@/lib/actions/resultado'
@@ -164,7 +165,7 @@ export async function fetchResultadoTerceros(desde: string, hasta: string): Prom
       FROM gocuotas_orders
       WHERE NOT (client_id::text = ANY($3::text[]))
         AND order_discarded_at IS NULL
-        AND order_created_at >= $1::date AND order_created_at < ($2::date + 1)
+        AND ${sqlDiaAr('order_created_at')} BETWEEN $1::date AND $2::date
       GROUP BY client_id
       ORDER BY total_amount DESC
     `, [desde, hasta, nuestros])
@@ -182,7 +183,7 @@ export async function fetchResultadoTerceros(desde: string, hasta: string): Prom
       JOIN gocuotas_orders go2 ON go2.order_id = gi.order_id
       WHERE NOT (go2.client_id::text = ANY($3::text[]))
         AND go2.order_discarded_at IS NULL
-        AND go2.order_created_at >= $1::date AND go2.order_created_at < ($2::date + 1)
+        AND ${sqlDiaAr('go2.order_created_at')} BETWEEN $1::date AND $2::date
       ORDER BY go2.order_id, gi.installment_number
     `, [desde, hasta, nuestros])
 

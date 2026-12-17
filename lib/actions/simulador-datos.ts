@@ -1,5 +1,6 @@
 'use server'
 
+import { sqlDiaAr, SQL_HOY_AR } from '@/lib/fecha-ar'
 import { getPool } from '@/lib/db-pool'
 import { DIAS_INCOBRABLE } from '@/lib/incobrabilidad'
 import { CLIENT_IDS_PROPIOS, CLIENTES_TERCEROS, SQL_IDS_NUESTROS, sqlCondicionClientes, type FiltroClientes } from '@/lib/client-ids'
@@ -27,7 +28,7 @@ async function fetchTicketPromedioTerceros(): Promise<number | null> {
         SELECT i.order_id, SUM(i.installment_amount) AS total
         FROM gocuotas_installments i
         JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
-        WHERE o.order_created_at >= CURRENT_DATE - 30
+        WHERE o.order_created_at >= ${SQL_HOY_AR} - 30
           AND o.order_delivered_at IS NOT NULL
           AND o.order_discarded_at IS NULL
           AND o.client_id::text NOT IN (${SQL_IDS_NUESTROS})
@@ -67,9 +68,9 @@ async function fetchIncobrabilidadCanal(
           CASE WHEN o.order_id::text IN (${lista(cbIds)}) THEN 'cb'
                WHEN o.order_id::text IN (${lista(transIds)}) THEN 'trans'
                ELSE 'normal' END AS clase,
-          i.installment_due_at::date < CURRENT_DATE - ${DIAS_INCOBRABLE} AS resuelta,
+          ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR} - ${DIAS_INCOBRABLE} AS resuelta,
           (i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL
-            AND CURRENT_DATE - i.installment_due_at::date >= ${DIAS_INCOBRABLE}) AS mora_incobrable,
+            AND ${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')} >= ${DIAS_INCOBRABLE}) AS mora_incobrable,
           i.installment_collected_at IS NULL AS no_cobrada
         FROM gocuotas_installments i
         JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text

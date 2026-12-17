@@ -1,3 +1,4 @@
+import { mediodiaArgentina, haceDiasArgentina } from '@/lib/fecha-ar'
 import type { ReactNode } from 'react'
 import { formatearMoneda } from '@/lib/utils'
 import { fetchFlujoDeFondosPorCanal, fetchAsistencias, fetchEgresos, fetchCuotasStats, fetchEgresosStats, getProyeccionDiaria, fetchPDIndicadores, fetchDPDIndicadores, fetchVintageAnalysis, getFiltrosTerceros, gomarketSincronizado, type FlujoDiario, type CuotasStats } from '@/lib/actions/finanzas'
@@ -32,12 +33,12 @@ export default async function FinanzasPage({
 }: {
   searchParams: { mes?: string }
 }) {
-  const now = new Date()
+  const now = mediodiaArgentina()
   const defaultMes = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
   const mesSeleccionado = searchParams.mes || defaultMes
 
   const resultadoHasta = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-  const resultadoDesde = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10)
+  const resultadoDesde = haceDiasArgentina(30)
 
   // Permisos: admin ve/opera todo. Restringido queda limitado a las tabs y
   // acciones que el catálogo le habilita (ver Task 2/4).
