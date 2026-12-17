@@ -3673,28 +3673,30 @@ export const fetchPedidosGomarketRaw = cachear(async (): Promise<PedidoGomarketR
 }, 'pedidos-gomarket', CINCO_MIN)
 
 /**
- * PVP publicado en GOmarket por SKU (commerce_listing_skus.price, EN PESOS —
- * verificado 11/11/2026 contra listings reales: JBL Charge 6 = 521100 ✓).
- * Solo filas activas de listings published; si un SKU tuviera varios listings
- * gana el más reciente (hoy no hay duplicados). Alimenta la columna "Tienda
- * GOmarket" de la lista de precios.
+ * Precio y tachado publicados en GOmarket por SKU (commerce_listing_skus, EN
+ * PESOS — verificado 11/11/2026: JBL Charge 6 = 521100 ✓). Solo la tienda
+ * go-market, filas activas de listings published; si un SKU tuviera varios
+ * listings gana el más reciente (hoy no hay duplicados).
+ *
+ * SIN cache (17/12/2026): es lo que viaja como expected_* al publicar precios
+ * (lib/gomarket-prices.ts) — un dato de hace una hora rebota con price_drift —
+ * y lo que muestra la columna «Tienda GOmarket» apenas se publica.
+ * Los montos salen como texto, tal cual están en la base.
  */
-async function fetchPreciosListingGomarketLive(): Promise<Record<string, number>> {
+export async function fetchListingsGomarketVivo(): Promise<Record<string, { price: string; compareAt: string | null }>> {
   const pool = getPool()
-  if (!pool) return {}
-  const { rows } = await pool.query<{ sku: string; price: string }>(
-    `SELECT DISTINCT ON (cs.sku) cs.sku, cls.price
+  if (!pool) throw new Error('GOCELULAR_DB_URL sin configurar')
+  const { rows } = await pool.query<{ sku: string; price: string; compare_at_price: string | null }>(
+    `SELECT DISTINCT ON (cs.sku) cs.sku, cls.price::text AS price, cls.compare_at_price::text AS compare_at_price
      FROM commerce_listing_skus cls
      JOIN commerce_skus cs ON cs.id = cls.sku_id
      JOIN commerce_listings cl ON cl.id = cls.listing_id
-     WHERE cls.is_active AND cl.status = 'published'
+     JOIN commerce_storefronts sf ON sf.id = cl.storefront_id
+     WHERE cls.is_active AND cl.status = 'published' AND sf.slug = 'go-market'
      ORDER BY cs.sku, cls.created_at DESC`,
   )
-  const out: Record<string, number> = {}
-  for (const r of rows) {
-    const precio = Number(r.price)
-    if (precio > 0) out[r.sku] = precio
-  }
+  const out: Record<string, { price: string; compareAt: string | null }> = {}
+  for (const r of rows) out[r.sku] = { price: r.price, compareAt: r.compare_at_price }
   return out
 }
 
@@ -4177,7 +4179,6 @@ export const fetchStockPropio = cachear(fetchStockPropioLive, 'stock-propio', CI
 export const fetchAddonStock = cachear(fetchAddonStockLive, 'addon-stock', CINCO_MIN)
 export const fetchStockGomarket = cachear(fetchStockGomarketLive, 'stock-gomarket', CINCO_MIN)
 export const fetchPendientesGomarket = cachear(fetchPendientesGomarketLive, 'pendientes-gomarket', CINCO_MIN)
-export const fetchPreciosListingGomarket = cachear(fetchPreciosListingGomarketLive, 'precios-listing-gomarket', UNA_HORA)
 export const fetchAsns = cachear(fetchAsnsLive, 'asns', CINCO_MIN)
 export const fetchOrdenesPreparacion = cachear(fetchOrdenesPreparacionLive, 'ordenes-preparacion', CINCO_MIN)
 

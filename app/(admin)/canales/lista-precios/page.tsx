@@ -40,8 +40,8 @@ export default async function ListaPreciosPage({
           </span>
         </div>
         <p className="text-sm text-gray-500 mb-6">
-          Costo del proveedor × múltiplo = PVP sugerido con cuota redonda (÷9 en centenas). El precio se publica a
-          mano en el admin de GOmarket; la columna Dif controla los desvíos.
+          Costo del proveedor × múltiplo = PVP sugerido con cuota redonda (÷9 en centenas). Los precios se mandan
+          a GOmarket con &quot;Publicar precios en tienda&quot;; la columna Dif controla los desvíos.
         </p>
         <TiendaPills activa="gomarket" />
         <ListaGomarketTable filas={filas} categorias={categorias} multiploDefault={multiploDefault} />
