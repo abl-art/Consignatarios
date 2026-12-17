@@ -1,5 +1,6 @@
 'use client'
 
+import { mediodiaArgentina } from '@/lib/fecha-ar'
 import { useState, useMemo } from 'react'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts'
 
@@ -23,13 +24,13 @@ function formatLabel(value: number): string {
 }
 
 function getEndDate(months: number): string {
-  const d = new Date()
+  const d = mediodiaArgentina()
   d.setMonth(d.getMonth() + months + 1, 0) // last day of target month
   return d.toISOString().slice(0, 10)
 }
 
 function getStartOfMonth(): string {
-  const d = new Date()
+  const d = mediodiaArgentina()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`
 }
 

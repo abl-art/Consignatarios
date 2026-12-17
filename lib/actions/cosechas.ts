@@ -352,8 +352,8 @@ export async function fetchMetricasCosechas(ids: string[]): Promise<MetricasCose
       }>(
         `SELECT o.order_id::text AS order_id,
                 to_char(o.order_created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS venta,
-                to_char(i.installment_due_at, 'YYYY-MM-DD') AS due,
-                to_char(i.installment_collected_at, 'YYYY-MM-DD') AS collected,
+                to_char(i.installment_due_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS due,
+                to_char(i.installment_collected_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS collected,
                 (i.installment_discarded_at IS NOT NULL) AS descartada,
                 i.installment_amount AS amount
          FROM gocuotas_installments i

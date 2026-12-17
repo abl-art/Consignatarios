@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useMemo } from 'react'
-import { CLIENT_IDS_PROPIOS } from '@/lib/client-ids'
+import { entraEnCanal, type CanalFiltro } from '@/lib/ventas-dia'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 
 interface VentaHistorica {
@@ -24,18 +24,7 @@ interface Props {
 }
 
 type Granularidad = 'mensual' | 'diario'
-type Canal = 'total' | 'gocelular' | 'consignatarios' | 'terceros'
 type Metrica = 'pesos' | 'cantidad' | 'ticket'
-type NegocioFiltro = 'todos' | 'gocelular' | 'gomarket'
-
-function classifyCanal(storeName: string, clientId: string, prefixes: StorePrefix[], negocio: 'gocelular' | 'gomarket'): Canal {
-  // La tienda GOmarket es venta PROPIA (nuestra otra unidad de negocio)
-  if (negocio === 'gomarket') return 'gocelular'
-  if (CLIENT_IDS_PROPIOS.includes(clientId)) return 'gocelular'
-  const lower = storeName.toLowerCase()
-  if (prefixes.some((p) => lower.startsWith(p.prefix.toLowerCase()))) return 'consignatarios'
-  return 'terceros'
-}
 
 function abbreviate(n: number): string {
   if (Math.abs(n) >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
@@ -70,17 +59,11 @@ function Pill({
 
 export default function VentasHistoricasChart({ data, prefixes }: Props) {
   const [granularidad, setGranularidad] = useState<Granularidad>('mensual')
-  const [canal, setCanal] = useState<Canal>('total')
+  const [canal, setCanal] = useState<CanalFiltro>('total')
   const [metrica, setMetrica] = useState<Metrica>('pesos')
-  const [negocio, setNegocio] = useState<NegocioFiltro>('todos')
 
   const chartData = useMemo(() => {
-    // Classify and filter by canal
-    const filtered = data.filter((row) => {
-      if (negocio !== 'todos' && row.negocio !== negocio) return false
-      if (canal === 'total') return true
-      return classifyCanal(row.store_name, row.client_id, prefixes, row.negocio) === canal
-    })
+    const filtered = data.filter((row) => entraEnCanal(row, canal, prefixes))
 
     // Group
     const groups = new Map<string, { ventas: number; monto: number }>()
@@ -102,7 +85,7 @@ export default function VentasHistoricasChart({ data, prefixes }: Props) {
           : metrica === 'ticket' ? (vals.ventas > 0 ? Math.round(vals.monto / vals.ventas) : 0)
           : vals.ventas,
       }))
-  }, [data, prefixes, granularidad, canal, metrica, negocio])
+  }, [data, prefixes, granularidad, canal, metrica])
 
   const formatYAxis = (n: number) => {
     if (metrica === 'pesos' || metrica === 'ticket') return `$${fmtNumber.format(n)}`
@@ -136,15 +119,8 @@ export default function VentasHistoricasChart({ data, prefixes }: Props) {
         <div className="flex items-center gap-1">
           <Pill label="Total" active={canal === 'total'} onClick={() => setCanal('total')} />
           <Pill label="GOcelular" active={canal === 'gocelular'} onClick={() => setCanal('gocelular')} />
-          <Pill label="Consignatarios" active={canal === 'consignatarios'} onClick={() => setCanal('consignatarios')} />
+          <Pill label="GOmarket" active={canal === 'gomarket'} onClick={() => setCanal('gomarket')} />
           <Pill label="Terceros" active={canal === 'terceros'} onClick={() => setCanal('terceros')} />
-        </div>
-
-        {/* Unidad de negocio (misma píldora que /inventario) */}
-        <div className="flex items-center gap-1">
-          <Pill label="Todos" active={negocio === 'todos'} onClick={() => setNegocio('todos')} />
-          <Pill label="GOcelular" active={negocio === 'gocelular'} onClick={() => setNegocio('gocelular')} />
-          <Pill label="GOmarket" active={negocio === 'gomarket'} onClick={() => setNegocio('gomarket')} />
         </div>
 
         {/* Métrica */}

@@ -25,6 +25,8 @@ import {
 import { getUltimosCostos, getPedidos } from '@/lib/actions/compras'
 import { getModelosOcultos } from '@/lib/actions/kits-ocultos'
 import { resumenVentasDia } from '@/lib/ventas-dia'
+import { hoyArgentina } from '@/lib/fecha-ar'
+import { valuarStock } from '@/lib/valuacion-stock'
 import { buscarPrecio } from '@/lib/utils'
 import {
   stockSinMovimiento,
@@ -84,7 +86,7 @@ function monto30d(ventas: VentaDia[], hoy: string): number {
 }
 
 export async function fetchInventarioResumen(): Promise<InventarioResumen> {
-  const hoy = new Date().toISOString().slice(0, 10)
+  const hoy = hoyArgentina()
   const supabase = createAdminClient()
 
   try {
@@ -330,7 +332,7 @@ export async function fetchInventarioResumen(): Promise<InventarioResumen> {
         label,
         stock: stockNeto,
         costoReposicion: costoUnit > 0 ? stockNeto * costoUnit : null,
-        valorVenta: stockNeto * data.kpis.precioUnitario / IVA,
+        valorVenta: valuarStock(data.porProducto.map(p => ({ stock: stockDe(p.nombre, p.stock), precio: p.precio }))).valuacion / IVA,
         montoVentas30d: monto30d(data.ventasDiarias, hoy),
         ventasDiarias: data.ventasDiarias,
         cierres: data.cierres,

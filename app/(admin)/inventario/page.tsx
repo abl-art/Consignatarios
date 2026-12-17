@@ -3,7 +3,8 @@ export const dynamic = 'force-dynamic'
 import Link from 'next/link'
 import { formatearMoneda } from '@/lib/utils'
 import { fetchInventarioResumen } from '@/lib/actions/inventario-resumen'
-import { fetchVentasGomarketPorProducto } from '@/lib/gocelular'
+import { fetchVentasGomarketPorProducto, fetchOrdenesGomarketPorDia } from '@/lib/gocelular'
+import { hoyArgentina } from '@/lib/fecha-ar'
 import { getProductos as getProductosCompras } from '@/lib/actions/compras'
 import { armarNegocioMap, filtrarIndicadoresPorNegocio } from '@/lib/negocio'
 import {
@@ -21,11 +22,12 @@ import InventarioChart from '@/components/inventario/InventarioChart'
 import IndicadoresProducto from '@/components/inventario/IndicadoresProducto'
 
 export default async function InventarioPage() {
-  const [{ productos, ventasPorModeloCelulares, sinMovimiento, reposiciones, error }, ventasGomarket] = await Promise.all([
+  const [{ productos, ventasPorModeloCelulares, sinMovimiento, reposiciones, error }, ventasGomarket, ordenesGomarket] = await Promise.all([
     fetchInventarioResumen(),
     fetchVentasGomarketPorProducto().catch(() => []),
+    fetchOrdenesGomarketPorDia().catch(() => []),
   ])
-  const hoy = new Date().toISOString().slice(0, 10)
+  const hoy = hoyArgentina()
 
   const totalStock = productos.reduce((s, p) => s + p.stock, 0)
   const totalCosto = productos.reduce((s, p) => s + (p.costoReposicion ?? 0), 0)
@@ -247,6 +249,7 @@ export default async function InventarioPage() {
           {/* Gráfico unificado + existencias mensuales */}
           <InventarioChart
             gomarket={ventasGomarket}
+            ordenesGomarket={ordenesGomarket}
             celulares={ventasPorModeloCelulares}
             productos={productos
               .filter(p => p.key !== 'celulares')

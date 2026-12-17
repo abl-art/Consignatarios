@@ -9,6 +9,7 @@
 //               columna out_descartables); sin asistencias, mayoristas,
 //               proyección ni V3
 //   - terceros: solo las cuotas de terceros que ingresan + el egreso V3
+import { mediodiaArgentina } from '@/lib/fecha-ar'
 import { aDiaHabilSiguiente } from '@/lib/dias-habiles'
 import type { Unidad } from '@/lib/client-ids'
 
@@ -146,7 +147,7 @@ function addBusinessDays(from: Date, days: number): Date {
 export function generateProjection(
   baseDiario: number,
   endDateStr: string,
-  hoy: Date = new Date(),
+  hoy: Date = mediodiaArgentina(),
 ): { cash_date: string; in_proyectado: number }[] {
   if (baseDiario <= 0) return []
 
@@ -266,7 +267,7 @@ function armarFlujo(f: {
 }
 
 export function armarFlujoPorCanal(f: FuentesFlujo): FlujoPorCanal {
-  const hoy = f.hoy ?? new Date()
+  const hoy = f.hoy ?? mediodiaArgentina()
   // Proyección de ventas nuevas: 7 meses hacia adelante, canal propio
   const projEnd = new Date(hoy.getFullYear(), hoy.getMonth() + 7, 0)
   const proyecciones = generateProjection(f.proyeccionDiaria, projEnd.toISOString().slice(0, 10), hoy)

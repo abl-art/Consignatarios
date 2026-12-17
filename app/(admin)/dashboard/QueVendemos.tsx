@@ -3,10 +3,11 @@
 import { useState, useTransition } from 'react'
 import { getVentasPorMarca } from '@/lib/actions/dashboard'
 import type { VentasPorMarca } from '@/lib/gocelular'
+import { hoyArgentina, haceDiasArgentina } from '@/lib/fecha-ar'
 
-function today(): string { return new Date().toISOString().slice(0, 10) }
-function daysAgo(n: number): string { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString().slice(0, 10) }
-function yearStart(): string { return new Date().getFullYear() + '-01-01' }
+const today = () => hoyArgentina()
+const daysAgo = (n: number) => haceDiasArgentina(n)
+const yearStart = () => hoyArgentina().slice(0, 4) + '-01-01'
 
 const PRESETS = [
   { label: 'Ayer', desde: () => daysAgo(1), hasta: () => daysAgo(1) },

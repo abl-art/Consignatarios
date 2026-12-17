@@ -42,6 +42,19 @@ export function clasificarCanal(
   return clasificar(v as VentaAgrupada, prefixes)
 }
 
+export type CanalFiltro = 'total' | 'gocelular' | 'gomarket' | 'terceros'
+
+/** ¿La venta entra en la píldora elegida? Total = GOcelular + GOmarket + terceros:
+ *  los consignatarios quedan afuera (modelo dado de baja), igual que en el día. */
+export function entraEnCanal(
+  v: Pick<VentaAgrupada, 'store_name' | 'client_id'>,
+  filtro: CanalFiltro,
+  prefixes: ConsignatarioPrefix[]
+): boolean {
+  const canal = clasificarCanal(v, prefixes)
+  return filtro === 'total' ? canal !== 'consignatarios' : canal === filtro
+}
+
 function clasificar(v: VentaAgrupada, prefixes: ConsignatarioPrefix[]): Canal {
   const unidad = unidadDeClient(v.client_id)
   if (unidad === 'gocelular') return 'gocelular'

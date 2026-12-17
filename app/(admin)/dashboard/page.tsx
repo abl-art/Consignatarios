@@ -8,6 +8,7 @@ import { fetchVentasHoy, fetchVentasUlt30d, fetchVentasGomarket, fetchContracarg
 import { armarRankingProductos } from '@/lib/productos-precio'
 import { resumenAccesorios } from '@/lib/accesorios'
 import { resumenVentasDia } from '@/lib/ventas-dia'
+import { hoyArgentina, haceDiasArgentina } from '@/lib/fecha-ar'
 import { getProyeccionDashboard } from '@/lib/actions/proyecciones'
 import { getMejorPrecio } from '@/lib/actions/compras'
 import { fetchInventarioResumen, type ProductoKey } from '@/lib/actions/inventario-resumen'
@@ -26,9 +27,8 @@ import QueVendemos from './QueVendemos'
 export default async function DashboardPage() {
   const supabase = createClient()
 
-  const daysAgo7 = new Date(); daysAgo7.setDate(daysAgo7.getDate() - 7)
-  const desde7d = daysAgo7.toISOString().slice(0, 10)
-  const hoy = new Date().toISOString().slice(0, 10)
+  const desde7d = haceDiasArgentina(7)
+  const hoy = hoyArgentina()
 
   const [contracargos, ventasHistoricas, conversionData, { data: consigs }, { count: stockConsignatarios }, preciosNewsan, { data: dispConsig }, trustonic, bloqueadosVsMora, geografia, ventasMarca, tiempoEntrega, inventarioResumen, cuotasStats, ordenesIncobrables, accesoriosRaw, mixSegmentos] = await Promise.all([
     fetchContracargos().catch(() => ({ monto_contracargos: 0, monto_total_ventas: 0, porcentaje: 0, cantidad: 0, ordenes_afectadas: 0 })),
@@ -305,8 +305,8 @@ export default async function DashboardPage() {
 
 // La tarjeta de accesorios aloja también los promedios diarios 30d por canal
 // (mudados desde Ventas del día el 13/11 para acortar aquella tarjeta y
-// aprovechar el espacio libre de esta). ventasUlt30d y gomarket vienen del
-// cache (1h / 5min) — pedirlos de nuevo acá es gratis; hoy no hace falta.
+// aprovechar el espacio libre de esta). ventasUlt30d viene del
+// cache (1h) y gomarket es una consulta de ~0,1 s; hoy no hace falta.
 async function AccesoriosCard({ accesorios }: { accesorios: { pct: number; conAccesorios: number; ordenes: number; monto: number } }) {
   const supabase = createClient()
   const { data: consigs } = await supabase.from('consignatarios').select('nombre, store_prefix')

@@ -4,6 +4,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { fetchVentasMensuales13m, fetchSerieMensualGocuotas, fetchVentasMensualesMarca13m } from '@/lib/gocelular'
 import { CLIENT_IDS_PROPIOS, CLIENTES_TERCEROS } from '@/lib/client-ids'
 import { clasificarCanal, type ConsignatarioPrefix } from '@/lib/ventas-dia'
+import { hoyArgentina } from '@/lib/fecha-ar'
 import { prorratearMesActual } from '@/lib/forecast-compras'
 import {
   armarProyVsReal,
@@ -26,7 +27,7 @@ import {
 // y el dashboard muestra los 4 meses posteriores al que está corriendo.
 const HORIZONTE = 5
 
-const mesHoy = () => new Date().toISOString().slice(0, 7)
+const mesHoy = () => hoyArgentina().slice(0, 7)
 
 async function fetchPrefixes(): Promise<ConsignatarioPrefix[]> {
   const admin = createAdminClient()
@@ -181,7 +182,7 @@ export async function getProyeccionPropiaRun(): Promise<{
     .order('mes')
   if (!filas || filas.length === 0) return null
 
-  const hoy = new Date().toISOString().slice(0, 10)
+  const hoy = hoyArgentina()
   const porMetodo: Record<MetodoProyeccion, MesProyeccionPropia[]> = { hibrido: [], gocuotas: [] }
   for (const f of filas) {
     const restoDelMes = f.mes === mesActual

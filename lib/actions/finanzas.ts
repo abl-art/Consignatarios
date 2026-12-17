@@ -1,5 +1,6 @@
 'use server'
 
+import { sqlDiaAr, sqlMesAr, SQL_HOY_AR } from '@/lib/fecha-ar'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getPool, getGocuotasPool } from '@/lib/db-pool'
 import { clientesDeCanal, type CanalId } from '@/lib/canal-clientes'
@@ -253,7 +254,7 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
                b.collected_on + INTERVAL '1 day', b.collected_on + INTERVAL '14 day', INTERVAL '1 day') AS d
              WHERE EXTRACT(DOW FROM d) NOT IN (0, 6) ORDER BY d OFFSET 1 LIMIT 1)
           )
-          WHEN b.due_on >= CURRENT_DATE OR b.acreditacion_esperada >= CURRENT_DATE
+          WHEN b.due_on >= ${SQL_HOY_AR} OR b.acreditacion_esperada >= ${SQL_HOY_AR}
             THEN b.acreditacion_esperada
           ELSE b.due_on
         END AS cash_date,
@@ -261,8 +262,8 @@ async function fetchIncomePorCanalFromGocuotas(universo: string[]): Promise<{ pr
         SUM(CASE WHEN b.collected_at IS NOT NULL AND b.collected_on < b.due_on THEN b.monto ELSE 0 END) AS in_adelantado,
         SUM(CASE WHEN b.collected_at IS NOT NULL AND b.collected_on = b.due_on THEN b.monto ELSE 0 END) AS in_en_termino,
         SUM(CASE WHEN b.collected_at IS NOT NULL AND b.collected_on > b.due_on THEN b.monto ELSE 0 END) AS in_atrasado,
-        SUM(CASE WHEN b.collected_at IS NULL AND b.discarded_at IS NULL AND (b.due_on >= CURRENT_DATE OR b.acreditacion_esperada >= CURRENT_DATE) THEN b.monto ELSE 0 END) AS in_pendiente,
-        SUM(CASE WHEN b.collected_at IS NULL AND b.discarded_at IS NULL AND b.due_on < CURRENT_DATE AND b.acreditacion_esperada < CURRENT_DATE THEN b.monto ELSE 0 END) AS in_vencida
+        SUM(CASE WHEN b.collected_at IS NULL AND b.discarded_at IS NULL AND (b.due_on >= ${SQL_HOY_AR} OR b.acreditacion_esperada >= ${SQL_HOY_AR}) THEN b.monto ELSE 0 END) AS in_pendiente,
+        SUM(CASE WHEN b.collected_at IS NULL AND b.discarded_at IS NULL AND b.due_on < ${SQL_HOY_AR} AND b.acreditacion_esperada < ${SQL_HOY_AR} THEN b.monto ELSE 0 END) AS in_vencida
       FROM base b
       GROUP BY 1, 2
     `, [...propiosNum, ...universoNum, Number(CLIENT_ID_GOMARKET)])
@@ -464,7 +465,7 @@ export async function calcularIVAMensual(): Promise<IVAMensual[]> {
       try {
         const res = await client.query<{ mes: string; debito: string }>(`
           SELECT
-            to_char(i.installment_due_at, 'YYYY-MM') AS mes,
+            ${sqlMesAr('i.installment_due_at')} AS mes,
             SUM(i.installment_amount - i.installment_amount / 1.21)::text AS debito
           FROM gocuotas_installments i
           JOIN gocuotas_orders go ON go.order_id::text = i.order_id::text
@@ -624,34 +625,34 @@ export async function fetchCuotasStats(clientes: FiltroClientes = CLIENTES_TODOS
     }>(`
       SELECT
         COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE i.installment_collected_at IS NOT NULL AND i.installment_collected_at::date < i.installment_due_at::date)::int AS adelantado,
-        COUNT(*) FILTER (WHERE i.installment_collected_at IS NOT NULL AND i.installment_collected_at::date = i.installment_due_at::date)::int AS en_termino,
-        COUNT(*) FILTER (WHERE i.installment_collected_at IS NOT NULL AND i.installment_collected_at::date > i.installment_due_at::date)::int AS atrasado,
-        COUNT(*) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (CURRENT_DATE - i.installment_due_at::date) < ${DIAS_INCOBRABLE})::int AS mora,
+        COUNT(*) FILTER (WHERE i.installment_collected_at IS NOT NULL AND ${sqlDiaAr('i.installment_collected_at')} < ${sqlDiaAr('i.installment_due_at')})::int AS adelantado,
+        COUNT(*) FILTER (WHERE i.installment_collected_at IS NOT NULL AND ${sqlDiaAr('i.installment_collected_at')} = ${sqlDiaAr('i.installment_due_at')})::int AS en_termino,
+        COUNT(*) FILTER (WHERE i.installment_collected_at IS NOT NULL AND ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')})::int AS atrasado,
+        COUNT(*) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) < ${DIAS_INCOBRABLE})::int AS mora,
         (COUNT(*) FILTER (WHERE o.order_id::text IN (${cbOrderIdsList}))
-         + COUNT(*) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (CURRENT_DATE - i.installment_due_at::date) >= ${DIAS_INCOBRABLE})
+         + COUNT(*) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) >= ${DIAS_INCOBRABLE})
         )::int AS contracargos,
-        COALESCE(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NOT NULL AND i.installment_collected_at::date < i.installment_due_at::date), 0) AS monto_adelantado,
-        COALESCE(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NOT NULL AND i.installment_collected_at::date = i.installment_due_at::date), 0) AS monto_en_termino,
-        COALESCE(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NOT NULL AND i.installment_collected_at::date > i.installment_due_at::date), 0) AS monto_atrasado,
-        COALESCE(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (CURRENT_DATE - i.installment_due_at::date) < ${DIAS_INCOBRABLE}), 0) AS monto_mora,
+        COALESCE(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NOT NULL AND ${sqlDiaAr('i.installment_collected_at')} < ${sqlDiaAr('i.installment_due_at')}), 0) AS monto_adelantado,
+        COALESCE(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NOT NULL AND ${sqlDiaAr('i.installment_collected_at')} = ${sqlDiaAr('i.installment_due_at')}), 0) AS monto_en_termino,
+        COALESCE(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NOT NULL AND ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')}), 0) AS monto_atrasado,
+        COALESCE(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) < ${DIAS_INCOBRABLE}), 0) AS monto_mora,
         (COALESCE(SUM(i.installment_amount) FILTER (WHERE o.order_id::text IN (${cbOrderIdsList})), 0)
-         + COALESCE(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (CURRENT_DATE - i.installment_due_at::date) >= ${DIAS_INCOBRABLE}), 0)
+         + COALESCE(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) >= ${DIAS_INCOBRABLE}), 0)
         ) AS monto_contracargos,
         COALESCE(
           SUM(
-            (i.installment_collected_at::date - i.installment_due_at::date) * i.installment_amount
-          ) FILTER (WHERE i.installment_collected_at IS NOT NULL AND i.installment_collected_at::date > i.installment_due_at::date)
+            (${sqlDiaAr('i.installment_collected_at')} - ${sqlDiaAr('i.installment_due_at')}) * i.installment_amount
+          ) FILTER (WHERE i.installment_collected_at IS NOT NULL AND ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')})
           /
-          NULLIF(SUM(i.installment_amount) FILTER (WHERE i.installment_collected_at IS NOT NULL AND i.installment_collected_at::date > i.installment_due_at::date), 0),
+          NULLIF(SUM(i.installment_amount) FILTER (WHERE i.installment_collected_at IS NOT NULL AND ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')}), 0),
           0
         ) AS ppp_recupero,
         COALESCE(
           SUM(
-            (CURRENT_DATE - i.installment_due_at::date) * i.installment_amount
-          ) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (CURRENT_DATE - i.installment_due_at::date) < ${DIAS_INCOBRABLE})
+            (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) * i.installment_amount
+          ) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) < ${DIAS_INCOBRABLE})
           /
-          NULLIF(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (CURRENT_DATE - i.installment_due_at::date) < ${DIAS_INCOBRABLE}), 0),
+          NULLIF(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) < ${DIAS_INCOBRABLE}), 0),
           0
         ) AS ppp_mora
       FROM gocuotas_installments i
@@ -659,7 +660,7 @@ export async function fetchCuotasStats(clientes: FiltroClientes = CLIENTES_TODOS
       WHERE o.order_delivered_at IS NOT NULL
         AND o.order_discarded_at IS NULL
         AND ${condClientes}
-        AND i.installment_due_at::date < CURRENT_DATE
+        AND ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
     `)
 
     const row = res.rows[0]
@@ -686,8 +687,8 @@ export async function fetchCuotasStats(clientes: FiltroClientes = CLIENTES_TODOS
         AND o.order_id::text NOT IN (${cbOrderIdsList})
         AND i.installment_collected_at IS NULL
         AND i.installment_discarded_at IS NULL
-        AND i.installment_due_at::date < CURRENT_DATE
-        AND (CURRENT_DATE - i.installment_due_at::date) >= ${DIAS_INCOBRABLE}
+        AND ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
+        AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) >= ${DIAS_INCOBRABLE}
     `)
     const montoMoraIncobrable = Number(moraIncobrableRes.rows[0].monto)
 
@@ -893,30 +894,30 @@ export async function fetchDPDIndicadores(clientes: FiltroClientes = CLIENTES_TO
   const baseQuery = (mesExpr: string) => `
     SELECT
       ${mesExpr} AS mes,
-      SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE THEN i.installment_amount ELSE 0 END) AS total_vencido,
+      SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR} THEN i.installment_amount ELSE 0 END) AS total_vencido,
       SUM(CASE WHEN i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL
         AND o.order_id::text NOT IN (${incobrablesList})
-        AND i.installment_due_at::date < CURRENT_DATE
-        AND (CURRENT_DATE - i.installment_due_at::date) BETWEEN 1 AND 7
+        AND ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
+        AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) BETWEEN 1 AND 7
         THEN i.installment_amount ELSE 0 END) AS dpd_1_7,
       SUM(CASE WHEN i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL
         AND o.order_id::text NOT IN (${incobrablesList})
-        AND i.installment_due_at::date < CURRENT_DATE
-        AND (CURRENT_DATE - i.installment_due_at::date) BETWEEN 8 AND 30
+        AND ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
+        AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) BETWEEN 8 AND 30
         THEN i.installment_amount ELSE 0 END) AS dpd_8_30,
       SUM(CASE WHEN i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL
         AND o.order_id::text NOT IN (${incobrablesList})
-        AND i.installment_due_at::date < CURRENT_DATE
-        AND (CURRENT_DATE - i.installment_due_at::date) BETWEEN 31 AND 60
+        AND ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
+        AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) BETWEEN 31 AND 60
         THEN i.installment_amount ELSE 0 END) AS dpd_31_60,
       SUM(CASE WHEN i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL
         AND o.order_id::text NOT IN (${incobrablesList})
-        AND i.installment_due_at::date < CURRENT_DATE
-        AND (CURRENT_DATE - i.installment_due_at::date) > 60
+        AND ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
+        AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) > 60
         THEN i.installment_amount ELSE 0 END) AS dpd_60_plus,
       SUM(CASE WHEN i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL
         AND o.order_id::text IN (${incobrablesList})
-        AND i.installment_due_at::date < CURRENT_DATE
+        AND ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
         THEN i.installment_amount ELSE 0 END) AS dpd_incobrable
     FROM gocuotas_installments i
     JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
@@ -942,8 +943,8 @@ export async function fetchDPDIndicadores(clientes: FiltroClientes = CLIENTES_TO
     }
 
     const [resOrig, resDue] = await Promise.all([
-      client.query<QRow>(baseQuery("to_char(o.order_delivered_at, 'YYYY-MM')")),
-      client.query<QRow>(baseQuery("to_char(i.installment_due_at, 'YYYY-MM')")),
+      client.query<QRow>(baseQuery(sqlMesAr('o.order_delivered_at'))),
+      client.query<QRow>(baseQuery(sqlMesAr('i.installment_due_at'))),
     ])
 
     function parseRows(rows: QRow[]): DPDRow[] {
@@ -1032,17 +1033,17 @@ export async function fetchPDIndicadores(clientes: FiltroClientes = CLIENTES_TOD
     SELECT
       ${mesExpr} AS mes,
       i.installment_number AS cuota,
-      SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE THEN i.installment_amount ELSE 0 END) AS den_hard,
-      SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE
+      SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR} THEN i.installment_amount ELSE 0 END) AS den_hard,
+      SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
         AND (
           (i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL)
-          OR i.installment_collected_at::date > i.installment_due_at::date + 1
+          OR ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')} + 1
         ) THEN i.installment_amount ELSE 0 END) AS num_hard,
-      SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE - 30 THEN i.installment_amount ELSE 0 END) AS den_30,
-      SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE - 30
+      SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR} - 30 THEN i.installment_amount ELSE 0 END) AS den_30,
+      SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR} - 30
         AND (
           (i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL)
-          OR i.installment_collected_at::date > i.installment_due_at::date + 30
+          OR ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')} + 30
         ) THEN i.installment_amount ELSE 0 END) AS num_30
     FROM gocuotas_installments i
     JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
@@ -1063,17 +1064,17 @@ export async function fetchPDIndicadores(clientes: FiltroClientes = CLIENTES_TOD
     const totalQuery = `
         SELECT
           i.installment_number AS cuota,
-          SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE THEN i.installment_amount ELSE 0 END) AS den_hard,
-          SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE
+          SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR} THEN i.installment_amount ELSE 0 END) AS den_hard,
+          SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
             AND (
               (i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL)
-              OR i.installment_collected_at::date > i.installment_due_at::date + 1
+              OR ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')} + 1
             ) THEN i.installment_amount ELSE 0 END) AS num_hard,
-          SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE - 30 THEN i.installment_amount ELSE 0 END) AS den_30,
-          SUM(CASE WHEN i.installment_due_at::date < CURRENT_DATE - 30
+          SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR} - 30 THEN i.installment_amount ELSE 0 END) AS den_30,
+          SUM(CASE WHEN ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR} - 30
             AND (
               (i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL)
-              OR i.installment_collected_at::date > i.installment_due_at::date + 30
+              OR ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')} + 30
             ) THEN i.installment_amount ELSE 0 END) AS num_30
         FROM gocuotas_installments i
         JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
@@ -1089,11 +1090,11 @@ export async function fetchPDIndicadores(clientes: FiltroClientes = CLIENTES_TOD
 
     const [resOrig, resDue, resTotal] = await Promise.all([
       queryParams
-        ? client.query<QRow>(baseQuery("to_char(o.order_delivered_at, 'YYYY-MM')"), queryParams)
-        : client.query<QRow>(baseQuery("to_char(o.order_delivered_at, 'YYYY-MM')")),
+        ? client.query<QRow>(baseQuery(sqlMesAr('o.order_delivered_at')), queryParams)
+        : client.query<QRow>(baseQuery(sqlMesAr('o.order_delivered_at'))),
       queryParams
-        ? client.query<QRow>(baseQuery("to_char(i.installment_due_at, 'YYYY-MM')"), queryParams)
-        : client.query<QRow>(baseQuery("to_char(i.installment_due_at, 'YYYY-MM')")),
+        ? client.query<QRow>(baseQuery(sqlMesAr('i.installment_due_at')), queryParams)
+        : client.query<QRow>(baseQuery(sqlMesAr('i.installment_due_at'))),
       queryParams
         ? client.query<{ cuota: string; den_hard: string; num_hard: string; den_30: string; num_30: string }>(totalQuery, queryParams)
         : client.query<{ cuota: string; den_hard: string; num_hard: string; den_30: string; num_30: string }>(totalQuery),
@@ -1221,16 +1222,16 @@ export async function fetchVintageAnalysis(clientes: FiltroClientes = CLIENTES_T
     }
 
     const vintageSql = `
-      WITH base AS (
+      WITH base AS MATERIALIZED (
         SELECT
-          date_trunc('month', o.order_created_at)::date AS origination_month,
-          i.installment_due_at::date AS due_date,
-          i.installment_collected_at::date AS collected_date,
+          ${sqlMesAr('o.order_created_at')} AS origination_month,
+          ${sqlDiaAr('i.installment_due_at')} AS due_date,
+          ${sqlDiaAr('i.installment_collected_at')} AS collected_date,
           i.installment_amount AS amount,
-          (CURRENT_DATE - i.installment_due_at::date) AS days_past_due,
+          (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) AS days_past_due,
           CASE
             WHEN i.installment_collected_at IS NOT NULL
-              THEN (i.installment_collected_at::date - i.installment_due_at::date)
+              THEN (${sqlDiaAr('i.installment_collected_at')} - ${sqlDiaAr('i.installment_due_at')})
             ELSE NULL
           END AS days_late_paid,
           CASE WHEN o.order_id::text IN (${cbOrderIdsList}) THEN true ELSE false END AS tiene_contracargo,
@@ -1257,11 +1258,11 @@ export async function fetchVintageAnalysis(clientes: FiltroClientes = CLIENTES_T
             WHEN collected_date IS NOT NULL AND days_late_paid BETWEEN 90 AND 119 THEN 'RECUPERO_90_119'
             WHEN collected_date IS NOT NULL AND days_late_paid >= 120 THEN 'RECUPERO_120_PLUS'
             WHEN tiene_transicion AND collected_date IS NULL THEN 'INCOBRABLE_90_PLUS'
-            WHEN collected_date IS NULL AND due_date >= CURRENT_DATE THEN 'POR_VENCER'
-            WHEN collected_date IS NULL AND due_date < CURRENT_DATE AND days_past_due BETWEEN 1 AND 29 THEN 'MORA_1_29'
-            WHEN collected_date IS NULL AND due_date < CURRENT_DATE AND days_past_due BETWEEN 30 AND 59 THEN 'MORA_30_59'
-            WHEN collected_date IS NULL AND due_date < CURRENT_DATE AND days_past_due BETWEEN 60 AND 89 THEN 'MORA_60_89'
-                        WHEN collected_date IS NULL AND due_date < CURRENT_DATE AND days_past_due >= ${DIAS_INCOBRABLE} THEN 'INCOBRABLE_90_PLUS'
+            WHEN collected_date IS NULL AND due_date >= ${SQL_HOY_AR} THEN 'POR_VENCER'
+            WHEN collected_date IS NULL AND due_date < ${SQL_HOY_AR} AND days_past_due BETWEEN 1 AND 29 THEN 'MORA_1_29'
+            WHEN collected_date IS NULL AND due_date < ${SQL_HOY_AR} AND days_past_due BETWEEN 30 AND 59 THEN 'MORA_30_59'
+            WHEN collected_date IS NULL AND due_date < ${SQL_HOY_AR} AND days_past_due BETWEEN 60 AND 89 THEN 'MORA_60_89'
+                        WHEN collected_date IS NULL AND due_date < ${SQL_HOY_AR} AND days_past_due >= ${DIAS_INCOBRABLE} THEN 'INCOBRABLE_90_PLUS'
             ELSE 'OTRO'
           END AS bucket
         FROM base

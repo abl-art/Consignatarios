@@ -1,5 +1,6 @@
 'use client'
 
+import { hoyArgentina, haceDiasArgentina, mediodiaArgentina } from '@/lib/fecha-ar'
 import { useState, useTransition, useMemo } from 'react'
 import { fetchResultadoTienda, updateConfig, type ResultadoData, type ConfigResultado } from '@/lib/actions/resultado'
 import { fetchResultadoTerceros, type ResultadoTercerosData } from '@/lib/actions/resultado-terceros'
@@ -8,16 +9,16 @@ function fmt(n: number): string { return n.toLocaleString('es-AR') }
 function fmtPesos(n: number): string { return '$' + n.toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 0 }) }
 function fmtPct(n: number): string { return n.toFixed(1) + '%' }
 
-function today(): string { return new Date().toISOString().slice(0, 10) }
-function daysAgo(n: number): string { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString().slice(0, 10) }
+function today(): string { return hoyArgentina() }
+function daysAgo(n: number): string { return haceDiasArgentina(n) }
 function monthStart(offset: number = 0): string {
-  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - offset); return d.toISOString().slice(0, 10)
+  const d = mediodiaArgentina(); d.setDate(1); d.setMonth(d.getMonth() - offset); return d.toISOString().slice(0, 10)
 }
 function monthEnd(offset: number = 0): string {
-  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - offset + 1); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10)
+  const d = mediodiaArgentina(); d.setDate(1); d.setMonth(d.getMonth() - offset + 1); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10)
 }
 function monthLabel(offset: number): string {
-  const d = new Date(); d.setMonth(d.getMonth() - offset)
+  const d = mediodiaArgentina(); d.setMonth(d.getMonth() - offset)
   return d.toLocaleString('es-AR', { month: 'long', year: 'numeric' })
 }
 
