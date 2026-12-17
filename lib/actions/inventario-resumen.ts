@@ -294,38 +294,23 @@ export async function fetchInventarioResumen(): Promise<InventarioResumen> {
       const stockDe = (nombre: string, crudo: number): number =>
         netoAccPorNombre.get(nombre.toLowerCase()) ?? crudo
 
-      // Desglose por producto de tienda. Con un solo producto la venta de la
-      // categoría es suya; con varios se cruza por nombre exacto de variante.
-      let modelos: CoberturaModelo[]
-      if (data.porProducto.length === 1) {
-        const p0 = data.porProducto[0]
-        const vel = velocidadVenta(data.ventasDiarias, hoy).diaria30
-        const stock0 = stockDe(p0.nombre, p0.stock)
-        modelos = [{
-          modelo: p0.nombre,
-          stock: stock0,
-          ventaDiaria30: vel,
-          cobertura: diasCobertura(stock0, vel),
-          pctVentas30: vel > 0 ? 100 : null,
-        }]
-      } else {
-        const ventasPorNombre = new Map(data.ventas30PorVariante.map(v => [v.nombre.toLowerCase(), v.cantidad]))
-        const totalVentas30 = data.ventas30PorVariante.reduce((s, v) => s + v.cantidad, 0)
-        modelos = data.porProducto
-          .map(p => {
-            const cant = ventasPorNombre.get(p.nombre.toLowerCase())
-            const vel = cant !== undefined ? cant / 30 : 0
-            const stock = stockDe(p.nombre, p.stock)
-            return {
-              modelo: p.nombre,
-              stock,
-              ventaDiaria30: vel,
-              cobertura: cant !== undefined ? diasCobertura(stock, vel) : null,
-              pctVentas30: cant !== undefined && totalVentas30 > 0 ? (cant / totalVentas30) * 100 : null,
-            }
-          })
-          .sort((a, b) => (a.cobertura ?? Infinity) - (b.cobertura ?? Infinity))
-      }
+      // Desglose por producto de tienda: venta y stock se cruzan por nombre exacto
+      const ventasPorNombre = new Map(data.ventas30PorVariante.map(v => [v.nombre.toLowerCase(), v.cantidad]))
+      const totalVentas30 = data.ventas30PorVariante.reduce((s, v) => s + v.cantidad, 0)
+      const modelos: CoberturaModelo[] = data.porProducto
+        .map(p => {
+          const cant = ventasPorNombre.get(p.nombre.toLowerCase())
+          const vel = cant !== undefined ? cant / 30 : 0
+          const stock = stockDe(p.nombre, p.stock)
+          return {
+            modelo: p.nombre,
+            stock,
+            ventaDiaria30: vel,
+            cobertura: cant !== undefined ? diasCobertura(stock, vel) : null,
+            pctVentas30: cant !== undefined && totalVentas30 > 0 ? (cant / totalVentas30) * 100 : null,
+          }
+        })
+        .sort((a, b) => (a.cobertura ?? Infinity) - (b.cobertura ?? Infinity))
 
       return {
         key,

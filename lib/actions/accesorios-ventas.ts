@@ -2,7 +2,8 @@ import { getPool } from '@/lib/db-pool'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { categoriaAccesorio, type CategoriaAccesorio } from '@/lib/categoria-accesorio'
 import { valuarStock } from '@/lib/valuacion-stock'
-import { sqlDiaAr, SQL_HOY_AR, hoyArgentina, haceDiasArgentina } from '@/lib/fecha-ar'
+import { agruparVentasAccesorio } from '@/lib/ventas-accesorio'
+import { sqlDiaAr, hoyArgentina, haceDiasArgentina } from '@/lib/fecha-ar'
 
 // ─── Config types ────────────────────────────────────────────────────────────
 
@@ -11,9 +12,8 @@ export interface CategoriaConfig {
   categoria: string
   /** Unified product name shown in UI */
   nombreUnificado: string
-  /** Lowercase variant names as stored in store_order_items.display_name */
-  variants: string[]
-  /** Clasificación de store_products (misma regla que el stock por depósito) */
+  /** Qué productos entran, en stock y en ventas: los clasifica categoriaAccesorio
+   *  por nombre, así los nuevos se suman solos (no hay lista que mantener) */
   subcategoria: CategoriaAccesorio
 }
 
@@ -22,36 +22,18 @@ export interface CategoriaConfig {
 export const SMARTWATCHES_CONFIG: CategoriaConfig = {
   categoria: 'smartwatches',
   nombreUnificado: 'Pulsera Inteligente Xiaomi 9 Active',
-  variants: [
-    'pulsera inteligente xiaomi 9 active',
-    'xiaomi smart band 9 active',
-    'xiaomi samrt band 9 active',
-    'mi band 9 active',
-    'smart band 9 active',
-  ],
   subcategoria: 'smartwatch',
 }
 
 export const PARLANTES_CONFIG: CategoriaConfig = {
   categoria: 'parlantes',
   nombreUnificado: 'Parlantes',
-  variants: [
-    'parlante xiaomi 2 bluetooth',
-    'xiaomi speaker 2 bluetooth',
-    'mi speaker 2 bluetooth',
-    'parlante bluetooth mi compact speaker 2',
-    'jbl go essential',
-  ],
   subcategoria: 'parlante',
 }
 
 export const AURICULARES_CONFIG: CategoriaConfig = {
   categoria: 'auriculares',
   nombreUnificado: 'Auriculares Redmi Buds 6 Play',
-  variants: [
-    'auriculares redmi buds 6 play',
-    'redmi buds 6 play',
-  ],
   subcategoria: 'auricular',
 }
 
@@ -120,9 +102,10 @@ export async function fetchAccesorioData(config: CategoriaConfig): Promise<Acces
       matchingProducts.map(r => ({ stock: Number(r.stock), precio: Number(r.price) / 100 })),
     )
 
-    // 2. Ventas diarias from store_order_items JOIN store_orders JOIN gocuotas_orders
-    const ventasRes = await client.query<{ fecha: string; cantidad: string; monto: string }>(
+    // 2. Ventas por día y producto; la categoría se resuelve por nombre
+    const ventasRes = await client.query<{ fecha: string; nombre: string; cantidad: string; monto: string }>(
       `SELECT ${sqlDiaAr('go.order_created_at')}::text AS fecha,
+              soi.display_name AS nombre,
               COALESCE(SUM(soi.quantity), 0)::text AS cantidad,
               -- Solo el accesorio (unit_price en centavos), no el total de la orden
               COALESCE(SUM(soi.unit_price * soi.quantity) / 100.0, 0)::text AS monto
@@ -131,33 +114,15 @@ export async function fetchAccesorioData(config: CategoriaConfig): Promise<Acces
        JOIN gocuotas_orders go ON go.order_id = so.gocuotas_order_id
        WHERE go.order_delivered_at IS NOT NULL
          AND go.order_discarded_at IS NULL
-         AND LOWER(soi.display_name) = ANY($1)
-       GROUP BY 1
-       ORDER BY 1`,
-      [config.variants]
+         AND soi.kind = 'addon'
+       GROUP BY 1, 2
+       ORDER BY 1`
     )
-
-    const ventasDiarias: VentaDiaria[] = ventasRes.rows.map(r => ({
-      fecha: r.fecha,
-      cantidad: Number(r.cantidad),
-      monto: Number(r.monto),
-    }))
-
-    // 2b. Ventas 30d cerrados por variante (para cobertura por producto en /inventario)
-    const ventas30Res = await client.query<{ nombre: string; cantidad: string }>(
-      `SELECT soi.display_name AS nombre, COALESCE(SUM(soi.quantity), 0)::text AS cantidad
-       FROM store_order_items soi
-       JOIN store_orders so ON so.id = soi.order_id
-       JOIN gocuotas_orders go ON go.order_id = so.gocuotas_order_id
-       WHERE go.order_delivered_at IS NOT NULL
-         AND go.order_discarded_at IS NULL
-         AND LOWER(soi.display_name) = ANY($1)
-         AND ${sqlDiaAr('go.order_created_at')} >= ${SQL_HOY_AR} - 30
-         AND ${sqlDiaAr('go.order_created_at')} < ${SQL_HOY_AR}
-       GROUP BY 1`,
-      [config.variants]
+    const { ventasDiarias, ventas30PorVariante } = agruparVentasAccesorio(
+      ventasRes.rows.map(r => ({ fecha: r.fecha, nombre: r.nombre, cantidad: Number(r.cantidad), monto: Number(r.monto) })),
+      config.subcategoria,
+      hoyArgentina(),
     )
-    const ventas30PorVariante = ventas30Res.rows.map(r => ({ nombre: r.nombre, cantidad: Number(r.cantidad) }))
 
     // 3. KPI calculations from ventasDiarias
     const yesterday = haceDiasArgentina(1)
