@@ -650,7 +650,8 @@ export interface AltaParaPlanilla {
   /** Solo GoMarket: la línea lista para el endpoint de altas (la arma el servidor, alta-envio.ts) */
   envio?: {
     marca: string | null
-    ean: string
+    /** null = provisorio 299, lo genera Pedro (contrato del 17/12/2026) */
+    ean: string | null
     eanProvisorio: boolean
     llevaSerie: boolean
     faltantes: string[]
@@ -682,7 +683,7 @@ function columnasEnvio(e: AltaParaPlanilla['envio']): (string | number | null)[]
   if (!e) return [null, null, null, null]
   return [
     celdaSegura(e.marca),
-    celdaSegura(e.eanProvisorio ? `${e.ean} (provisorio)` : e.ean),
+    e.ean ? celdaSegura(e.ean) : 'Provisorio (lo genera GoMarket)',
     e.llevaSerie ? 'Sí' : 'No',
     celdaSegura(e.faltantes.length ? e.faltantes.join('; ') : 'Nada: listo para enviar'),
   ]

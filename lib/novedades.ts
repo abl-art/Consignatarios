@@ -16,6 +16,8 @@ export interface NovedadEntrante {
 
 const MAX_SKEW_MS = 5 * 60 * 1000
 const MAX_NOVEDADES_POR_POST = 50
+// 2000 cortaba los contratos de Pedro sin avisar (17/12/2026, errores del endpoint de altas)
+const MAX_DETALLE = 20000
 
 // Misma convención que los webhooks salientes (lib/gocelular-webhook.ts):
 // HMAC-SHA256 de `${timestamp}.${rawBody}` con el secret compartido.
@@ -50,7 +52,7 @@ export function parseNovedades(body: unknown): { ok: true; novedades: NovedadEnt
     if (!n || typeof n.titulo !== 'string' || n.titulo.trim() === '') {
       return { ok: false, error: 'titulo_requerido' }
     }
-    const str = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v.slice(0, 2000) : null)
+    const str = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v.slice(0, MAX_DETALLE) : null)
     novedades.push({
       titulo: n.titulo.trim().slice(0, 300),
       detalle: str(n.detalle),

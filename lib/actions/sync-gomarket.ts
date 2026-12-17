@@ -2,6 +2,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getPool } from '@/lib/db-pool'
+import { confirmarAltasExistentes } from '@/lib/compras-import/conciliar-altas'
 import { planSyncGomarket, nombreSkuGomarket, type SkuGomarket, type ProductoGestorGomarket } from '@/lib/gomarket-catalogo'
 
 // Sincroniza el catálogo de GOmarket (commerce_skus/commerce_products de la
@@ -19,6 +20,7 @@ export async function syncProductosGomarket() {
   if (catalogo.length === 0) return
 
   const supabase = createAdminClient()
+  await confirmarAltasExistentes(supabase, 'gomarket', catalogo.filter(s => s.activo).map(s => s.sku))
   const { data: existentes } = await supabase
     .from('compras_productos')
     .select('id, codigo, nombre, categoria, oculto')

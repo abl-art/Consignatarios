@@ -16,6 +16,7 @@ import { EXTENSIONES, leerArchivo, type HojaLeida } from './leer-archivo'
 import MapeoColumnas, { type ConfigLista } from './MapeoColumnas'
 import VistaPreviaTabla from './VistaPreviaTabla'
 import HistorialImportaciones from './HistorialImportaciones'
+import PanelAltas from './PanelAltas'
 
 type Paso = 'archivo' | 'columnas' | 'vista'
 
@@ -503,6 +504,8 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
           )}
         </>
       )}
+
+      <PanelAltas recarga={recargaHistorial} />
 
       {proveedorId && <HistorialImportaciones proveedorId={proveedorId} proveedorNombre={proveedorNombre} recarga={recargaHistorial} />}
     </div>
