@@ -8,7 +8,7 @@ const FORMATOS = [
   { cmd: 'bold', tecla: 'b', label: 'N', nombre: 'Negrita', atajo: 'Ctrl+B', clase: 'font-bold' },
   { cmd: 'italic', tecla: 'i', label: 'I', nombre: 'Cursiva', atajo: 'Ctrl+I', clase: 'italic' },
   { cmd: 'underline', tecla: 'u', label: 'S', nombre: 'Subrayado', atajo: 'Ctrl+U', clase: 'underline' },
-  { cmd: 'insertUnorderedList', tecla: null, label: '• Lista', nombre: 'Viñetas', atajo: null, clase: '' },
+  { cmd: 'insertUnorderedList', tecla: null, label: '• Lista', nombre: 'Viñetas', atajo: 'Tab: subnivel, Shift+Tab: volver', clase: '' },
 ] as const
 
 /** Posición del cursor contada en caracteres, para reponerla si cambia el HTML. */
@@ -38,6 +38,29 @@ function ponerCursor(el: HTMLElement, posicion: number) {
   const sel = window.getSelection()
   sel?.removeAllRanges()
   sel?.addRange(r)
+}
+
+const NIVELES_VINETA = 3 // la viñeta y dos subniveles
+
+/** Nivel (1 = principal) de cada viñeta que toca la selección; vacío si no hay ninguna. */
+function nivelesDeVineta(el: HTMLElement): number[] {
+  const sel = window.getSelection()
+  if (!sel?.rangeCount || !el.contains(sel.anchorNode)) return []
+  const r = sel.getRangeAt(0)
+  const nivel = (nodo: Element | null) => {
+    let n = 0
+    for (let x = nodo; x && x !== el; x = x.parentElement) if (x.matches('ul, ol')) n++
+    return n
+  }
+  if (r.collapsed) {
+    const desde = r.startContainer instanceof Element ? r.startContainer : r.startContainer.parentElement
+    const li = desde?.closest('li')
+    return li && el.contains(li) ? [nivel(li)] : []
+  }
+  // Solo las que tienen texto propio elegido: la que contiene a otra no cuenta por su hija
+  return Array.from(el.querySelectorAll('li'))
+    .filter(li => Array.from(li.childNodes).some(h => !(h instanceof Element && h.matches('ul, ol')) && r.intersectsNode(h)))
+    .map(nivel)
 }
 
 interface Props {
@@ -109,7 +132,23 @@ export default function EditorNota({ nodo, ruta, revision, estado, cargarTexto, 
     leerFormato() // sin texto seleccionado no hay 'selectionchange'
   }
 
+  /** Tab en una viñeta la baja de nivel, y en el último la quita. Shift+Tab la sube. */
+  function tabular(e: React.KeyboardEvent) {
+    const el = editorRef.current
+    const niveles = el ? nivelesDeVineta(el) : []
+    // Fuera de una viñeta, Tab sigue pasando al próximo control
+    if (!el || !niveles.length) return
+    e.preventDefault()
+    if (e.shiftKey) document.execCommand('outdent')
+    else if (Math.max(...niveles) < NIVELES_VINETA) document.execCommand('indent')
+    else if (Math.min(...niveles) >= NIVELES_VINETA) {
+      for (let i = Math.max(...niveles); i > 0 && nivelesDeVineta(el).length; i--) document.execCommand('outdent')
+    }
+    leerFormato()
+  }
+
   function alTeclear(e: React.KeyboardEvent) {
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) return tabular(e)
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return
     const f = FORMATOS.find(x => x.tecla === e.key.toLowerCase())
     if (!f) return
@@ -143,7 +182,7 @@ export default function EditorNota({ nodo, ruta, revision, estado, cargarTexto, 
                 onClick={() => aplicar(f.cmd)}
                 aria-pressed={!!activos[f.cmd]}
                 aria-label={f.nombre}
-                title={f.atajo ? `${f.nombre} (${f.atajo})` : f.nombre}
+                title={`${f.nombre} (${f.atajo})`}
                 className={`min-w-[32px] h-8 px-2 text-sm rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-magenta-400 ${f.clase} ${
                   activos[f.cmd] ? 'bg-magenta-100 text-magenta-700' : 'text-gray-700 hover:bg-gray-100'
                 }`}

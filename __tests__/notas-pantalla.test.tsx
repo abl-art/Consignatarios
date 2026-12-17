@@ -49,6 +49,41 @@ function escribir(html: string) {
 }
 const volverALaPestana = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
 
+describe('viñetas', () => {
+  it('Tab baja hasta dos subniveles, después quita la viñeta, y fuera de una lista no interviene', async () => {
+    await abrirNotas()
+    fireEvent.click(item('Otra'))
+    const comandos: string[] = []
+    const poner = (html: string) => { editor().innerHTML = html; comandos.length = 0 }
+    document.execCommand = (cmd: string) => {
+      comandos.push(cmd)
+      return true
+    }
+    const tab = (extra = {}) => {
+      const r = document.createRange()
+      r.selectNodeContents(editor().querySelector('li, p')!)
+      r.collapse(true)
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(r)
+      return fireEvent.keyDown(editor(), { key: 'Tab', ...extra })
+    }
+    for (const html of ['<ul><li>a</li></ul>', '<ul><ul><li>a</li></ul></ul>']) {
+      poner(html)
+      expect(tab()).toBe(false) // el foco no sale del editor
+      expect(comandos).toEqual(['indent'])
+    }
+    poner('<ul><ul><ul><li>a</li></ul></ul></ul>')
+    tab()
+    expect(comandos).toEqual(['outdent', 'outdent', 'outdent'])
+    poner('<ul><ul><li>a</li></ul></ul>')
+    tab({ shiftKey: true })
+    expect(comandos).toEqual(['outdent'])
+    poner('<p>a</p>')
+    expect(tab()).toBe(true)
+    expect(comandos).toEqual([])
+  })
+})
+
 describe('árbol', () => {
   it('se recorre con el teclado, abre de a un nivel y no deja crear un sexto', async () => {
     await abrirNotas()
