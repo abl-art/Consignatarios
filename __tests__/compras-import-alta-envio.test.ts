@@ -34,11 +34,17 @@ describe('prepararAltaGomarket', () => {
     expect(e.eanProvisorio).toBe(false)
     expect(e.faltantes).toEqual([])
   })
-  it('dice qué falta: marca, categoría, nombre vacío o de más de 60 caracteres', () => {
+  it('dice qué falta: marca, categoría, nombre vacío', () => {
     expect(prepararAltaGomarket({ sku: 'X', ean: null, datos: { nombre: 'Algo' } }).faltantes).toEqual(['marca', 'categoría de GoMarket'])
     expect(prepararAltaGomarket({ sku: 'X', ean: null, datos: null }).faltantes).toContain('nombre')
-    const largo = prepararAltaGomarket({ sku: 'X', ean: null, datos: { ...datos, nombre: 'a'.repeat(61) } })
-    expect(largo.faltantes).toEqual(['nombre de hasta 60 caracteres (tiene 61)'])
+  })
+  it('un nombre de más de 60 caracteres va cortado, sin frenar; el color se busca en el nombre completo', () => {
+    const largo = prepararAltaGomarket({ sku: 'X', ean: null, datos: { ...datos, nombre: `${'a'.repeat(59)} heladera blanca` } })
+    // «Blanca » + nombre = 60, que es lo que admite Andreani
+    expect(`Blanca ${largo.nombre}`).toHaveLength(60)
+    expect(largo.variante).toBe('Blanca')
+    expect(largo.faltantes).toEqual([])
+    expect(largo.avisos.join()).toMatch(/van los primeros 53/)
   })
   it('lleva_serie solo si el alta lo marca', () => {
     expect(prepararAltaGomarket({ sku: 'X', ean: null, datos: { ...datos, lleva_serie: true } }).llevaSerie).toBe(true)

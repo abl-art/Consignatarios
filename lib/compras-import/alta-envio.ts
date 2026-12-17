@@ -49,6 +49,9 @@ export function marcaDeAlta(datos: Record<string, unknown>): string | null {
   return null
 }
 
+/** Formato de código de GoMarket (contrato del 17/12/2026) */
+export const skuValido = (sku: string): boolean => /^[A-Za-z0-9._-]{1,50}$/.test(sku.trim())
+
 /** Lo que se corrigió a mano en el panel de altas (datos.envio) */
 function corregido(datos: Record<string, unknown>, campo: 'nombre' | 'marca' | 'variante'): string | null {
   const e = datos.envio
@@ -60,11 +63,10 @@ const COLORES = new Set(
     'naranja rosa violeta lila lavanda beige crema dorado dorada marron marrón bordo bordó grafito titanio turquesa').split(' '),
 )
 
-/** Colores escritos en el nombre: «HELADERA DREAN 280 BLANCA» → «Blanca». null = ninguno. */
+/** Primer color escrito en el nombre: «HELADERA DREAN 280 BLANCA» → «Blanca» (los que siguen suelen ser de una parte: «GRIS-TAMBOR INOX»). null = ninguno. */
 export function colorDelNombre(nombre: string): string | null {
-  const hallados = nombre.toLowerCase().split(/[^a-záéíóúñü]+/).filter(p => COLORES.has(p))
-  const unicos = [...new Set(hallados)]
-  return unicos.length ? unicos.map(c => c[0].toUpperCase() + c.slice(1)).join(' / ') : null
+  const c = nombre.toLowerCase().split(/[^a-záéíóúñü]+/).find(p => COLORES.has(p))
+  return c ? c[0].toUpperCase() + c.slice(1) : null
 }
 
 /**
@@ -78,17 +80,22 @@ export function prepararAltaGomarket(
 ): EnvioAlta {
   const datos = alta.datos ?? {}
   const sku = alta.sku.trim()
-  const nombre = corregido(datos, 'nombre') ?? texto(datos.nombre) ?? ''
+  const completo = corregido(datos, 'nombre') ?? texto(datos.nombre) ?? ''
   const marca = corregido(datos, 'marca') ?? marcaDeAlta(datos)
-  const variante = corregido(datos, 'variante') ?? texto(alta.color) ?? texto(datos.colores_texto) ?? colorDelNombre(nombre) ?? VARIANTE_UNICA
+  const variante = corregido(datos, 'variante') ?? texto(alta.color) ?? texto(datos.colores_texto) ?? colorDelNombre(completo) ?? VARIANTE_UNICA
+  // Se corta sin frenar (decisión de Emiliano, 17/12/2026). El tope de Andreani
+  // es sobre «variante + nombre», que es como Pedro arma la descripción
+  // (rechazo descripcion_larga en la prueba real).
+  const tope = Math.max(1, MAX_DESCRIPCION_ALTA - variante.length - 1)
+  const nombre = completo.slice(0, tope).trim()
   const categoriaId = texto(datos.categoria_id)
   const cargados = [texto(eanProducto), texto(alta.ean)].filter((e): e is string => !!e)
   const real = cargados.find(esEan13Valido) ?? null
   const faltantes: string[] = []
   const avisos: string[] = []
-  if (!/^[A-Za-z0-9._-]{1,50}$/.test(sku)) faltantes.push('SKU de hasta 50 letras, números, punto, guion o guion bajo')
+  if (!skuValido(sku)) faltantes.push('SKU de hasta 50 letras, números, punto, guion o guion bajo')
   if (!nombre) faltantes.push('nombre')
-  else if (nombre.length > MAX_DESCRIPCION_ALTA) faltantes.push(`nombre de hasta ${MAX_DESCRIPCION_ALTA} caracteres (tiene ${nombre.length})`)
+  else if (completo.length > tope) avisos.push(`El nombre tenía ${completo.length} caracteres: van los primeros ${tope}, porque Andreani admite ${MAX_DESCRIPCION_ALTA} contando la variante`)
   if (!marca) faltantes.push('marca')
   else if (marca.length > MAX_MARCA) faltantes.push(`marca de hasta ${MAX_MARCA} caracteres`)
   if (variante.length > MAX_VARIANTE) faltantes.push(`variante de hasta ${MAX_VARIANTE} caracteres`)
@@ -103,7 +110,11 @@ export function prepararAltaAddon(
   eanProducto: string | null = null,
 ): EnvioAlta {
   const e = prepararAltaGomarket(alta, eanProducto)
-  return { ...e, variante: '', llevaSerie: false, faltantes: e.faltantes.filter(f => f !== 'categoría de GoMarket') }
+  const completo = corregido(alta.datos ?? {}, 'nombre') ?? texto(alta.datos?.nombre) ?? ''
+  const nombre = completo.slice(0, MAX_DESCRIPCION_ALTA).trim()
+  const avisos = e.avisos.filter(a => !a.startsWith('El nombre tenía'))
+  if (completo.length > MAX_DESCRIPCION_ALTA) avisos.push(`El nombre tenía ${completo.length} caracteres: van los primeros ${MAX_DESCRIPCION_ALTA}`)
+  return { ...e, nombre, avisos, variante: '', llevaSerie: false, faltantes: e.faltantes.filter(f => f !== 'categoría de GoMarket') }
 }
 
 const eanLinea = (e: EnvioAlta) => (e.ean ? { ean_is_provisional: false, ean: e.ean } : { ean_is_provisional: true })
@@ -158,6 +169,7 @@ const MENSAJES: Record<string, string> = {
   invalid_payload: 'GoCelular no aceptó el formato del envío.',
   idempotency_conflict: 'Ya se envió otro contenido con la misma referencia. Probá de nuevo.',
   idempotency_in_progress: 'GoCelular todavía está procesando el envío anterior. Esperá un minuto y volvé a intentar.',
+  descripcion_larga: 'el nombre más la variante pasan los 60 caracteres que admite Andreani',
   codigo_invalido: 'el SKU no tiene un formato válido',
   ean_invalido: 'el EAN no es válido',
   duplicado_en_lote: 'el SKU o el EAN está repetido en el envío',
