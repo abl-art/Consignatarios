@@ -1230,7 +1230,7 @@ export async function getAltasPendientes(): Promise<{ altas: AltaParaPlanilla[] 
     altas: r.data.map(({ producto_id, ...a }) => {
       const datos = (a.datos ?? {}) as Record<string, unknown>
       if (a.plataforma !== 'gomarket') return { ...a, datos }
-      const e = prepararAltaGomarket({ sku: a.sku, ean: a.ean, datos }, producto_id ? eanDe.get(producto_id) ?? null : null)
+      const e = prepararAltaGomarket({ sku: a.sku, ean: a.ean, color: a.color, datos }, producto_id ? eanDe.get(producto_id) ?? null : null)
       return { ...a, datos, envio: { marca: e.marca, ean: e.ean, eanProvisorio: e.eanProvisorio, llevaSerie: e.llevaSerie, faltantes: e.faltantes } }
     }),
   }

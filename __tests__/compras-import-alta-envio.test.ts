@@ -1,17 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { marcaDeAlta, prepararAltaGomarket } from '@/lib/compras-import/alta-envio'
-import { eanProvisorio, esEan13Valido } from '@/lib/ean-provisorio'
+import { esEan13Valido } from '@/lib/ean-provisorio'
 import { filaAlta } from '@/lib/compras-import/escritura'
 import { ENCABEZADOS_PLANILLA_ALTAS, filasPlanillaAltas } from '@/lib/compras-import/confirmacion'
 
 const datos = { nombre: 'TV 43" BGH VIDAA', marca: 'BGH', categoria_id: 'cat-1' }
 
 describe('prepararAltaGomarket', () => {
-  it('sin EAN cargado manda el provisorio 299 del SKU (el mismo que la compra) y queda lista', () => {
+  it('sin EAN cargado va provisorio y sin número (el 299 lo genera Pedro), y queda lista', () => {
     const e = prepararAltaGomarket({ sku: 'PNE040289', ean: null, datos })
-    expect(e.ean).toBe(eanProvisorio('PNE040289'))
-    expect(e.ean.startsWith('299')).toBe(true)
-    expect(esEan13Valido(e.ean)).toBe(true)
+    expect(e.ean).toBeNull()
     expect(e.eanProvisorio).toBe(true)
     expect(e.llevaSerie).toBe(false)
     expect(e.faltantes).toEqual([])
@@ -25,9 +23,10 @@ describe('prepararAltaGomarket', () => {
   it('un EAN cargado que no es EAN-13 válido se avisa y se reemplaza por el provisorio', () => {
     const e = prepararAltaGomarket({ sku: 'ABC-1', ean: '7791234567890', datos })
     expect(esEan13Valido('7791234567890')).toBe(false)
-    expect(e.ean).toBe(eanProvisorio('ABC-1'))
+    expect(e.ean).toBeNull()
     expect(e.eanProvisorio).toBe(true)
-    expect(e.faltantes.join(' ')).toMatch(/EAN válido/)
+    expect(e.faltantes).toEqual([])
+    expect(e.avisos.join(' ')).toMatch(/7791234567890.*no es válido/)
   })
   it('un UPC de 12 dígitos con cero adelante es un EAN-13 real (caso Turbo Magiclick)', () => {
     const e = prepararAltaGomarket({ sku: '102601026004', ean: '0102601026004', datos })
@@ -73,13 +72,13 @@ describe('planilla de altas con columnas de envío', () => {
   it('GoMarket muestra marca, EAN a enviar, serie y lo que falta; el resto queda vacío', () => {
     const fila = { plataforma: 'gomarket', sku: 'PH-1', color: null, ean: null, created_at: '2026-12-12T10:00:00Z', estado: 'pendiente', datos: { tipo: 'gomarket' } }
     const filas = filasPlanillaAltas([
-      { ...fila, envio: { marca: 'BGH', ean: '2990000000001', eanProvisorio: true, llevaSerie: false, faltantes: [] } },
+      { ...fila, envio: { marca: 'BGH', ean: null, eanProvisorio: true, llevaSerie: false, faltantes: [] } },
       { ...fila, envio: { marca: null, ean: '7791234567898', eanProvisorio: false, llevaSerie: true, faltantes: ['marca'] } },
       { ...fila, plataforma: 'gocelular' },
     ])
     const n = ENCABEZADOS_PLANILLA_ALTAS.length
     expect(filas.every(f => f.length === n)).toBe(true)
-    expect(filas[1].slice(-4)).toEqual(['BGH', '2990000000001 (provisorio)', 'No', 'Nada: listo para enviar'])
+    expect(filas[1].slice(-4)).toEqual(['BGH', 'Provisorio (lo genera GoMarket)', 'No', 'Nada: listo para enviar'])
     expect(filas[2].slice(-4)).toEqual([null, '7791234567898', 'Sí', 'marca'])
     expect(filas[3].slice(-4)).toEqual([null, null, null, null])
   })

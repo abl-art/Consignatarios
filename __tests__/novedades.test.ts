@@ -74,9 +74,9 @@ describe('parseNovedades', () => {
   })
 
   it('trunca campos largos', () => {
-    const r = parseNovedades({ titulo: 'x'.repeat(500), detalle: 'y'.repeat(5000) })
+    const r = parseNovedades({ titulo: 'x'.repeat(500), detalle: 'y'.repeat(25000) })
     if (!r.ok) throw new Error('debió aceptar')
     expect(r.novedades[0].titulo).toHaveLength(300)
-    expect(r.novedades[0].detalle).toHaveLength(2000)
+    expect(r.novedades[0].detalle).toHaveLength(20000)
   })
 })

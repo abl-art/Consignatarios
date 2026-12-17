@@ -1,8 +1,8 @@
 // Catálogo de productos de GOmarket (commerce_products/commerce_skus de la
-// réplica de GOcelular) → compras_productos del gestor. El alta de productos
-// vive en el admin de GOmarket (no hay endpoint externo de alta, verificado
-// 22 sep 2026: solo existe /commerce/v1/purchases); el gestor los sincroniza
-// solo, igual que los Kits de Seguridad, para no cargar nada dos veces.
+// réplica de GOcelular) → compras_productos del gestor. El alta se hace en el
+// admin de GOmarket o desde Compras > Importar (endpoint de altas, dic 2026:
+// lib/altas-webhook.ts); el gestor los sincroniza solo, igual que los Kits de
+// Seguridad, para no cargar nada dos veces.
 
 export interface SkuGomarket {
   sku: string
@@ -81,7 +81,8 @@ export function planSyncGomarket(
 
 export function nombreSkuGomarket(productName: string, variantName: string | null): string {
   const variante = variantName?.trim()
-  return variante && !productName.toLowerCase().includes(variante.toLowerCase())
+  // «Único» es lo que manda el alta cuando el producto no tiene variantes: no es parte del nombre
+  return variante && !/^[uú]nic[oa]$/i.test(variante) && !productName.toLowerCase().includes(variante.toLowerCase())
     ? `${productName} ${variante}`
     : productName
 }
