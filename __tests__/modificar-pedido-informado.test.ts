@@ -9,7 +9,7 @@ vi.mock('@/lib/supabase/admin', () => ({
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { eliminarPedido, modificarItemsPedido, type Pedido } from '@/lib/actions/compras'
+import { eliminarPedido, modificarItemsPedido, setItemCotejado, type Pedido } from '@/lib/actions/compras'
 
 const item = (codigo: string, cantidad: number) => ({ productoCodigo: codigo, cantidad, precio: 1 }) as Pedido['items'][number]
 const guardado = (gocelular?: Pedido['gocelular']) =>
@@ -54,5 +54,46 @@ describe('eliminarPedido', () => {
     guardado(estado ? { estado } : undefined)
     expect(await eliminarPedido('NP-1')).toEqual({ ok: true })
     expect(borrar).toHaveBeenCalledWith('key', 'pedido_NP-1')
+  })
+})
+
+// Tilde de control "cotejado contra la factura": es solo una marca de proceso,
+// no bloquea nada y se puede marcar aunque el pedido ya esté informado.
+describe('setItemCotejado', () => {
+  const conCotejados = (cotejados?: string[], gocelular?: Pedido['gocelular']) =>
+    single.mockResolvedValue({ data: { value: JSON.stringify({
+      id: 'NP-1', gocelular, cotejados,
+      items: [{ productoId: 'p1', cantidad: 40, precio: 1 }, { productoId: 'p2', cantidad: 50, precio: 1 }],
+    }) } })
+  const escrito = () => JSON.parse(upsert.mock.calls[0][0].value) as Pedido
+
+  it('marca un item sin tocar el resto del pedido', async () => {
+    conCotejados(['p1'])
+    expect(await setItemCotejado('NP-1', 'p2', true)).toEqual({ ok: true })
+    expect(escrito().cotejados).toEqual(['p1', 'p2'])
+    expect(escrito().items).toHaveLength(2)
+  })
+
+  it('desmarca y no duplica', async () => {
+    conCotejados(['p1', 'p2'])
+    await setItemCotejado('NP-1', 'p1', false)
+    expect(escrito().cotejados).toEqual(['p2'])
+    upsert.mockClear()
+    await setItemCotejado('NP-1', 'p2', true)
+    expect(escrito().cotejados).toEqual(['p1', 'p2'])
+  })
+
+  it('funciona con el pedido ya informado', async () => {
+    conCotejados(undefined, { estado: 'informado' })
+    expect(await setItemCotejado('NP-1', 'p1', true)).toEqual({ ok: true })
+    expect(escrito().cotejados).toEqual(['p1'])
+  })
+
+  it('al modificar cantidades se pierde el tilde de los items que cambiaron', async () => {
+    conCotejados(['p1', 'p2'])
+    await modificarItemsPedido('NP-1', [
+      { productoId: 'p1', cantidad: 40, precio: 1 }, { productoId: 'p2', cantidad: 30, precio: 1 },
+    ] as Pedido['items'])
+    expect(escrito().cotejados).toEqual(['p1'])
   })
 })

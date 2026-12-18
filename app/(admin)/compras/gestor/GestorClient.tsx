@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { formatearMoneda } from '@/lib/utils'
 import { guardarPedido, actualizarEstadoPedido, actualizarFechaPedido,
-  actualizarDestinoPedido, eliminarPedido, marcarEntregado, marcarIngresoStock, subirImeiPedido, modificarItemsPedido, subirFacturaPedido, eliminarFacturaPedido, getFacturaPedidoUrl, setCargaSimple } from '@/lib/actions/compras'
+  actualizarDestinoPedido, eliminarPedido, marcarEntregado, marcarIngresoStock, subirImeiPedido, modificarItemsPedido, subirFacturaPedido, eliminarFacturaPedido, getFacturaPedidoUrl, setCargaSimple, setItemCotejado } from '@/lib/actions/compras'
 import { fechaAIso, isoAFecha, filtrarNotas } from '@/lib/notas-pedido-filtros'
 import { enviarPedidoEmail } from '@/lib/actions/enviar-email'
 import { ingresoSinRespaldo } from '@/lib/ingreso-stock'
@@ -87,6 +87,7 @@ interface PedidoGuardado {
   facturas?: { path: string; nombre: string; subidaAt: string }[]
   cargaSimple?: boolean
   cargaSimpleAt?: string
+  cotejados?: string[]
   destino?: Destino
   plataforma?: Plataforma
   gocelular?: {
@@ -591,6 +592,12 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
   const [cargaSimples, setCargaSimples] = useState<Record<string, boolean>>(() => {
     const map: Record<string, boolean> = {}
     pedidosGuardados.forEach(p => { if (p.cargaSimple) map[p.id] = true })
+    return map
+  })
+  // Items cotejados contra la factura (optimista, mismo criterio que CS)
+  const [cotejados, setCotejados] = useState<Record<string, string[]>>(() => {
+    const map: Record<string, string[]> = {}
+    pedidosGuardados.forEach(p => { if (p.cotejados?.length) map[p.id] = p.cotejados })
     return map
   })
   const [editingPedidoId, setEditingPedidoId] = useState<string | null>(null)
@@ -1531,6 +1538,15 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                                 <table className="w-full text-xs">
                                   <thead>
                                     <tr className="border-b border-gray-200">
+                                      <th
+                                        className="w-9 py-1.5 text-left text-[10px] font-normal tabular-nums text-gray-400"
+                                        title="Items cotejados contra la factura (solo control, no bloquea nada)"
+                                      >
+                                        {(() => {
+                                          const n = p.items.filter(i => (cotejados[p.id] ?? []).includes(i.productoId)).length
+                                          return n > 0 ? <span className={n === p.items.length ? 'text-emerald-600' : ''}>{n}/{p.items.length}</span> : null
+                                        })()}
+                                      </th>
                                       <th className="text-left py-1.5 font-medium text-gray-500">Codigo</th>
                                       <th className="text-left py-1.5 font-medium text-gray-500">Producto</th>
                                       <th className="text-center py-1.5 font-medium text-gray-500">Cant.</th>
@@ -1541,6 +1557,25 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                                   <tbody>
                                     {p.items.map((item, idx) => (
                                       <tr key={idx} className="border-b border-gray-100">
+                                        <td className="py-1.5">
+                                          <input
+                                            type="checkbox"
+                                            checked={(cotejados[p.id] ?? []).includes(item.productoId)}
+                                            title="Cotejado con la factura"
+                                            aria-label={`Cotejado con la factura: ${item.productoNombre}`}
+                                            className="block w-3 h-3 accent-emerald-600 cursor-pointer opacity-40 hover:opacity-100 checked:opacity-100 transition-opacity"
+                                            onClick={(e) => e.stopPropagation()}
+                                            onChange={async (e) => {
+                                              const valor = e.target.checked
+                                              setCotejados(prev => {
+                                                const resto = (prev[p.id] ?? []).filter(k => k !== item.productoId)
+                                                return { ...prev, [p.id]: valor ? [...resto, item.productoId] : resto }
+                                              })
+                                              const r = await setItemCotejado(p.id, item.productoId, valor)
+                                              if ('error' in r) alert(r.error)
+                                            }}
+                                          />
+                                        </td>
                                         <td className="py-1.5 text-gray-500 font-mono text-[11px]">{item.productoCodigo || '-'}</td>
                                         <td className="py-1.5 text-gray-800">{item.productoNombre}</td>
                                         <td className="py-1.5 text-center text-gray-600">{item.cantidad}</td>
@@ -1550,9 +1585,9 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                                     ))}
                                   </tbody>
                                   <tfoot>
-                                    <tr><td colSpan={4} className="pt-2 text-right text-gray-500">Neto:</td><td className="pt-2 text-right text-gray-700">{formatearMoneda(totalNeto)}</td></tr>
-                                    <tr><td colSpan={4} className="text-right text-gray-400">IVA 21%:</td><td className="text-right text-gray-400">{formatearMoneda(totalNeto * 0.21)}</td></tr>
-                                    <tr><td colSpan={4} className="text-right font-bold text-blue-700">Total:</td><td className="text-right font-bold text-blue-700">{formatearMoneda(totalConIva)}</td></tr>
+                                    <tr><td colSpan={5} className="pt-2 text-right text-gray-500">Neto:</td><td className="pt-2 text-right text-gray-700">{formatearMoneda(totalNeto)}</td></tr>
+                                    <tr><td colSpan={5} className="text-right text-gray-400">IVA 21%:</td><td className="text-right text-gray-400">{formatearMoneda(totalNeto * 0.21)}</td></tr>
+                                    <tr><td colSpan={5} className="text-right font-bold text-blue-700">Total:</td><td className="text-right font-bold text-blue-700">{formatearMoneda(totalConIva)}</td></tr>
                                   </tfoot>
                                 </table>
                                 {p.enviadoPor && <p className="text-xs text-gray-400 mt-2">Enviado por {p.enviadoPor}</p>}
