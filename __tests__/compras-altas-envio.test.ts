@@ -3,12 +3,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { crearSupabaseFalso, UNICAS_IMPORTAR } from './helpers/supabase-falso'
 
-const { falso, catalogo, permisos } = vi.hoisted(() => ({
+const { falso, catalogo, permisos, mails } = vi.hoisted(() => ({
+  mails: { enviados: [] as { para: string; asunto: string; texto: string }[], falla: false },
   falso: { actual: null as unknown as ReturnType<typeof crearSupabaseFalso> },
   catalogo: { gomarket: [] as string[], addons: [] as string[], falla: false },
   permisos: { ok: true },
 }))
 vi.mock('next/cache', () => ({ revalidatePath: () => {} }))
+vi.mock('@/lib/mailer', () => ({
+  enviarMail: async (m: { para: string; asunto: string; texto: string }) => { if (mails.falla) return { ok: false, error: 'smtp' }; mails.enviados.push(m); return { ok: true } },
+}))
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => falso.actual.cliente }))
 vi.mock('@/lib/permisos-server', () => ({
   getUsuarioActual: async () => ({ email: 'prueba@ejemplo.com' }),
@@ -53,6 +57,8 @@ beforeEach(() => {
   permisos.ok = true
   envios = []
   respuestas = []
+  mails.enviados = []
+  mails.falla = false
   falso.actual.db.compras_altas = [alta(A, 'HDR280'), alta(B, 'FLOR5536')]
   vi.stubEnv('GOMARKET_WEBHOOK_SECRET', 's-gm')
   vi.stubEnv('GOCELULAR_WEBHOOK_SECRET', 's-gc')
@@ -137,6 +143,34 @@ describe('procesarAltas', () => {
     expect(envios[1].body.mode).toBe('apply')
     expect(envios[1].body.batch_reference).toBe(envios[0].body.batch_reference)
     expect([de(A).estado, de(B).estado]).toEqual(['confirmada', 'confirmada'])
+  })
+  it('al dar de alta en GoMarket le carga a Yami la tarea urgente de publicación, con el nombre completo', async () => {
+    de(A).datos.nombre = 'Heladera a ' + 'x'.repeat(70)
+    await procesarAltas('gomarket', 'probar', [ed(A), ed(B)])
+    expect(falso.actual.db.backlog_operaciones ?? []).toHaveLength(0)
+    const r = await procesarAltas('gomarket', 'aplicar', [ed(A, { nombre: ('Heladera a ' + 'x'.repeat(70)).slice(0, 53) }), ed(B, { marca: 'Atma' })])
+    expect(r.mensaje).toMatch(/Yami ya tiene la tarea/)
+    const [t] = falso.actual.db.backlog_operaciones as { titulo: string; detalle: string; prioridad: string }[]
+    expect(falso.actual.db.backlog_operaciones).toHaveLength(1)
+    expect(t).toMatchObject({ titulo: 'Tenés una nueva publicación para crear en GoMarket', prioridad: 'urgente' })
+    expect(t.detalle).toContain('1. FLOR5536 | Heladera b | Atma')
+    expect(t.detalle).toContain(`2. HDR280 | Heladera a ${'x'.repeat(70)} | Drean`)
+    expect(mails.enviados[0].asunto).toContain('URGENTE')
+  })
+  it('sin alta no hay tarea; si la tarea falla, el alta vale igual', async () => {
+    respuestas = [json(400, { code: 'categoria_sin_perfil', errors: [] })]
+    await procesarAltas('gomarket', 'aplicar', [ed(A)])
+    expect(falso.actual.db.backlog_operaciones ?? []).toHaveLength(0)
+    mails.falla = true
+    const r = await procesarAltas('gomarket', 'aplicar', [ed(A)])
+    expect(r.ok).toBe(true)
+    expect(r.mensaje).toMatch(/falló el mail/)
+    expect(de(A).estado).toBe('confirmada')
+  })
+  it('un alta de GoCelular no carga tarea de publicación', async () => {
+    falso.actual.db.compras_altas = [alta(K, 'KS-1', { tipo: 'kit', categoria_id: null }, { plataforma: 'gocelular' })]
+    expect((await procesarAltas('gocelular', 'aplicar', [ed(K)])).ok).toBe(true)
+    expect(falso.actual.db.backlog_operaciones ?? []).toHaveLength(0)
   })
   it('corta un nombre largo para que variante + nombre entren en 60', async () => {
     expect((await procesarAltas('gomarket', 'probar', [ed(A, { nombre: 'x'.repeat(80) })])).ok).toBe(true)

@@ -12,6 +12,8 @@ import { enviarAltas, esApagado, type ModoAlta, type PlataformaAlta } from '@/li
 import { esTablaFaltante, esUuid } from '@/lib/compras-import/carga'
 import { confirmarAltasExistentes } from '@/lib/compras-import/conciliar-altas'
 import { leerTodo } from '@/lib/compras-import/leer-todo'
+import { crearTareaYAvisar } from '@/lib/backlog-server'
+import { tareaPublicaciones } from '@/lib/backlog-operaciones'
 import {
   MAX_LINEAS_LOTE, hashLineas, lineaAddon, lineaGomarket, prepararAltaAddon, prepararAltaGomarket, referenciaLote, skuValido, traducirRespuesta,
   type EnvioAlta, type ResultadoLinea,
@@ -236,9 +238,23 @@ export async function procesarAltas(plataforma: PlataformaAlta, modo: ModoAlta, 
   }
   revalidatePath('/compras/importar')
   if (!res.ok) return falla(dudoso ? `${t.mensaje} No sabemos si se crearon: volvé a apretar «Dar de alta», no se duplica nada.` : t.mensaje, t.lineas)
+  // Lo creado en GoMarket hay que publicarlo: se le carga la tarea a Yami. Si falla, el alta vale igual.
+  let aviso = ''
+  if (plataforma === 'gomarket') {
+    // El nombre completo de la lista, salvo que lo hayan corregido en el panel (lo enviado va cortado para Andreani)
+    const completo = (a: AltaRow, enviado: string) => {
+      const lista = typeof a.datos?.nombre === 'string' ? a.datos.nombre.replace(/\s+/g, ' ').trim() : ''
+      return lista.toLowerCase().startsWith(enviado.toLowerCase()) ? lista : enviado
+    }
+    const tarea = tareaPublicaciones(altas.map((a, i) => ({ sku: a.sku, nombre: completo(a, envios[i].nombre), marca: envios[i].marca ?? '' })))
+    const r = await crearTareaYAvisar(tarea.titulo, tarea.detalle, tarea.prioridad).catch(() => ({ error: 'error' } as { ok?: true; mailError?: string; error?: string }))
+    aviso = r.error
+      ? ' No se pudo cargar la tarea de publicación en el Backlog de Operaciones: cargala a mano.'
+      : r.mailError ? ' La tarea de publicación quedó en el Backlog de Operaciones, pero falló el mail a Yami.' : ' Yami ya tiene la tarea de publicación en el Backlog de Operaciones.'
+  }
   return {
     ok: true,
     lineas: t.lineas,
-    mensaje: `${ids.length === 1 ? 'Se dio de alta 1 producto' : `Se dieron de alta ${ids.length} productos`}.${guardado ? '' : ' No se pudo anotar en 360: se corrige solo al volver a abrir la pantalla.'}`,
+    mensaje: `${ids.length === 1 ? 'Se dio de alta 1 producto' : `Se dieron de alta ${ids.length} productos`}.${guardado ? '' : ' No se pudo anotar en 360: se corrige solo al volver a abrir la pantalla.'}${aviso}`,
   }
 }
