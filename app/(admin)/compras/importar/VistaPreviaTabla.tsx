@@ -39,6 +39,7 @@ import {
 } from '@/lib/compras-import/confirmacion'
 import { filasAplicarIgual, planCostos } from '@/lib/compras-import/costos'
 import PanelConfirmar from './PanelConfirmar'
+import { desajustesDestino, type DatosDestino, type DestinoNota } from '@/lib/compras-import/destino-nota'
 import {
   etiquetaDestino,
   propuestasReglaCategoria,
@@ -246,6 +247,8 @@ export interface PropsConfirmar {
   setUi: (f: (u: Record<number, DecisionUI>) => Record<number, DecisionUI>) => void
   onActualizar: () => void
   onConfirmada: () => void
+  /** Último destino del proveedor y perfiles de GoMarket; null = no se pudieron leer */
+  destino: DatosDestino | null
 }
 
 export default function VistaPreviaTabla({
@@ -267,6 +270,8 @@ export default function VistaPreviaTabla({
   const [confirmando, setConfirmando] = useState(false)
   const [resultadoConf, setResultadoConf] = useState<ResultadoConfirmacion | null>(null)
   const [errorConf, setErrorConf] = useState<ErrorConfirmacion | null>(null)
+  // A qué depósito va la nota: se propone el último del proveedor, pero se elige siempre
+  const [destino, setDestino] = useState<DestinoNota | ''>(confirmar.destino?.ultimo ?? '')
   const soloLectura = confirmando || resultadoConf !== null
   const [estado, setEstado] = useState<FiltroEstado>(null)
   const [busqueda, setBusqueda] = useState('')
@@ -347,9 +352,23 @@ export default function VistaPreviaTabla({
     setUi(u => ({ ...u, [fila]: { ...(u[fila] ?? DECISION_VACIA), ...p } }))
   }
 
+  // Solo hay nota de pedido si alguna fila lleva cantidad
+  const conCantidad = useMemo(() => plan.filas.filter(f => (f.cantidad ?? 0) > 0), [plan.filas])
+  const hayNota = conCantidad.length > 0
+  const avisosDestino = useMemo(() => {
+    if (!hayNota || !destino || !confirmar.destino) return []
+    const altas = new Map(plan.altas.map(a => [a.sku, a]))
+    return desajustesDestino(
+      destino,
+      conCantidad.flatMap(f => (f.sku ? [{ sku: f.sku, nombre: altas.get(f.sku)?.nombre ?? null, categoriaId: altas.get(f.sku)?.plataforma === 'gomarket' ? altas.get(f.sku)?.categoriaId ?? null : null }] : [])),
+      confirmar.destino,
+    )
+  }, [hayNota, destino, confirmar.destino, plan.altas, conCantidad])
+
   async function confirmarLista() {
     if (!plan.puedeConfirmar || erroresUI.length || confirmar.desactualizada) return
-    const input = { ...confirmar.cuerpo, archivoNombre: confirmar.archivoNombre, perfilId: confirmar.perfilId, decisiones, huellaVista: huellaVista(filasVista, conCostos ? vista.modelos : undefined) }
+    if (hayNota && !destino) return
+    const input = { ...confirmar.cuerpo, ...(hayNota && destino ? { destino } : {}), archivoNombre: confirmar.archivoNombre, perfilId: confirmar.perfilId, decisiones, huellaVista: huellaVista(filasVista, conCostos ? vista.modelos : undefined) }
     const tam = errorTamanoVistaPrevia(input)
     if (tam) { setErrorConf({ error: tam }); return }
     setConfirmando(true)
@@ -661,6 +680,7 @@ export default function VistaPreviaTabla({
         resultado={resultadoConf}
         error={errorConf}
         onConfirmar={confirmarLista}
+        destino={hayNota ? { valor: destino, onCambio: d => { setErrorConf(null); setDestino(d) }, propuesto: confirmar.destino?.ultimo ?? null, avisos: avisosDestino, proveedorNombre } : null}
         onActualizar={confirmar.onActualizar}
       />
     </section>

@@ -534,6 +534,13 @@ describe('confirmarImportacion: nota en borrador en el Gestor (paso 5)', () => {
     f.updated_at = '2026-12-13T05:00:00.000Z'
   }
 
+  it('la nota sale con el destino elegido al confirmar; uno inválido no escribe nada', async () => {
+    expect(await confirmar([d(2, { cantidad: 10 })], { destino: 'sotano' })).toEqual({ error: 'Destino inválido' })
+    expect(pedidos()).toHaveLength(0)
+    const r = await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 })], { destino: 'local' })
+    expect(r).toMatchObject({ ok: true })
+    expect(pedidos().map(p => p.destino)).toEqual(['local', 'local'])
+  })
   it('con cantidades: un borrador por plataforma con la forma del Gestor; el kit sin producto queda afuera y se avisa', async () => {
     const r = await confirmar([d(2, { cantidad: 10 }), d(4, { cantidad: 2 }), d(5, { cantidad: 3 }), d(3, { tildada: true })])
     expect(r).toMatchObject({ ok: true, repetida: false })

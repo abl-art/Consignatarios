@@ -309,6 +309,19 @@ export async function actualizarFechaPedido(pedidoId: string, fecha: string) {
   return guardarPedido(pedido)
 }
 
+// Cambia SOLO el destino de la nota. Una vez informada a GOcelular/GOmarket ya
+// no: la compra existe del otro lado con el destino viejo.
+export async function actualizarDestinoPedido(pedidoId: string, destino: string) {
+  if (destino !== 'andreani_wh' && destino !== 'andreani_wh2' && destino !== 'local') return { error: 'Destino inválido' }
+  const supabase = createAdminClient()
+  const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()
+  if (!data) return { error: 'Pedido no encontrado' }
+  const pedido = JSON.parse(data.value) as Pedido
+  if (pedido.gocelular?.estado === 'informado') return { error: 'El pedido ya fue informado: el destino no se puede cambiar' }
+  pedido.destino = destino
+  return guardarPedido(pedido)
+}
+
 export async function modificarItemsPedido(pedidoId: string, items: Pedido['items']) {
   const supabase = createAdminClient()
   const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()
