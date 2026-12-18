@@ -4,7 +4,8 @@ import React, { useState, useMemo, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { formatearMoneda } from '@/lib/utils'
-import { guardarPedido, actualizarEstadoPedido, actualizarFechaPedido, eliminarPedido, marcarEntregado, marcarIngresoStock, subirImeiPedido, modificarItemsPedido, subirFacturaPedido, eliminarFacturaPedido, getFacturaPedidoUrl, setCargaSimple } from '@/lib/actions/compras'
+import { guardarPedido, actualizarEstadoPedido, actualizarFechaPedido,
+  actualizarDestinoPedido, eliminarPedido, marcarEntregado, marcarIngresoStock, subirImeiPedido, modificarItemsPedido, subirFacturaPedido, eliminarFacturaPedido, getFacturaPedidoUrl, setCargaSimple } from '@/lib/actions/compras'
 import { fechaAIso, isoAFecha, filtrarNotas } from '@/lib/notas-pedido-filtros'
 import { enviarPedidoEmail } from '@/lib/actions/enviar-email'
 import { ingresoSinRespaldo } from '@/lib/ingreso-stock'
@@ -634,6 +635,16 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
     actualizarFechaPedido(nota.id, fecha)
   }
 
+  async function cambiarDestinoNota(nota: NotaPedido, destino: Destino) {
+    const anterior = nota.destino
+    setNotas(prev => prev.map(n => (n.id === nota.id ? { ...n, destino } : n)))
+    const r = await actualizarDestinoPedido(nota.id, destino)
+    if (r && 'error' in r && r.error) {
+      setNotas(prev => prev.map(n => (n.id === nota.id ? { ...n, destino: anterior } : n)))
+      alert(r.error)
+    }
+  }
+
   const tabs = [
     { key: 'catalogo' as Tab, label: 'Catalogo' },
     { key: 'pedido' as Tab, label: `Mi Pedido (${cart.length})` },
@@ -1039,7 +1050,23 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                             title="Editar la fecha de la nota"
                           />
                           <span>| ID: {nota.id}</span>
-                          {nota.destino && <span>| Destino: {DESTINO_LABEL[nota.destino]}</span>}
+                          {nota.estado !== 'enviado' ? (
+                            <label className="flex items-center gap-1">
+                              | Destino:
+                              <select
+                                value={nota.destino ?? 'andreani_wh'}
+                                onChange={e => cambiarDestinoNota(nota, e.target.value as Destino)}
+                                className="px-1.5 py-0.5 border border-gray-200 rounded text-xs text-gray-700 bg-white hover:border-gray-400"
+                                title="A qué depósito va la mercadería"
+                              >
+                                <option value="andreani_wh">Warehouse Andreani</option>
+                                <option value="andreani_wh2">Warehouse Andreani 2 (voluminosos)</option>
+                                <option value="local">Local</option>
+                              </select>
+                            </label>
+                          ) : (
+                            nota.destino && <span>| Destino: {DESTINO_LABEL[nota.destino]}</span>
+                          )}
                         </p>
                       </div>
                       <div className="flex items-center gap-3">
@@ -1079,7 +1106,7 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                               <td className="py-2 text-gray-500 font-mono text-xs">{item.producto.codigo || '-'}</td>
                               <td className="py-2 text-gray-900">{item.producto.nombre}</td>
                               <td className="py-2 text-center">
-                                {nota.estado === 'borrador' ? (
+                                {nota.estado !== 'enviado' ? (
                                   <input
                                     type="number"
                                     min="1"

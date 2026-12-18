@@ -497,6 +497,7 @@ export default function ImportarClient({ proveedores }: { proveedores: Proveedor
                     setUi: setDecisionesUI,
                     onActualizar: actualizarVista,
                     onConfirmada: () => setRecargaHistorial(n => n + 1),
+                    destino: contexto?.destino ?? null,
                   }}
                 />
               ) : null}

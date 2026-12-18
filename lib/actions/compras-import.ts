@@ -65,6 +65,8 @@ import type { MapeoColumnas } from '@/lib/compras-import/lectura'
 import type { FilaAnterior, ImportPerfilRow } from '@/lib/compras-import/tipos'
 import type { CategoriaGomarket, Grupo, ReglaClasif } from '@/lib/compras-import/clasificacion'
 import { leerTodo, type ErrorDb } from '@/lib/compras-import/leer-todo'
+import { getPool } from '@/lib/db-pool'
+import { depositoDePerfil, esDestinoNota, ultimoDestino, type DatosDestino, type DestinoNota } from '@/lib/compras-import/destino-nota'
 import { escribirBorradores, plazoPorDefecto, type FilaParaNota, type ResultadoBorradores } from '@/lib/compras-import/borrador-gestor'
 import { filasDeCorreccion, filaReglaCategoria, validarCorreccion, validarReglaCategoria, type FilaRegla } from '@/lib/compras-import/correccion'
 
@@ -158,6 +160,35 @@ export interface ContextoProveedor {
   cotizacionAnterior: { valor: number; fecha: string } | null
   /** Aviso "faltan crear las tablas de importación" (null si existen) */
   avisoTablas: string | null
+  /** Para elegir a qué depósito va la nota de pedido */
+  destino: DatosDestino
+}
+
+/** Último destino del proveedor y dónde cuenta el stock GoMarket. Si algo no se puede leer, queda vacío: es solo ayuda. */
+async function leerDatosDestino(supabase: Admin, proveedorId: string): Promise<DatosDestino> {
+  const out: DatosDestino = { ultimo: null, porSku: {}, porCategoria: {} }
+  try {
+    const r = await supabase.from('flujo_config').select('value').like('key', 'pedido_NP-%').like('value', `%"proveedorId":"${proveedorId}"%`).order('updated_at', { ascending: false }).limit(30)
+    const pedidos = ((r.data ?? []) as { value: string }[]).flatMap(f => {
+      try { const p = JSON.parse(f.value) as { id?: unknown; destino?: unknown; proveedorId?: unknown }; return p.proveedorId === proveedorId ? [p] : [] } catch { return [] }
+    })
+    out.ultimo = ultimoDestino(pedidos)
+  } catch (e) {
+    console.error('[compras-import] último destino:', e instanceof Error ? e.message : 'error')
+  }
+  const pool = getPool()
+  if (!pool) return out
+  try {
+    const [skus, cats] = await Promise.all([
+      pool.query<{ sku: string; kind: string }>('SELECT s.sku, f.kind FROM commerce_skus s JOIN commerce_fulfillment_profiles f ON f.id = s.fulfillment_profile_id WHERE s.is_active = true AND s.sku IS NOT NULL'),
+      pool.query<{ id: string; kind: string }>('SELECT c.id, f.kind FROM commerce_categories c JOIN commerce_fulfillment_profiles f ON f.id = c.suggested_fulfillment_profile_id'),
+    ])
+    for (const r of skus.rows) { const d = depositoDePerfil(r.kind); if (d) out.porSku[r.sku.trim().toUpperCase()] = d }
+    for (const r of cats.rows) { const d = depositoDePerfil(r.kind); if (d) out.porCategoria[r.id] = d }
+  } catch (e) {
+    console.error('[compras-import] perfiles GoMarket:', e instanceof Error ? e.message : 'error')
+  }
+  return out
 }
 
 async function leerFilasAnteriores(supabase: Admin, proveedorId: string, faltantes: Set<string>): Promise<FilaAnterior[]> {
@@ -223,6 +254,7 @@ export async function getContextoProveedor(proveedorId: string): Promise<Context
       perfiles,
       cotizacionAnterior: cotizacionAnterior(anteriores),
       avisoTablas: faltantes.size ? AVISO_TABLAS_FALTANTES : null,
+      destino: await leerDatosDestino(supabase, proveedorId),
     }
   } catch (e) {
     console.error('[compras-import] contexto proveedor:', e instanceof Error ? e.message : 'error')
@@ -673,6 +705,7 @@ async function borradoresDeRepetida(
   proveedorId: string,
   huella: string,
   maxFilas: number,
+  destino: DestinoNota | null,
 ): Promise<{ borradores: ResultadoBorradores | null; avisos: string[] }> {
   const contadores = (imp.contadores ?? {}) as Record<string, unknown>
   // Ya dejó su borrador (marca del paso 9): no se vuelve a escribir. Si esa nota
@@ -706,7 +739,7 @@ async function borradoresDeRepetida(
       filas = leidas.data
     }
     const r = await escribirBorradores(supabase, {
-      proveedorId, huellaLista: huella, creadaAt: imp.created_at, ahora: new Date().toISOString(), plazoPerfil: null, filas, decisiones,
+      proveedorId, huellaLista: huella, creadaAt: imp.created_at, ahora: new Date().toISOString(), plazoPerfil: null, filas, decisiones, destino,
     })
     if (r.error) {
       console.error('[compras-import] borrador (repetida):', r.error.message ?? 'error')
@@ -823,6 +856,10 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
   const v = validarConfirmar(input)
   if (!v.ok) return { error: v.error }
   const { e, decisiones } = v
+  // A qué depósito va la nota: lo elige quien confirma (no entra en la huella de la lista)
+  const destinoPedido = (input as Record<string, unknown>).destino
+  if (destinoPedido !== undefined && destinoPedido !== null && !esDestinoNota(destinoPedido)) return { error: 'Destino inválido' }
+  const destino: DestinoNota | null = esDestinoNota(destinoPedido) ? destinoPedido : null
   if (e.perfil.moneda === 'USD' && e.cotizacion === null) return { error: 'Cargá la cotización del dólar: la lista es en dólares' }
   const supabase = createAdminClient()
   const conCostos = costosHabilitados(process.env.COMPRAS_IMPORT_APLICAR_COSTOS)
@@ -849,7 +886,7 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
       }
     }
     const eleccion = elegirImportacion(previas.data, idExacto)
-    if (eleccion.tipo === 'repetida') return repetida(eleccion.importacion, await borradoresDeRepetida(supabase, eleccion.importacion, previas.data, e.proveedorId, huella, e.filas.length))
+    if (eleccion.tipo === 'repetida') return repetida(eleccion.importacion, await borradoresDeRepetida(supabase, eleccion.importacion, previas.data, e.proveedorId, huella, e.filas.length, destino))
     if (eleccion.tipo === 'anulada') return { error: 'Esta importación fue anulada: no se puede volver a confirmar.' }
     const importacionId = eleccion.id
 
@@ -1121,7 +1158,7 @@ export async function confirmarImportacion(input: unknown): Promise<ResultadoCon
       const creada = await supabase.from('compras_importaciones').select('created_at').eq('id', importacionId).maybeSingle()
       const r = await escribirBorradores(supabase, {
         proveedorId: e.proveedorId, huellaLista: huella, creadaAt: (creada.data as { created_at?: string } | null)?.created_at ?? ahora, ahora,
-        plazoPerfil: (perfil.data as { plazo_default?: string | null } | null)?.plazo_default ?? null, filas, decisiones,
+        plazoPerfil: (perfil.data as { plazo_default?: string | null } | null)?.plazo_default ?? null, filas, decisiones, destino,
       })
       if (r.error) {
         console.error('[compras-import] borrador:', r.error.message ?? 'error')

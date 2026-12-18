@@ -20,6 +20,7 @@
 //   - Sin transacciones: el borrador se pisa solo si nadie lo cambió desde que
 //     se leyó (updated_at); si cambió, se relee una vez.
 
+import type { DestinoNota } from '@/lib/compras-import/destino-nota'
 import type { createAdminClient } from '@/lib/supabase/admin'
 import type { Pedido } from '@/lib/actions/compras'
 import { uuidDe } from './escritura'
@@ -176,6 +177,8 @@ export function armarPedido(x: {
   plazos: Map<string, string | null>
   plazoDefecto: string
   base?: Pedido
+  /** Elegido al confirmar; sin elegir se conserva el del borrador */
+  destino?: DestinoNota | null
 }): Pedido {
   const p = x.proveedor
   const items = x.items.map(i => ({
@@ -190,7 +193,7 @@ export function armarPedido(x: {
     estado: 'borrador',
     categoria: x.base?.categoria ?? (x.items.find(i => i.categoria)?.categoria || 'Celulares'),
     fecha: x.base?.fecha ?? x.fecha,
-    destino: x.base?.destino ?? 'andreani_wh',
+    destino: x.destino ?? x.base?.destino ?? 'andreani_wh',
     plataforma: x.plataforma,
   }
   return pedido
@@ -199,7 +202,7 @@ export function armarPedido(x: {
 /** Lo que importa comparar de un pedido para saber si ya está al día */
 function firma(p: Pedido): string {
   return JSON.stringify([
-    p.proveedorId, p.estado, p.plataforma ?? 'gocelular',
+    p.proveedorId, p.estado, p.plataforma ?? 'gocelular', p.destino ?? 'andreani_wh',
     p.items.map(i => [i.productoId, i.productoNombre, i.productoCodigo, i.precio, i.plazo, i.cantidad]),
   ])
 }
@@ -268,6 +271,8 @@ export async function escribirBorradores(
     plazoPerfil: string | null
     filas: FilaParaNota[]
     decisiones: { fila: number; cantidad: number | null }[]
+    /** A qué depósito va la mercadería (lo elige quien confirma) */
+    destino?: DestinoNota | null
   },
 ): Promise<{ data: ResultadoBorradores | null; error: { message?: string } | null }> {
   // 1. Productos de las filas con cantidad y plan
@@ -322,7 +327,7 @@ export async function escribirBorradores(
       }
 
       const pedido = armarPedido({
-        id: idPedidoBorrador(ms, clave, plataforma), fecha: fechaGestor(x.ahora), plataforma, proveedor, items, plazos, plazoDefecto, base: borrador?.pedido,
+        id: idPedidoBorrador(ms, clave, plataforma), fecha: fechaGestor(x.ahora), plataforma, proveedor, items, plazos, plazoDefecto, base: borrador?.pedido, destino: x.destino,
       })
       const tocado = (accion: BorradorTocado['accion']): BorradorTocado => ({ pedidoId: pedido.id, plataforma, items: items.length, unidades: unidadesDe(items), accion })
 

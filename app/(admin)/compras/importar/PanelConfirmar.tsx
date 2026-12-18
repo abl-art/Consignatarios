@@ -6,6 +6,7 @@ import type { ErrorConfirmacion, ResultadoConfirmacion } from '@/lib/actions/com
 import type { PlanConfirmacion } from '@/lib/compras-import/confirmacion'
 import { lineasBorradores, lineasCostos, lineasResumen } from '@/lib/compras-import/pantalla'
 import type { ResumenCostos } from '@/lib/compras-import/costos'
+import { DESTINOS_NOTA, type DestinoNota } from '@/lib/compras-import/destino-nota'
 
 function fechaHora(iso: string | null): string {
   if (!iso) return ''
@@ -28,6 +29,7 @@ export default function PanelConfirmar({
   error,
   onConfirmar,
   onActualizar,
+  destino,
 }: {
   plan: PlanConfirmacion
   /** Paso 3b: costos que se aplican al confirmar; null = flag apagado */
@@ -42,6 +44,8 @@ export default function PanelConfirmar({
   error: ErrorConfirmacion | null
   onConfirmar: () => void
   onActualizar: () => void
+  /** Depósito de la nota de pedido; null = esta confirmación no deja nota (ninguna fila con cantidad) */
+  destino: { valor: DestinoNota | ''; onCambio: (d: DestinoNota | '') => void; propuesto: DestinoNota | null; avisos: string[]; proveedorNombre: string } | null
 }) {
   const id = useId()
 
@@ -99,7 +103,8 @@ export default function PanelConfirmar({
     )
   }
 
-  const bloqueado = !plan.puedeConfirmar || erroresUI.length > 0 || !!deshabilitadoPor || confirmando
+  const faltaDestino = !!destino && !destino.valor
+  const bloqueado = !plan.puedeConfirmar || erroresUI.length > 0 || !!deshabilitadoPor || confirmando || faltaDestino
   return (
     <section aria-labelledby={`${id}-titulo`} className="bg-white rounded-xl border border-gray-200 p-4 md:p-6 space-y-3">
       <div>
@@ -172,6 +177,44 @@ export default function PanelConfirmar({
             >
               Actualizar vista previa
             </button>
+          )}
+        </div>
+      )}
+
+      {destino && (
+        <div className="space-y-2">
+          <div>
+            <label htmlFor={`${id}-destino`} className="block text-sm font-medium text-gray-900">¿A dónde va la mercadería?</label>
+            <select
+              id={`${id}-destino`}
+              value={destino.valor}
+              disabled={confirmando}
+              onChange={e => destino.onCambio(e.target.value as DestinoNota | '')}
+              aria-describedby={`${id}-destino-ayuda`}
+              className="mt-1 border border-gray-300 rounded-lg px-3 py-2 text-sm text-gray-900 bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+              <option value="">Elegí el depósito…</option>
+              {DESTINOS_NOTA.map(d => <option key={d.id} value={d.id}>{d.label}</option>)}
+            </select>
+            <p id={`${id}-destino-ayuda`} className="mt-1 text-xs text-gray-500">
+              {faltaDestino
+                ? 'Elegilo para poder confirmar: la nota de pedido sale con este destino.'
+                : destino.propuesto && destino.propuesto === destino.valor
+                  ? `Es el destino de la última nota de ${destino.proveedorNombre || 'este proveedor'}. Cambialo si esta compra va a otro lado.`
+                  : 'La nota de pedido sale con este destino. Después se puede cambiar en el Gestor.'}
+            </p>
+          </div>
+          {destino.avisos.length > 0 && (
+            <div role="status" className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-sm text-amber-900">
+              <p className="font-medium">
+                {destino.avisos.length === 1 ? 'Un producto no coincide' : `${destino.avisos.length} productos no coinciden`} con el destino elegido. Si no se corrige, la tienda no va a contar ese stock.
+              </p>
+              <ul className="mt-1 list-disc pl-5 text-xs space-y-0.5">
+                {destino.avisos.slice(0, 15).map(a => <li key={a}>{a}</li>)}
+                {destino.avisos.length > 15 && <li>y {destino.avisos.length - 15} más</li>}
+              </ul>
+              <p className="mt-1 text-xs">Podés confirmar igual: cambiá el destino, o corregí la configuración de esos productos en GoMarket antes de informar la compra.</p>
+            </div>
           )}
         </div>
       )}
