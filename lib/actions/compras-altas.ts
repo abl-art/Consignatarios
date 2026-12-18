@@ -237,6 +237,8 @@ export async function procesarAltas(plataforma: PlataformaAlta, modo: ModoAlta, 
     if (error) { guardado = false; console.error('[altas] guardar respuesta:', error.message) }
   }
   revalidatePath('/compras/importar')
+  // Con Andreani caído Pedro no escribe nada: queda enviada para repetir la misma referencia, sin sembrar la duda
+  if (!res.ok && res.body?.code === 'andreani_unavailable') return falla(t.mensaje, t.lineas)
   if (!res.ok) return falla(dudoso ? `${t.mensaje} No sabemos si se crearon: volvé a apretar «Dar de alta», no se duplica nada.` : t.mensaje, t.lineas)
   // Lo creado en GoMarket hay que publicarlo: se le carga la tarea a Yami. Si falla, el alta vale igual.
   let aviso = ''

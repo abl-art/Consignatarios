@@ -164,6 +164,7 @@ export function referenciaLote(
 const MENSAJES: Record<string, string> = {
   secret_no_configurado: 'Falta configurar la clave del webhook en 360.',
   unauthorized: 'GoCelular rechazó la firma del envío.',
+  andreani_unavailable: 'Andreani no está respondiendo, probá de nuevo en unos minutos. No se creó nada.',
   endpoint_disabled: 'GoCelular todavía no habilitó las altas reales. La prueba sí funciona.',
   integration_disabled: 'GoCelular todavía no habilitó las altas reales. La prueba sí funciona.',
   invalid_payload: 'GoCelular no aceptó el formato del envío.',
@@ -224,5 +225,7 @@ export function traducirRespuesta(ids: string[], ok: boolean, status: number, bo
   const base = !body?.code && (status === 0 || status >= 500)
     ? 'GoCelular no respondió.'
     : MENSAJES[body?.code ?? ''] ?? `GoCelular rechazó el envío (${body?.code ?? `HTTP ${status}`}).`
+  // El detalle técnico de la caída de Andreani no le sirve a quien opera
+  if (body?.code === 'andreani_unavailable') return { mensaje: base, lineas }
   return { mensaje: [base, ...new Set(generales)].join(' '), lineas }
 }
