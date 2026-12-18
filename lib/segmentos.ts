@@ -27,6 +27,7 @@
 import { getPool, getGocuotasPool, getSupabasePool } from '@/lib/db-pool'
 import { databricksQuery, dbNum } from '@/lib/databricks'
 import { CLIENT_IDS_PROPIOS, CLIENT_IDS_NUESTROS } from '@/lib/client-ids'
+import { fetchUsuariosGomarket, usuariosNuevos } from '@/lib/gomarket-usuarios'
 
 const BATCH_DATABRICKS = 5000
 const BATCH_UPSERT = 1000
@@ -169,7 +170,11 @@ export async function sincronizarSegmentos(): Promise<ResultadoSync> {
       GROUP BY 1
     `)
     const usuarios = resUsuarios.rows.filter(r => /^\d+$/.test(r.user_id))
-    const userIds = usuarios.map(r => r.user_id)
+    // Compradores de GOmarket: la réplica no trae su user_id (commerce_orders),
+    // sale de la base de GOcuotas. Se les calcula segmento igual que al resto,
+    // pero NO entran al mix propia/terceros de más abajo (sigue con `usuarios`).
+    const paresGomarket = await fetchUsuariosGomarket()
+    const userIds = [...usuarios.map(r => r.user_id), ...usuariosNuevos(paresGomarket, usuarios.map(r => r.user_id))]
 
     // Segmento OFICIAL de GOscore donde exista (go_credit_scores). Se consulta
     // antes de escribir nada: si la base de GOcuotas no responde, el sync
@@ -187,6 +192,12 @@ export async function sincronizarSegmentos(): Promise<ResultadoSync> {
       const arr = ordenesPlataforma.get(r.user_id) ?? []
       arr.push(r.order_id)
       ordenesPlataforma.set(r.user_id, arr)
+    }
+    // Las compras en GOmarket también son nuestras: tampoco cuentan como antigüedad
+    for (const p of paresGomarket) {
+      const arr = ordenesPlataforma.get(p.user_id) ?? []
+      arr.push(p.order_id)
+      ordenesPlataforma.set(p.user_id, arr)
     }
 
     // Ticket promedio global (30 días, BNPL, sin operaciones GOcelular)

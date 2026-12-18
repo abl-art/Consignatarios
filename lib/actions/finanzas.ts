@@ -11,6 +11,7 @@ import { buscarPrecio, diaHabilSiguiente } from '@/lib/utils'
 import { armarFlujoPorCanal, type FlujoDiario, type FlujoPorCanal, type IncomeRow, type CuotasStats, repartirIncomePorUnidad } from '@/lib/flujo-canal'
 import { sqlFiltrosIndicadores, BLOQUEOS, type Bloqueo, type FiltrosIndicadoresSql } from '@/lib/bloqueo'
 import { fetchSegmentoUserIds } from '@/lib/segmentos'
+import { fetchUsuariosGomarket, ordenesDeUsuarios } from '@/lib/gomarket-usuarios'
 import { nombreMerchant, type StoreNombreRow } from '@/lib/merchant-nombre'
 import { DIAS_INCOBRABLE } from '@/lib/incobrabilidad'
 import { SQL_CUOTAS_CON_ORDEN, SQL_ORDENES_FIN_O } from '@/lib/cuotas-fin'
@@ -1368,7 +1369,13 @@ export async function resolverFiltro(f: FiltroIndicadores): Promise<{ clientes: 
   const segmentoUserIds = hayFiltroSegmento
     ? await fetchSegmentoUserIds(f.segmentoLetra, f.segmentoNumero)
     : undefined
-  return { clientes, filtros: { bloqueo, storeIds, segmentoUserIds } }
+  // GOmarket llega sin user_id en la réplica: sus órdenes del segmento se
+  // resuelven por id de orden contra la base de GOcuotas.
+  const segmentoOrderIds =
+    segmentoUserIds && (f.canal === 'gomarket' || f.canal === 'total')
+      ? ordenesDeUsuarios(await fetchUsuariosGomarket(), segmentoUserIds)
+      : undefined
+  return { clientes, filtros: { bloqueo, storeIds, segmentoUserIds, segmentoOrderIds } }
 }
 
 export async function fetchPDFiltrado(f: FiltroIndicadores) {
