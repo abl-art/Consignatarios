@@ -251,6 +251,9 @@ export interface Pedido {
   // CS = Carga Simple: la factura ya se cargo en el sistema de comprobantes de proveedores
   cargaSimple?: boolean
   cargaSimpleAt?: string
+  // Control de Adm: productoId de los items ya cotejados contra la factura.
+  // Es solo una marca visual, no condiciona informar ni ningún otro paso.
+  cotejados?: string[]
   // andreani_wh2 = segundo depósito de Andreani para productos voluminosos (otro contrato)
   destino?: 'andreani_wh' | 'andreani_wh2' | 'local'   // default andreani_wh si falta (pedidos viejos)
   // A qué sistema se informa: 'gocelular' (default, pedidos viejos) o 'gomarket'
@@ -332,7 +335,13 @@ export async function modificarItemsPedido(pedidoId: string, items: Pedido['item
   if (pedido.gocelular?.estado === 'informado') {
     return { error: 'El pedido ya fue informado y no se puede modificar' }
   }
+  // Un item cuya cantidad cambió hay que volver a cotejarlo contra la factura
+  const antes = new Map(pedido.items.map(i => [i.productoId, i.cantidad]))
   pedido.items = items.filter(i => i.cantidad > 0)
+  if (pedido.cotejados) {
+    const iguales = new Set(pedido.items.filter(i => antes.get(i.productoId) === i.cantidad).map(i => i.productoId))
+    pedido.cotejados = pedido.cotejados.filter(k => iguales.has(k))
+  }
   return guardarPedido(pedido)
 }
 
@@ -445,6 +454,18 @@ export async function setCargaSimple(pedidoId: string, valor: boolean) {
   const pedido = JSON.parse(data.value) as Pedido
   pedido.cargaSimple = valor
   pedido.cargaSimpleAt = valor ? new Date().toISOString() : undefined
+  return guardarPedido(pedido)
+}
+
+// Tilde de control por item: lo facturado coincide con lo pedido. Es una ayuda
+// para pedidos con muchos SKU; no bloquea nada y vale también ya informado.
+export async function setItemCotejado(pedidoId: string, productoId: string, valor: boolean) {
+  const supabase = createAdminClient()
+  const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()
+  if (!data) return { error: 'Pedido no encontrado' }
+  const pedido = JSON.parse(data.value) as Pedido
+  const resto = (pedido.cotejados ?? []).filter(k => k !== productoId)
+  pedido.cotejados = valor ? [...resto, productoId] : resto
   return guardarPedido(pedido)
 }
 
