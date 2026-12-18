@@ -202,6 +202,18 @@ describe('procesarAltas', () => {
     expect(new Set(envios.map(e => e.body.batch_reference)).size).toBe(1)
     expect(de(A).estado).toBe('confirmada')
   })
+  it('con Andreani caído avisa claro, sin el detalle técnico, y el reintento repite la referencia', async () => {
+    const caido = json(503, { code: 'andreani_unavailable', retryable: true, errors: [{ code: 'andreani_unavailable', message: 'Andreani WH POST /v2/almacenes/consultadestock failed: 503' }] })
+    respuestas = [caido, caido, caido, caido, caido, caido]
+    const msg = 'Andreani no está respondiendo, probá de nuevo en unos minutos. No se creó nada.'
+    expect((await procesarAltas('gomarket', 'probar', [ed(A)])).mensaje).toBe(msg)
+    const n = envios.length
+    expect((await procesarAltas('gomarket', 'aplicar', [ed(A)])).mensaje).toBe(msg)
+    const ref = envios[n].body.batch_reference
+    respuestas = []
+    expect((await procesarAltas('gomarket', 'aplicar', [ed(A)])).ok).toBe(true)
+    expect(envios[envios.length - 1].body.batch_reference).toBe(ref)
+  })
   it('con el alta apagada no reintenta y sigue pendiente', async () => {
     falso.actual.db.compras_altas = [alta(K, 'KS-1', { tipo: 'kit' }, { plataforma: 'gocelular' })]
     respuestas = [json(503, { code: 'integration_disabled' })]
