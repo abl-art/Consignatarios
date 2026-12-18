@@ -13,6 +13,7 @@ import { sqlFiltrosIndicadores, BLOQUEOS, type Bloqueo, type FiltrosIndicadoresS
 import { fetchSegmentoUserIds } from '@/lib/segmentos'
 import { nombreMerchant, type StoreNombreRow } from '@/lib/merchant-nombre'
 import { DIAS_INCOBRABLE } from '@/lib/incobrabilidad'
+import { SQL_CUOTAS_CON_ORDEN, SQL_ORDENES_FIN_O } from '@/lib/cuotas-fin'
 import { requierePermiso } from '@/lib/permisos-server'
 
 export type { FlujoDiario, FlujoPorCanal, CuotasStats }
@@ -556,6 +557,7 @@ export async function fetchFlujoDeFondosPorCanal(): Promise<FlujoPorCanal> {
 // ---------------------------------------------------------------------------
 // gomarketSincronizado – ¿la réplica de GOcelular ya tiene órdenes de GOmarket?
 // Mientras no, PD/DPD/Vintage/estado de cuotas de GOmarket muestran un aviso.
+// Llegan por commerce_orders + commerce_installments (ver lib/cuotas-fin.ts).
 // ---------------------------------------------------------------------------
 
 const leerGomarketSincronizado = unstable_cache(
@@ -563,7 +565,7 @@ const leerGomarketSincronizado = unstable_cache(
     const pool = getPool()
     if (!pool) return false
     const { rows } = await pool.query<{ existe: boolean }>(
-      'SELECT EXISTS (SELECT 1 FROM gocuotas_orders WHERE client_id::text = $1) AS existe',
+      `SELECT EXISTS (SELECT 1 FROM ${SQL_ORDENES_FIN_O} WHERE o.client_id = $1) AS existe`,
       [CLIENT_ID_GOMARKET],
     )
     return rows[0]?.existe === true
@@ -655,8 +657,7 @@ export async function fetchCuotasStats(clientes: FiltroClientes = CLIENTES_TODOS
           NULLIF(SUM(i.installment_amount) FILTER (WHERE o.order_id::text NOT IN (${cbOrderIdsList}) AND i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL AND (${SQL_HOY_AR} - ${sqlDiaAr('i.installment_due_at')}) < ${DIAS_INCOBRABLE}), 0),
           0
         ) AS ppp_mora
-      FROM gocuotas_installments i
-      JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
+      FROM ${SQL_CUOTAS_CON_ORDEN}
       WHERE o.order_delivered_at IS NOT NULL
         AND o.order_discarded_at IS NULL
         AND ${condClientes}
@@ -679,8 +680,7 @@ export async function fetchCuotasStats(clientes: FiltroClientes = CLIENTES_TODOS
     // Mora incobrable (cuotas no-CB vencidas hace DIAS_INCOBRABLE+ días)
     const moraIncobrableRes = await client.query<{ monto: string }>(`
       SELECT COALESCE(SUM(i.installment_amount), 0) AS monto
-      FROM gocuotas_installments i
-      JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
+      FROM ${SQL_CUOTAS_CON_ORDEN}
       WHERE o.order_delivered_at IS NOT NULL
         AND o.order_discarded_at IS NULL
         AND ${condClientes}
@@ -696,8 +696,7 @@ export async function fetchCuotasStats(clientes: FiltroClientes = CLIENTES_TODOS
     // castigan TODAS las cuotas pendientes de la orden, vencidas o no
     const transicionRes = await client.query<{ monto: string }>(`
       SELECT COALESCE(SUM(i.installment_amount), 0) AS monto
-      FROM gocuotas_installments i
-      JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
+      FROM ${SQL_CUOTAS_CON_ORDEN}
       WHERE i.order_id::text IN (${transicionSoloList})
         AND ${condClientes}
         AND i.installment_collected_at IS NULL
@@ -919,8 +918,7 @@ export async function fetchDPDIndicadores(clientes: FiltroClientes = CLIENTES_TO
         AND o.order_id::text IN (${incobrablesList})
         AND ${sqlDiaAr('i.installment_due_at')} < ${SQL_HOY_AR}
         THEN i.installment_amount ELSE 0 END) AS dpd_incobrable
-    FROM gocuotas_installments i
-    JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
+    FROM ${SQL_CUOTAS_CON_ORDEN}
     ${extra.join}
     WHERE o.order_delivered_at IS NOT NULL
       AND o.order_discarded_at IS NULL
@@ -1045,8 +1043,7 @@ export async function fetchPDIndicadores(clientes: FiltroClientes = CLIENTES_TOD
           (i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL)
           OR ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')} + 30
         ) THEN i.installment_amount ELSE 0 END) AS num_30
-    FROM gocuotas_installments i
-    JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
+    FROM ${SQL_CUOTAS_CON_ORDEN}
     ${extra.join}
     WHERE o.order_delivered_at IS NOT NULL
       AND o.order_discarded_at IS NULL
@@ -1076,8 +1073,7 @@ export async function fetchPDIndicadores(clientes: FiltroClientes = CLIENTES_TOD
               (i.installment_collected_at IS NULL AND i.installment_discarded_at IS NULL)
               OR ${sqlDiaAr('i.installment_collected_at')} > ${sqlDiaAr('i.installment_due_at')} + 30
             ) THEN i.installment_amount ELSE 0 END) AS num_30
-        FROM gocuotas_installments i
-        JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
+        FROM ${SQL_CUOTAS_CON_ORDEN}
         ${extra.join}
         WHERE o.order_delivered_at IS NOT NULL
           AND o.order_discarded_at IS NULL
@@ -1236,8 +1232,7 @@ export async function fetchVintageAnalysis(clientes: FiltroClientes = CLIENTES_T
           END AS days_late_paid,
           CASE WHEN o.order_id::text IN (${cbOrderIdsList}) THEN true ELSE false END AS tiene_contracargo,
           CASE WHEN o.order_id::text IN (${transicionList}) THEN true ELSE false END AS tiene_transicion
-        FROM gocuotas_installments i
-        JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
+        FROM ${SQL_CUOTAS_CON_ORDEN}
         ${extra.join}
         WHERE o.order_delivered_at IS NOT NULL
           AND o.order_discarded_at IS NULL
