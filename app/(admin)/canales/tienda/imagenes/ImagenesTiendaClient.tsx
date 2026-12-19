@@ -31,7 +31,7 @@ async function descargarBlob(url: string, nombre: string) {
   URL.revokeObjectURL(a.href)
 }
 
-export default function ImagenesTiendaClient({ modelos, conImagenes }: { modelos: Modelo[]; conImagenes: string[] }) {
+export default function ImagenesTiendaClient({ modelos, conImagenes, negocioInicial = 'todos' }: { modelos: Modelo[]; conImagenes: string[]; negocioInicial?: FiltroNegocio }) {
   const [productoId, setProductoId] = useState('')
   const [imagenes, setImagenes] = useState<ImagenTienda[]>([])
   const [subiendo, setSubiendo] = useState<string | null>(null)
@@ -43,7 +43,7 @@ export default function ImagenesTiendaClient({ modelos, conImagenes }: { modelos
   const inputRef = useRef<HTMLInputElement>(null)
   const generados = useState(() => new Set(conImagenes))[0]
 
-  const [negocio, setNegocio] = useState<FiltroNegocio>('todos')
+  const [negocio, setNegocio] = useState<FiltroNegocio>(negocioInicial)
   const [marca, setMarca] = useState('Todas')
 
   const modelo = modelos.find(m => m.id === productoId)
