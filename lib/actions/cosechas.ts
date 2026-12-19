@@ -11,6 +11,7 @@ import { getPool, getSupabasePool } from '@/lib/db-pool'
 import { requierePermiso } from '@/lib/permisos-server'
 import { CLIENTES_TODOS, sqlCondicionClientes } from '@/lib/client-ids'
 import { sqlFiltrosIndicadores } from '@/lib/bloqueo'
+import { SQL_CUOTAS_CON_ORDEN, SQL_ORDENES_FIN_O } from '@/lib/cuotas-fin'
 import { resolverFiltro, fetchPDIndicadores, fetchVintageAnalysis, gomarketSincronizado } from './finanzas'
 import { filtrosDeCanal, AVISO_GOMARKET_NO_SINCRONIZADO } from '@/lib/indicadores-canal'
 import { fetchOrderIdsConContracargo } from '@/lib/gocelular'
@@ -113,7 +114,7 @@ async function resolverMiembros(def: DefCosecha): Promise<ResultadoMiembros> {
     const res = await client.query<{ order_id: string; venta: string }>(
       `SELECT o.order_id::text AS order_id,
               to_char(o.order_created_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS venta
-       FROM gocuotas_orders o
+       FROM ${SQL_ORDENES_FIN_O}
        ${extra.join}
        WHERE o.order_delivered_at IS NOT NULL AND o.order_discarded_at IS NULL
          AND ${condClientes} ${extra.where}
@@ -135,9 +136,9 @@ async function resolverMiembros(def: DefCosecha): Promise<ResultadoMiembros> {
 
     const seleccionadas = filasSeleccionadas.map(r => r.order_id)
     const montoRes = await client.query<{ monto: string }>(
-      `SELECT COALESCE(SUM(installment_amount), 0) AS monto
-       FROM gocuotas_installments
-       WHERE order_id::text = ANY($1::text[])`,
+      `SELECT COALESCE(SUM(i.installment_amount), 0) AS monto
+       FROM ${SQL_CUOTAS_CON_ORDEN}
+       WHERE o.order_id = ANY($1::text[])`,
       [seleccionadas]
     )
     const montoTotal = Number(montoRes.rows[0].monto)
@@ -356,8 +357,7 @@ export async function fetchMetricasCosechas(ids: string[]): Promise<MetricasCose
                 to_char(i.installment_collected_at AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS collected,
                 (i.installment_discarded_at IS NOT NULL) AS descartada,
                 i.installment_amount AS amount
-         FROM gocuotas_installments i
-         JOIN gocuotas_orders o ON o.order_id::text = i.order_id::text
+         FROM ${SQL_CUOTAS_CON_ORDEN}
          WHERE o.order_id::text = ANY($1::text[])
            AND o.order_delivered_at IS NOT NULL AND o.order_discarded_at IS NULL`,
         [orderIds]

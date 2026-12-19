@@ -15,6 +15,12 @@ export interface FiltrosIndicadoresSql {
   storeIds?: string[]
   /** user_ids del segmento elegido (whitelisted); [] = segmento sin clientes → no matchear nada */
   segmentoUserIds?: string[]
+  /**
+   * Órdenes de GOmarket cuyo comprador está en el segmento. Sus órdenes llegan
+   * sin user_id (ver lib/cuotas-fin.ts), así que entran por id de orden.
+   * Solo se mira si hay segmentoUserIds.
+   */
+  segmentoOrderIds?: string[]
 }
 
 // MIN(brand) por orden evita el fan-out de órdenes con más de un device
@@ -51,9 +57,12 @@ export function sqlFiltrosIndicadores(filtros?: FiltrosIndicadoresSql): { join: 
 
   if (filtros.segmentoUserIds) {
     const idsSeguros = filtros.segmentoUserIds.filter(id => /^\d+$/.test(id))
-    condiciones.push(
-      idsSeguros.length > 0 ? `AND o.user_id::text IN (${idsSeguros.map(id => `'${id}'`).join(', ')})` : 'AND FALSE'
-    )
+    const ordenesSeguras = (filtros.segmentoOrderIds ?? []).filter(id => /^\d+$/.test(id))
+    const porUsuario = idsSeguros.length > 0 ? `o.user_id::text IN (${idsSeguros.map(id => `'${id}'`).join(', ')})` : null
+    const porOrden = ordenesSeguras.length > 0 ? `o.order_id::text IN (${ordenesSeguras.map(id => `'${id}'`).join(', ')})` : null
+    if (porUsuario && porOrden) condiciones.push(`AND (${porUsuario} OR ${porOrden})`)
+    else if (porUsuario || porOrden) condiciones.push(`AND ${porUsuario ?? porOrden}`)
+    else condiciones.push('AND FALSE')
   }
 
   return { join, where: condiciones.join('\n      ') }
