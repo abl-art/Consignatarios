@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { ordenarBacklog, armarMailBacklog, todoDeCompletada, labelPrioridad, type TareaBacklog } from '@/lib/backlog-operaciones'
+import { ordenarBacklog, armarMailBacklog, todoDeCompletada, labelPrioridad, partirDetalle, type TareaBacklog } from '@/lib/backlog-operaciones'
 
 const tarea = (id: string, prioridad: TareaBacklog['prioridad'], creadoAt: string): TareaBacklog => ({
   id, titulo: `t-${id}`, detalle: null, prioridad, creadoAt, realizadoAt: null, mailEnviadoAt: null,
@@ -53,5 +53,40 @@ describe('labelPrioridad', () => {
     expect(labelPrioridad('urgente')).toBe('Urgente')
     expect(labelPrioridad('durante_dia')).toBe('Durante el día')
     expect(labelPrioridad('puede_esperar')).toBe('Puede esperar 1 día')
+  })
+})
+
+describe('partirDetalle', () => {
+  it('sin detalle no hay bloques', () => {
+    expect(partirDetalle(null)).toEqual([])
+    expect(partirDetalle('  \n ')).toEqual([])
+  })
+
+  it('texto sin barras queda como un párrafo con sus saltos de línea', () => {
+    expect(partirDetalle('Hola\nrenglón dos')).toEqual([{ tipo: 'texto', texto: 'Hola\nrenglón dos' }])
+  })
+
+  it('encabezado + filas numeradas: el número pasa a la columna #', () => {
+    const r = partirDetalle('Intro\n\nSKU | Descripción | Marca\n1. A1 | Pava | Philco\n2. B2 | Plancha | Liliana\n\nCierre')
+    expect(r).toEqual([
+      { tipo: 'texto', texto: 'Intro' },
+      { tipo: 'tabla', encabezado: ['#', 'SKU', 'Descripción', 'Marca'], filas: [['1', 'A1', 'Pava', 'Philco'], ['2', 'B2', 'Plancha', 'Liliana']] },
+      { tipo: 'texto', texto: 'Cierre' },
+    ])
+  })
+
+  it('filas sin numerar: la tabla queda con las columnas tal cual', () => {
+    expect(partirDetalle('Pedido | Cant\nGM-1 | 2')).toEqual([
+      { tipo: 'tabla', encabezado: ['Pedido', 'Cant'], filas: [['GM-1', '2']] },
+    ])
+  })
+
+  it('una línea suelta con barras no es tabla', () => {
+    expect(partirDetalle('A | B\notra cosa')).toEqual([{ tipo: 'texto', texto: 'A | B\notra cosa' }])
+  })
+
+  it('dos tablas seguidas con distinta cantidad de columnas se separan', () => {
+    const r = partirDetalle('A | B\n1. x | y\nC | D | E\n1. p | q | r')
+    expect(r.map(b => b.tipo === 'tabla' ? b.encabezado.length : 0)).toEqual([3, 4])
   })
 })

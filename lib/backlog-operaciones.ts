@@ -75,3 +75,48 @@ export function tareaPublicaciones(items: { sku: string; nombre: string; marca: 
     ].join('\n'),
   }
 }
+
+export type BloqueDetalle =
+  | { tipo: 'texto'; texto: string }
+  | { tipo: 'tabla'; encabezado: string[]; filas: string[][] }
+
+const celdas = (linea: string) => linea.split(' | ').map(c => c.trim())
+const NUMERADA = /^(\d+)\.\s+/
+
+/**
+ * Parte el detalle (texto plano, el mismo que sale en el mail) en párrafos y
+ * tablas para mostrarlo en pantalla. Es tabla una línea con " | " seguida de
+ * una o más líneas con la misma cantidad de columnas; si las filas vienen
+ * numeradas ("1. …") el número pasa a una columna "#".
+ */
+export function partirDetalle(detalle: string | null): BloqueDetalle[] {
+  const lineas = (detalle ?? '').split('\n')
+  const bloques: BloqueDetalle[] = []
+  let texto: string[] = []
+  const cerrarTexto = () => {
+    const t = texto.join('\n').trim()
+    if (t) bloques.push({ tipo: 'texto', texto: t })
+    texto = []
+  }
+  for (let i = 0; i < lineas.length; i++) {
+    const encabezado = celdas(lineas[i])
+    const filas: string[][] = []
+    let numeradas = true
+    if (encabezado.length > 1) {
+      for (let j = i + 1; j < lineas.length; j++) {
+        const fila = celdas(lineas[j])
+        if (fila.length !== encabezado.length) break
+        if (!NUMERADA.test(fila[0])) numeradas = false
+        filas.push(fila)
+      }
+    }
+    if (filas.length === 0) { texto.push(lineas[i]); continue }
+    cerrarTexto()
+    bloques.push(numeradas
+      ? { tipo: 'tabla', encabezado: ['#', ...encabezado], filas: filas.map(f => [f[0].match(NUMERADA)![1], f[0].replace(NUMERADA, ''), ...f.slice(1)]) }
+      : { tipo: 'tabla', encabezado, filas })
+    i += filas.length
+  }
+  cerrarTexto()
+  return bloques
+}
