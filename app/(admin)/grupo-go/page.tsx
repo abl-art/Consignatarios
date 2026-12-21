@@ -19,7 +19,7 @@ export default function GrupoGoPage() {
       external: true,
     },
     {
-      href: '/grupo-go/pnl?mes=2026-09&soc=CONS&modelo=TODOS&aj_ddjj=1',
+      href: process.env.GRUPO_GO_PNL_URL ?? '/grupo-go/pnl?mes=2026-09&soc=CONS&modelo=TODOS&aj_ddjj=1',
       title: 'PNL Mensual',
       description: 'Resultados mensuales de GOcuotas por sociedad y modelo de negocio',
       color: 'pink',
