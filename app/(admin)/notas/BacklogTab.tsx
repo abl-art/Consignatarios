@@ -12,6 +12,7 @@ import {
   borrarTareaBacklog,
   reenviarMailBacklog,
 } from '@/lib/actions/backlog-operaciones'
+import ObjetivosPanel from './ObjetivosPanel'
 import { ordenarBacklog, labelPrioridad, partirDetalle, PRIORIDADES, type TareaBacklog, type PrioridadBacklog } from '@/lib/backlog-operaciones'
 
 const CHIP: Record<PrioridadBacklog, string> = {
@@ -98,7 +99,8 @@ export default function BacklogTab() {
   }
 
   return (
-    <div className="space-y-5 max-w-4xl">
+    <div className="grid gap-5 items-start lg:grid-cols-2">
+    <div className="space-y-5 min-w-0">
       <div className="bg-white rounded-xl border border-gray-200 p-5">
         <h2 className="text-sm font-semibold text-gray-900 mb-3">Nueva tarea para Yami</h2>
         <input
@@ -230,6 +232,8 @@ export default function BacklogTab() {
           </ul>
         </details>
       )}
+    </div>
+    <ObjetivosPanel />
     </div>
   )
 }

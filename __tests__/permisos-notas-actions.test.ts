@@ -25,17 +25,18 @@ import * as notas from '@/app/(admin)/notas/actions'
 import * as arbol from '@/app/(admin)/notas/arbol-actions'
 import * as backlog from '@/lib/actions/backlog-operaciones'
 import * as gmail from '@/lib/actions/gmail'
+import * as objetivos from '@/lib/actions/objetivos'
 import * as bocetos from '@/lib/actions/mail-borradores'
 
 type Accion = (...args: unknown[]) => Promise<unknown>
-const acciones = Object.entries({ notas, arbol, backlog, gmail, bocetos }).flatMap(([modulo, exports]) =>
+const acciones = Object.entries({ notas, arbol, backlog, gmail, bocetos, objetivos }).flatMap(([modulo, exports]) =>
   Object.entries(exports).map(([nombre, fn]) => [`${modulo}.${nombre}`, fn as unknown as Accion] as const))
 
 /** Alcanza con 'ver'. Todo lo que no esté acá tiene que exigir 'operar'. */
 const LECTURAS = [
   'notas.fetchTodos', 'notas.fetchNotasEventos', 'arbol.fetchNodos', 'arbol.fetchCambios', 'backlog.getBacklog',
   'gmail.getConteosVistas', 'gmail.listarMails', 'gmail.leerMail', 'gmail.descargarAdjunto', 'gmail.getContactos',
-  'bocetos.listarBorradores', 'bocetos.leerBorrador',
+  'bocetos.listarBorradores', 'bocetos.leerBorrador', 'objetivos.getObjetivos',
 ]
 
 beforeEach(() => {
