@@ -27,7 +27,9 @@
 import { getPool, getGocuotasPool, getSupabasePool } from '@/lib/db-pool'
 import { databricksQuery, dbNum } from '@/lib/databricks'
 import { CLIENT_IDS_PROPIOS, CLIENT_IDS_NUESTROS } from '@/lib/client-ids'
+import { unstable_cache } from 'next/cache'
 import { fetchUsuariosGomarket, usuariosNuevos } from '@/lib/gomarket-usuarios'
+import { sqlDiaAr } from '@/lib/fecha-ar'
 
 const BATCH_DATABRICKS = 5000
 const BATCH_UPSERT = 1000
@@ -94,21 +96,43 @@ export interface CompradorCanal {
   user_id: string
   compro_propia: boolean
   compro_terceros: boolean
+  compro_gomarket?: boolean
 }
 
-// Agrupa compradores por segmento y canal. Un cliente que compró en ambos
-// canales cuenta en ambos; en total, una sola vez. Sin segmento → 'S/D'.
+export type CanalMix = 'propia' | 'terceros' | 'gomarket' | 'total'
+/** Clientes de un segmento por canal. `total` cuenta a cada cliente una vez. */
+export type ConteoCanales = Record<CanalMix, number>
+
+export interface ConteoMix extends ConteoCanales {
+  /** De esos clientes, cuántos tienen el segmento tomado de GOcuotas (GOscore);
+   *  el resto es nuestro cálculo propio. En S/D nadie tiene segmento: queda en 0. */
+  deGocuotas: ConteoCanales
+}
+
+const ceros = (): ConteoCanales => ({ propia: 0, terceros: 0, gomarket: 0, total: 0 })
+
+// Agrupa compradores por segmento y canal. Un cliente que compró en más de un
+// canal cuenta en cada uno; en total, una sola vez. Sin segmento → 'S/D'.
+// `oficiales` = user_ids cuyo segmento viene de GOcuotas (fuente 'gocuotas').
 export function armarMixSegmentos(
   compradores: CompradorCanal[],
   segmentoPorUser: Map<string, string | null>,
-): Map<string, { propia: number; terceros: number; total: number }> {
-  const mix = new Map<string, { propia: number; terceros: number; total: number }>()
+  oficiales: ReadonlySet<string> = new Set(),
+): Map<string, ConteoMix> {
+  const mix = new Map<string, ConteoMix>()
   for (const u of compradores) {
-    const seg = segmentoPorUser.get(u.user_id) ?? 'S/D'
-    const m = mix.get(seg) ?? { propia: 0, terceros: 0, total: 0 }
-    if (u.compro_propia) m.propia++
-    if (u.compro_terceros) m.terceros++
-    m.total++
+    const segmento = segmentoPorUser.get(u.user_id) ?? null
+    const seg = segmento ?? 'S/D'
+    const m = mix.get(seg) ?? { ...ceros(), deGocuotas: ceros() }
+    const oficial = segmento !== null && oficiales.has(u.user_id)
+    const sumar = (canal: CanalMix) => {
+      m[canal]++
+      if (oficial) m.deGocuotas[canal]++
+    }
+    if (u.compro_propia) sumar('propia')
+    if (u.compro_terceros) sumar('terceros')
+    if (u.compro_gomarket) sumar('gomarket')
+    sumar('total')
     mix.set(seg, m)
   }
   return mix
@@ -349,7 +373,8 @@ export async function sincronizarSegmentos(): Promise<ResultadoSync> {
       )
     }
 
-    // Resumen para el Dashboard360: clientes por segmento y canal.
+    // Resumen por segmento y canal. El Dashboard360 ya no lo lee (calcula el
+    // mix al vuelo, con GOmarket y la fuente); queda como foto diaria.
     const mix = armarMixSegmentos(usuarios, segmentoPorUser)
     await db.query('BEGIN')
     try {
@@ -383,68 +408,27 @@ export async function sincronizarSegmentos(): Promise<ResultadoSync> {
 // Lecturas
 // ---------------------------------------------------------------------------
 
-export interface MixSegmento {
+export interface MixSegmento extends ConteoMix {
   segmento: string // 'A1'..'D4' o 'S/D' (sin límite conocido)
-  propia: number
-  terceros: number
-  total: number
 }
 
 export interface MixSegmentos {
   filas: MixSegmento[]
   totalPropia: number
   totalTerceros: number
+  totalGomarket: number
   totalClientes: number
   actualizadoAt: string | null
-  /** Clientes con segment_code oficial de GOscore (solo en el mix sin filtrar) */
-  oficiales?: number
-  /** Clientes con segmento estimado por el cálculo propio (sin score reciente) */
-  estimados?: number
+  /** false si no se pudo leer la base de GOcuotas: GOmarket sale en cero */
+  gomarketDisponible: boolean
 }
 
-export async function fetchMixSegmentos(): Promise<MixSegmentos> {
-  const vacio: MixSegmentos = { filas: [], totalPropia: 0, totalTerceros: 0, totalClientes: 0, actualizadoAt: null }
-  const pool = getSupabasePool()
-  if (!pool) return vacio
-
-  const res = await pool.query<{ segmento: string; propia: number; terceros: number; total: number; actualizado_at: string }>(
-    `SELECT segmento, propia, terceros, total, actualizado_at::text AS actualizado_at FROM segmentos_mix`
-  )
-  if (res.rows.length === 0) return vacio
-
-  // Desglose de fuentes: cuántos llevan el segmento oficial de GOscore y
-  // cuántos el estimado propio. Si la columna todavía no existe, se omite.
-  let oficiales: number | undefined
-  let estimados: number | undefined
-  try {
-    const f = await pool.query<{ oficiales: string; estimados: string }>(
-      `SELECT COUNT(*) FILTER (WHERE fuente = 'gocuotas' AND segmento IS NOT NULL) AS oficiales,
-              COUNT(*) FILTER (WHERE fuente IS DISTINCT FROM 'gocuotas' AND segmento IS NOT NULL) AS estimados
-       FROM segmentos_clientes`
-    )
-    oficiales = Number(f.rows[0]?.oficiales ?? 0)
-    estimados = Number(f.rows[0]?.estimados ?? 0)
-  } catch {
-    // columna fuente aún no creada (primer deploy antes del primer sync)
-  }
-
-  const filas = res.rows
-    .map(r => ({ segmento: r.segmento, propia: Number(r.propia), terceros: Number(r.terceros), total: Number(r.total) }))
-    .sort((a, b) => (a.segmento === 'S/D' ? 1 : b.segmento === 'S/D' ? -1 : a.segmento.localeCompare(b.segmento)))
-
-  return {
-    filas,
-    totalPropia: filas.reduce((s, f) => s + f.propia, 0),
-    totalTerceros: filas.reduce((s, f) => s + f.terceros, 0),
-    totalClientes: filas.reduce((s, f) => s + f.total, 0),
-    actualizadoAt: res.rows[0]?.actualizado_at ?? null,
-    oficiales,
-    estimados,
-  }
+export const MIX_VACIO: MixSegmentos = {
+  filas: [], totalPropia: 0, totalTerceros: 0, totalGomarket: 0, totalClientes: 0, actualizadoAt: null, gomarketDisponible: true,
 }
 
 // Ordena las filas del mix alfabéticamente con S/D al final
-export function ordenarFilasMix(filas: MixSegmento[]): MixSegmento[] {
+export function ordenarFilasMix<T extends { segmento: string }>(filas: T[]): T[] {
   return [...filas].sort((a, b) => (a.segmento === 'S/D' ? 1 : b.segmento === 'S/D' ? -1 : a.segmento.localeCompare(b.segmento)))
 }
 
@@ -468,7 +452,7 @@ export function condicionesMixSegmentos(f: FiltroMixSegmentos): { where: string;
   if (f.desde || f.hasta) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(f.desde ?? '') || !/^\d{4}-\d{2}-\d{2}$/.test(f.hasta ?? '') || f.desde! > f.hasta!) return null
     params.push(f.desde!, f.hasta!)
-    condiciones.push(`order_delivered_at >= $1::date AND order_delivered_at < $2::date + 1`)
+    condiciones.push(`${sqlDiaAr('order_delivered_at')} BETWEEN $1::date AND $2::date`)
   }
   if (f.clientId) {
     if (!/^\d+$/.test(f.clientId) || (CLIENT_IDS_NUESTROS as readonly string[]).includes(f.clientId)) return null
@@ -484,20 +468,32 @@ export function condicionesMixSegmentos(f: FiltroMixSegmentos): { where: string;
   return { where: condiciones.join(' AND '), params }
 }
 
+/** Une los compradores de la réplica (GOcelular y terceros) con los de GOmarket. */
+export function unirCompradores(replica: CompradorCanal[], usuariosGomarket: Iterable<string>): CompradorCanal[] {
+  const porUser = new Map(replica.map(u => [u.user_id, { ...u, compro_gomarket: false }]))
+  for (const id of usuariosGomarket) {
+    const u = porUser.get(id)
+    if (u) u.compro_gomarket = true
+    else porUser.set(id, { user_id: id, compro_propia: false, compro_terceros: false, compro_gomarket: true })
+  }
+  return [...porUser.values()]
+}
+
 /**
- * Mix de segmentos filtrado: compradores con al menos una orden entregada
- * (no descartada) que cumpla los filtros — rango de fechas de compra,
- * merchant tercero (client_id) y/o store. El segmento de cada cliente es el
- * ACTUAL de segmentos_clientes (el sync diario lo recalcula), no el que tenía
- * al momento de comprar; compradores posteriores al último sync caen en S/D.
+ * Mix de segmentos de los compradores con al menos una orden entregada (no
+ * descartada). `filtro` null = todos; si no, los que cumplan rango de fechas
+ * de compra (día argentino), merchant tercero y/o store. El segmento es el
+ * ACTUAL de segmentos_clientes (el sync diario lo recalcula), no el del
+ * momento de la compra; quien compró después del último sync cae en S/D.
+ * GOmarket: sus compradores salen de la base de GOcuotas (copia nocturna, sin
+ * las compras de hoy) y no entran con filtro de merchant/store, que es de terceros.
  */
-export async function fetchMixSegmentosFiltrado(filtro: FiltroMixSegmentos): Promise<MixSegmentos> {
-  const vacio: MixSegmentos = { filas: [], totalPropia: 0, totalTerceros: 0, totalClientes: 0, actualizadoAt: null }
-  const extra = condicionesMixSegmentos(filtro)
-  if (!extra) return vacio
+async function calcularMixSegmentos(filtro: FiltroMixSegmentos | null): Promise<MixSegmentos> {
+  const extra = filtro ? condicionesMixSegmentos(filtro) : null
+  if (filtro && !extra) return MIX_VACIO
   const replica = getPool()
   const propia = getSupabasePool()
-  if (!replica || !propia) return vacio
+  if (!replica || !propia) return MIX_VACIO
 
   const propiosSql = CLIENT_IDS_PROPIOS.map(id => `'${id}'`).join(',')
   const nuestrosSql = CLIENT_IDS_NUESTROS.map(id => `'${id}'`).join(',')
@@ -507,30 +503,55 @@ export async function fetchMixSegmentosFiltrado(filtro: FiltroMixSegmentos): Pro
        BOOL_OR(client_id::text NOT IN (${nuestrosSql})) AS compro_terceros
      FROM gocuotas_orders
      WHERE user_id IS NOT NULL AND order_delivered_at IS NOT NULL AND order_discarded_at IS NULL
-       AND ${extra.where}
+       ${extra ? `AND ${extra.where}` : ''}
      GROUP BY 1`,
-    extra.params
+    extra?.params ?? []
   )
-  const usuarios = resUsuarios.rows.filter(r => /^\d+$/.test(r.user_id))
-  if (usuarios.length === 0) return vacio
 
-  const resSeg = await propia.query<{ user_id: string; segmento: string | null; calculado_at: string }>(
-    `SELECT user_id, segmento, calculado_at::text AS calculado_at
-     FROM segmentos_clientes WHERE user_id = ANY($1::text[])`,
-    [usuarios.map(u => u.user_id)]
+  let usuariosGomarket: string[] = []
+  let gomarketDisponible = true
+  if (!filtro?.clientId && !filtro?.storeId) {
+    try {
+      const pares = await fetchUsuariosGomarket()
+      const enRango = filtro?.desde ? pares.filter(p => p.dia >= filtro.desde! && p.dia <= filtro.hasta!) : pares
+      usuariosGomarket = enRango.map(p => p.user_id)
+    } catch (e) {
+      console.error('mix segmentos, GOmarket:', e instanceof Error ? e.message : e)
+      gomarketDisponible = false
+    }
+  }
+
+  const usuarios = unirCompradores(resUsuarios.rows.filter(r => /^\d+$/.test(r.user_id)), usuariosGomarket)
+  if (usuarios.length === 0) return { ...MIX_VACIO, gomarketDisponible }
+
+  const resSeg = await propia.query<{ user_id: string; segmento: string | null; fuente: string | null; calculado_at: string }>(
+    `SELECT user_id, segmento, fuente, calculado_at::text AS calculado_at FROM segmentos_clientes
+     ${filtro ? 'WHERE user_id = ANY($1::text[])' : ''}`,
+    filtro ? [usuarios.map(u => u.user_id)] : []
   )
   const segmentoPorUser = new Map(resSeg.rows.map(r => [r.user_id, r.segmento]))
+  const oficiales = new Set(resSeg.rows.filter(r => r.fuente === 'gocuotas').map(r => r.user_id))
   const actualizadoAt = resSeg.rows.reduce<string | null>((max, r) => (max === null || r.calculado_at > max ? r.calculado_at : max), null)
 
-  const mix = armarMixSegmentos(usuarios, segmentoPorUser)
+  const mix = armarMixSegmentos(usuarios, segmentoPorUser, oficiales)
   const filas = ordenarFilasMix([...mix.entries()].map(([segmento, m]) => ({ segmento, ...m })))
+  const total = (canal: CanalMix) => filas.reduce((s, f) => s + f[canal], 0)
   return {
     filas,
-    totalPropia: filas.reduce((s, f) => s + f.propia, 0),
-    totalTerceros: filas.reduce((s, f) => s + f.terceros, 0),
-    totalClientes: filas.reduce((s, f) => s + f.total, 0),
+    totalPropia: total('propia'),
+    totalTerceros: total('terceros'),
+    totalGomarket: total('gomarket'),
+    totalClientes: total('total'),
     actualizadoAt,
+    gomarketDisponible,
   }
+}
+
+/** Mix sin filtros (tarjeta del Dashboard 360), cache 1 h: los segmentos cambian una vez por día. */
+export const fetchMixSegmentos = unstable_cache(() => calcularMixSegmentos(null), ['segmentos', 'mix-v2'], { revalidate: 3600 })
+
+export async function fetchMixSegmentosFiltrado(filtro: FiltroMixSegmentos): Promise<MixSegmentos> {
+  return calcularMixSegmentos(filtro)
 }
 
 /**

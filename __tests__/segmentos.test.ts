@@ -1,12 +1,14 @@
 import { describe, it, expect } from 'vitest'
-import { armarMixSegmentos, condicionesMixSegmentos, ordenarFilasMix, parseSegmentoOficial, type CompradorCanal } from '@/lib/segmentos'
+import { armarMixSegmentos, unirCompradores, condicionesMixSegmentos, ordenarFilasMix, parseSegmentoOficial, type CompradorCanal } from '@/lib/segmentos'
 import { CLIENT_IDS_PROPIOS } from '@/lib/client-ids'
 
-const u = (user_id: string, propia: boolean, terceros: boolean): CompradorCanal => ({
+const u = (user_id: string, propia: boolean, terceros: boolean, gomarket = false): CompradorCanal => ({
   user_id,
   compro_propia: propia,
   compro_terceros: terceros,
+  compro_gomarket: gomarket,
 })
+const SIN = { propia: 0, terceros: 0, gomarket: 0, total: 0 }
 
 describe('armarMixSegmentos', () => {
   it('agrupa por segmento contando cada canal por separado y el total una vez', () => {
@@ -16,16 +18,34 @@ describe('armarMixSegmentos', () => {
       ['3', 'B4'],
     ])
     const mix = armarMixSegmentos([u('1', true, false), u('2', false, true), u('3', true, true)], segmentos)
-    expect(mix.get('A1')).toEqual({ propia: 1, terceros: 1, total: 2 })
+    expect(mix.get('A1')).toEqual({ propia: 1, terceros: 1, gomarket: 0, total: 2, deGocuotas: SIN })
     // Compró en ambos canales: cuenta en los dos, pero una sola vez en total
-    expect(mix.get('B4')).toEqual({ propia: 1, terceros: 1, total: 1 })
+    expect(mix.get('B4')).toEqual({ propia: 1, terceros: 1, gomarket: 0, total: 1, deGocuotas: SIN })
   })
 
   it('manda a S/D a los usuarios sin segmento o fuera del mapa', () => {
     const segmentos = new Map<string, string | null>([['1', null]])
     const mix = armarMixSegmentos([u('1', true, false), u('99', false, true)], segmentos)
-    expect(mix.get('S/D')).toEqual({ propia: 1, terceros: 1, total: 2 })
+    expect(mix.get('S/D')).toEqual({ propia: 1, terceros: 1, gomarket: 0, total: 2, deGocuotas: SIN })
     expect(mix.size).toBe(1)
+  })
+
+  it('GOmarket es un canal más: cuenta aparte y una sola vez en el total', () => {
+    const mix = armarMixSegmentos([u('1', true, false, true), u('2', false, false, true)], new Map([['1', 'A1'], ['2', 'A1']]))
+    expect(mix.get('A1')).toMatchObject({ propia: 1, terceros: 0, gomarket: 2, total: 2 })
+  })
+
+  it('separa por canal cuántos segmentos vienen de GOcuotas; el resto es cálculo propio', () => {
+    const segmentos = new Map<string, string | null>([['1', 'A1'], ['2', 'A1'], ['3', 'A1'], ['4', null]])
+    const mix = armarMixSegmentos(
+      [u('1', true, false), u('2', true, true), u('3', false, false, true), u('4', true, false)],
+      segmentos,
+      new Set(['1', '3', '4', '99']),
+    )
+    expect(mix.get('A1')).toMatchObject({ propia: 2, terceros: 1, gomarket: 1, total: 3 })
+    expect(mix.get('A1')?.deGocuotas).toEqual({ propia: 1, terceros: 0, gomarket: 1, total: 2 })
+    // Sin segmento no hay fuente, aunque el usuario figure como oficial
+    expect(mix.get('S/D')?.deGocuotas).toEqual(SIN)
   })
 
   it('sin compradores devuelve mapa vacío', () => {
@@ -33,10 +53,17 @@ describe('armarMixSegmentos', () => {
   })
 })
 
+describe('unirCompradores', () => {
+  it('marca a quien ya compraba en otro canal y agrega a los que solo compraron en GOmarket', () => {
+    const r = unirCompradores([u('1', true, false), u('2', false, true)], ['1', '3', '3'])
+    expect(r).toEqual([u('1', true, false, true), u('2', false, true, false), u('3', false, false, true)])
+  })
+})
+
 describe('condicionesMixSegmentos', () => {
   it('solo fechas: rango con params posicionales', () => {
     expect(condicionesMixSegmentos({ desde: '2026-09-01', hasta: '2026-09-15' })).toEqual({
-      where: 'order_delivered_at >= $1::date AND order_delivered_at < $2::date + 1',
+      where: `(order_delivered_at AT TIME ZONE INTERVAL '-03:00')::date BETWEEN $1::date AND $2::date`,
       params: ['2026-09-01', '2026-09-15'],
     })
   })
@@ -70,9 +97,9 @@ describe('condicionesMixSegmentos', () => {
 describe('ordenarFilasMix', () => {
   it('ordena alfabéticamente con S/D al final y no muta la entrada', () => {
     const filas = [
-      { segmento: 'S/D', propia: 1, terceros: 0, total: 1 },
-      { segmento: 'B2', propia: 1, terceros: 0, total: 1 },
-      { segmento: 'A4', propia: 1, terceros: 0, total: 1 },
+      { segmento: 'S/D' },
+      { segmento: 'B2' },
+      { segmento: 'A4' },
     ]
     const ordenadas = ordenarFilasMix(filas)
     expect(ordenadas.map(f => f.segmento)).toEqual(['A4', 'B2', 'S/D'])

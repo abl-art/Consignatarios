@@ -2,18 +2,20 @@
 
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import CanalPills, { type CanalTres } from '../finanzas/CanalPills'
+import CanalPills, { type Canal } from '../finanzas/CanalPills'
 import { getMixSegmentosFiltrado } from '@/lib/actions/segmentos'
 import { getFiltrosTerceros, type MerchantTercero } from '@/lib/actions/finanzas'
-import type { MixSegmentos } from '@/lib/segmentos'
+import type { MixSegmentos, CanalMix } from '@/lib/segmentos'
 
 // Mix de segmentos A1–D4 (Estructura de Crédito GO) de los compradores de
 // GOcelular como cuadro de doble entrada: letra (límite) × número (antigüedad),
-// con píldoras Total / GOcelular / GOcelular3ros, filtro de fechas de
+// con píldoras Total / GOcelular / GOmarket / GOcelular3ros, filtro de fechas de
 // compra y, con Terceros elegido, desplegables Merchant → Store para ver qué
 // tipo de usuarios trae cada cliente y cada tienda. Headers y totales en
 // magenta GOcuotas; las celdas van de verde (1, historial largo) a rojo
-// (4, sin historial) con intensidad por volumen.
+// (4, sin historial) con intensidad por volumen. Cada celda y cada total dicen
+// además qué parte de esos segmentos viene de GOcuotas (GOscore) y qué parte
+// es nuestro cálculo propio, siempre para la píldora elegida.
 
 const LETRAS = [
   { letra: 'A', detalle: 'Límite > 4.8 tickets' },
@@ -37,8 +39,21 @@ const COLOR_NUMERO: Record<string, [number, number, number]> = {
   '4': [239, 68, 68], // red-500
 }
 
+const CANALES: Canal[] = ['total', 'propia', 'gomarket', 'terceros']
+const pct1 = (n: number, base: number) => `${((n / base) * 100).toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`
+
+/** "GOcuotas 93,0% · nuestro 7,0%" de un grupo de clientes con segmento. */
+function Fuente({ total, deGocuotas, className }: { total: number; deGocuotas: number; className: string }) {
+  if (total === 0) return null
+  return (
+    <span className={`block text-[10px] whitespace-nowrap ${className}`} title={`${deGocuotas.toLocaleString('es-AR')} con el segmento de GOcuotas · ${(total - deGocuotas).toLocaleString('es-AR')} calculados por nosotros`}>
+      GOcuotas {pct1(deGocuotas, total)} · nuestro {pct1(total - deGocuotas, total)}
+    </span>
+  )
+}
+
 export default function SegmentosClientes({ mix: mixHistorico }: { mix: MixSegmentos }) {
-  const [canal, setCanalRaw] = useState<CanalTres>('total')
+  const [canal, setCanalRaw] = useState<Canal>('total')
   // Filtro de fechas: sin filtros aplicados se muestra el histórico precalculado
   const [desde, setDesde] = useState('')
   const [hasta, setHasta] = useState('')
@@ -105,7 +120,7 @@ export default function SegmentosClientes({ mix: mixHistorico }: { mix: MixSegme
   const merchant = merchants?.find(m => m.clientId === merchantId)
   const store = merchant?.stores.find(s => s.id === storeId)
 
-  const setCanal = (c: CanalTres) => {
+  const setCanal = (c: Canal) => {
     setCanalRaw(c)
     if (c !== 'terceros') {
       setMerchantId('')
@@ -129,15 +144,20 @@ export default function SegmentosClientes({ mix: mixHistorico }: { mix: MixSegme
     setHasta('')
   }
 
-  const valor = (f: { propia: number; terceros: number; total: number }) =>
-    canal === 'propia' ? f.propia : canal === 'terceros' ? f.terceros : f.total
-  const porSegmento = new Map(mix.filas.map(f => [f.segmento, valor(f)]))
-  const totalCanal = canal === 'propia' ? mix.totalPropia : canal === 'terceros' ? mix.totalTerceros : mix.totalClientes
+  const canalMix: CanalMix = canal
+  const porSegmento = new Map(mix.filas.map(f => [f.segmento, f[canalMix]]))
+  const gqPorSegmento = new Map(mix.filas.map(f => [f.segmento, f.deGocuotas[canalMix]]))
+  const totalCanal = { propia: mix.totalPropia, terceros: mix.totalTerceros, gomarket: mix.totalGomarket, total: mix.totalClientes }[canalMix]
   const sinDatos = porSegmento.get('S/D') ?? 0
   const celda = (l: string, n: string) => porSegmento.get(`${l}${n}`) ?? 0
   const totalLetra = (l: string) => NUMEROS.reduce((s, n) => s + celda(l, n.numero), 0)
   const totalNumero = (n: string) => LETRAS.reduce((s, l) => s + celda(l.letra, n), 0)
   const totalMatriz = LETRAS.reduce((s, l) => s + totalLetra(l.letra), 0)
+  // Mismas sumas, contando solo los segmentos tomados de GOcuotas
+  const gq = (l: string, n: string) => gqPorSegmento.get(`${l}${n}`) ?? 0
+  const gqLetra = (l: string) => NUMEROS.reduce((s, n) => s + gq(l, n.numero), 0)
+  const gqNumero = (n: string) => LETRAS.reduce((s, l) => s + gq(l.letra, n), 0)
+  const gqMatriz = LETRAS.reduce((s, l) => s + gqLetra(l.letra), 0)
   const maxCelda = Math.max(1, ...LETRAS.flatMap(l => NUMEROS.map(n => celda(l.letra, n.numero))))
 
   const pct = (n: number) => (totalCanal === 0 ? '—' : `${((n / totalCanal) * 100).toFixed(1)}%`)
@@ -185,7 +205,7 @@ export default function SegmentosClientes({ mix: mixHistorico }: { mix: MixSegme
               </select>
             </>
           )}
-          <CanalPills canal={canal} onChange={setCanal} />
+          <CanalPills canal={canal} onChange={setCanal} opciones={CANALES} />
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2 mb-4">
@@ -221,6 +241,29 @@ export default function SegmentosClientes({ mix: mixHistorico }: { mix: MixSegme
           </button>
         )}
       </div>
+
+      {totalMatriz > 0 && (
+        <div className={`mb-4 rounded-lg border border-gray-200 px-3 py-2.5 ${cargando ? 'opacity-50' : ''}`}>
+          <p className="text-xs text-gray-500 mb-1.5">¿De dónde sale el segmento de estos {totalMatriz.toLocaleString('es-AR')} clientes?</p>
+          <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
+            <p className="text-sm text-gray-700">
+              <span className="text-lg font-bold text-gray-900">{pct1(gqMatriz, totalMatriz)}</span> de la tabla de GOcuotas
+              <span className="text-xs text-gray-400"> · {gqMatriz.toLocaleString('es-AR')} clientes</span>
+            </p>
+            <p className="text-sm text-gray-700">
+              <span className="text-lg font-bold text-gray-900">{pct1(totalMatriz - gqMatriz, totalMatriz)}</span> calculado por nosotros
+              <span className="text-xs text-gray-400"> · {(totalMatriz - gqMatriz).toLocaleString('es-AR')} clientes</span>
+            </p>
+          </div>
+          <div className="mt-2 h-1.5 rounded-full bg-gray-200 overflow-hidden" aria-hidden>
+            <div className="h-full bg-magenta-600" style={{ width: `${(gqMatriz / totalMatriz) * 100}%` }} />
+          </div>
+        </div>
+      )}
+
+      {canal === 'gomarket' && !mix.gomarketDisponible && (
+        <p className="text-xs text-amber-600 mb-3">No se pudo leer la base de GOcuotas para identificar a los compradores de GOmarket. Probá de nuevo en un rato.</p>
+      )}
 
       {filtroActivo && !cargando && mix.totalClientes === 0 && (
         <p className="text-xs text-amber-600 mb-3">Sin compradores con órdenes entregadas para los filtros elegidos.</p>
@@ -263,12 +306,14 @@ export default function SegmentosClientes({ mix: mixHistorico }: { mix: MixSegme
                       <span className="block text-[10px] font-semibold text-gray-500">{l.letra}{n.numero}</span>
                       <span className="block text-sm font-bold text-gray-900">{v.toLocaleString('es-AR')}</span>
                       <span className="block text-[10px] text-gray-600">{pct(v)}</span>
+                      <Fuente total={v} deGocuotas={gq(l.letra, n.numero)} className="mt-0.5 text-gray-500" />
                     </td>
                   )
                 })}
                 <td className="rounded-lg bg-magenta-50 px-2 py-2.5 text-center align-middle">
                   <span className="block text-sm font-bold text-magenta-700">{totalLetra(l.letra).toLocaleString('es-AR')}</span>
                   <span className="block text-[10px] text-magenta-400">{pct(totalLetra(l.letra))}</span>
+                  <Fuente total={totalLetra(l.letra)} deGocuotas={gqLetra(l.letra)} className="mt-0.5 text-magenta-400" />
                 </td>
               </tr>
             ))}
@@ -281,6 +326,7 @@ export default function SegmentosClientes({ mix: mixHistorico }: { mix: MixSegme
                 <td key={n.numero} className="rounded-lg bg-magenta-50 px-2 py-2.5 text-center align-middle">
                   <span className="block text-sm font-bold text-magenta-700">{totalNumero(n.numero).toLocaleString('es-AR')}</span>
                   <span className="block text-[10px] text-magenta-400">{pct(totalNumero(n.numero))}</span>
+                  <Fuente total={totalNumero(n.numero)} deGocuotas={gqNumero(n.numero)} className="mt-0.5 text-magenta-400" />
                 </td>
               ))}
               <td className="rounded-lg bg-magenta-600 px-2 py-2.5 text-center align-middle">
@@ -293,10 +339,10 @@ export default function SegmentosClientes({ mix: mixHistorico }: { mix: MixSegme
       </div>
 
       <p className="text-[10px] text-gray-400 mt-3">
-        % sobre los compradores del canal elegido. Un cliente que compró en ambos canales cuenta en los dos; en Total, una sola vez.
+        % sobre los compradores del canal elegido. Un cliente que compró en más de un canal cuenta en cada uno; en Total, una sola vez.
         {sinDatos > 0 && ` · ${sinDatos} clientes sin segmento (sin límite conocido en GOcuotas).`}
-        {mix.oficiales != null && mix.estimados != null && mix.oficiales > 0 &&
-          ` · Fuente: segmento oficial de GOscore para ${mix.oficiales.toLocaleString('es-AR')} clientes; ${mix.estimados.toLocaleString('es-AR')} estimados con el cálculo propio (sin score reciente).`}
+        {' · GOcuotas / nuestro: de los clientes de cada casilla, cuántos tienen el segmento que publica GOcuotas y cuántos el que calculamos nosotros porque GOcuotas todavía no les asignó uno.'}
+        {(canal === 'gomarket' || canal === 'total') && ' · GOmarket no incluye las compras de hoy (sus compradores se identifican con la copia nocturna de GOcuotas).'}
         {filtroActivo && ' · Con filtros: compradores con al menos una orden entregada que los cumpla; el segmento mostrado es el actual (se recalcula a diario), no el del momento de la compra.'}
       </p>
     </div>

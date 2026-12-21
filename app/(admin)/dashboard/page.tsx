@@ -14,7 +14,7 @@ import { getMejorPrecio } from '@/lib/actions/compras'
 import { fetchInventarioResumen, type ProductoKey } from '@/lib/actions/inventario-resumen'
 import { fetchCuotasStats } from '@/lib/actions/finanzas'
 import { fetchOrdenesIncobrables } from '@/lib/gocelular'
-import { fetchMixSegmentos, type MixSegmentos } from '@/lib/segmentos'
+import { fetchMixSegmentos, MIX_VACIO } from '@/lib/segmentos'
 import SegmentosClientes from './SegmentosClientes'
 import DashboardTabs from '../finanzas/FinanzasTabs'
 import Link from 'next/link'
@@ -47,7 +47,7 @@ export default async function DashboardPage() {
     fetchCuotasStats().catch(() => ({ monto_contracargos: 0 })),
     fetchOrdenesIncobrables().catch(() => [] as string[]),
     fetchAccesoriosVentas30d().catch(() => ({ ordenes: 0, conAccesorios: 0, montoCentavos: 0 })),
-    fetchMixSegmentos().catch((): MixSegmentos => ({ filas: [], totalPropia: 0, totalTerceros: 0, totalClientes: 0, actualizadoAt: null })),
+    fetchMixSegmentos().catch(() => MIX_VACIO),
   ])
   const accesorios = resumenAccesorios(accesoriosRaw)
 
