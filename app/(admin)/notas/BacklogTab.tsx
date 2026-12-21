@@ -12,7 +12,7 @@ import {
   borrarTareaBacklog,
   reenviarMailBacklog,
 } from '@/lib/actions/backlog-operaciones'
-import { ordenarBacklog, labelPrioridad, PRIORIDADES, type TareaBacklog, type PrioridadBacklog } from '@/lib/backlog-operaciones'
+import { ordenarBacklog, labelPrioridad, partirDetalle, PRIORIDADES, type TareaBacklog, type PrioridadBacklog } from '@/lib/backlog-operaciones'
 
 const CHIP: Record<PrioridadBacklog, string> = {
   urgente: 'text-rose-700 bg-rose-50 border-rose-200',
@@ -23,7 +23,37 @@ const CHIP: Record<PrioridadBacklog, string> = {
 const fechaCorta = (iso: string) =>
   new Date(iso).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
 
+/** El detalle tal como se cargó (es el mismo texto del mail), con las listas "a | b | c" como tabla. */
+function DetalleTarea({ detalle }: { detalle: string }) {
+  return (
+    <div className="mt-2 space-y-2">
+      {partirDetalle(detalle).map((b, i) => b.tipo === 'texto' ? (
+        <p key={i} className="text-xs text-gray-600 whitespace-pre-wrap">{b.texto}</p>
+      ) : (
+        <div key={i} className="overflow-x-auto">
+          <table className="text-xs text-gray-700 border-collapse">
+            <thead>
+              <tr>{b.encabezado.map((c, j) => <th key={j} className="text-left font-semibold border border-gray-200 bg-gray-50 px-2 py-1">{c}</th>)}</tr>
+            </thead>
+            <tbody>
+              {b.filas.map((f, j) => (
+                <tr key={j}>{f.map((c, k) => <td key={k} className="border border-gray-200 px-2 py-1 align-top">{c}</td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export default function BacklogTab() {
+  const [abiertas, setAbiertas] = useState<Set<string>>(new Set())
+  const alternar = (id: string) => setAbiertas(prev => {
+    const s = new Set(prev)
+    if (!s.delete(id)) s.add(id)
+    return s
+  })
   const [tareas, setTareas] = useState<TareaBacklog[]>([])
   const [titulo, setTitulo] = useState('')
   const [detalle, setDetalle] = useState('')
@@ -122,7 +152,14 @@ export default function BacklogTab() {
                 </span>
                 <div className="flex-1 min-w-[200px]">
                   <p className="text-sm text-gray-900">{t.titulo}</p>
-                  {t.detalle && <p className="text-xs text-gray-500">{t.detalle}</p>}
+                  {t.detalle && (abiertas.has(t.id)
+                    ? <DetalleTarea detalle={t.detalle} />
+                    : <p className="text-xs text-gray-500 truncate max-w-xl">{t.detalle.split('\n')[0]}</p>)}
+                  {t.detalle && (
+                    <button onClick={() => alternar(t.id)} className="text-[11px] text-blue-600 hover:underline mt-0.5">
+                      {abiertas.has(t.id) ? 'Ocultar detalle' : 'Ver detalle'}
+                    </button>
+                  )}
                   <p className="text-[10px] text-gray-400 mt-0.5">
                     cargada {fechaCorta(t.creadoAt)}
                     {!t.mailEnviadoAt && (
@@ -171,10 +208,23 @@ export default function BacklogTab() {
           <summary className="text-sm font-semibold text-gray-700 cursor-pointer">✓ Realizadas ({realizadas.length})</summary>
           <ul className="divide-y divide-gray-100 mt-3">
             {realizadas.map(t => (
-              <li key={t.id} className="py-2 flex flex-wrap items-center gap-2 text-sm text-gray-500">
-                <span className={`text-[10px] font-semibold rounded px-1.5 py-0.5 border ${CHIP[t.prioridad]}`}>{labelPrioridad(t.prioridad)}</span>
-                <span className="line-through">{t.titulo}</span>
-                <span className="text-[10px] text-gray-400 ml-auto">realizada {t.realizadoAt ? fechaCorta(t.realizadoAt) : ''}</span>
+              <li key={t.id} className="py-2 text-sm text-gray-500">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`text-[10px] font-semibold rounded px-1.5 py-0.5 border ${CHIP[t.prioridad]}`}>{labelPrioridad(t.prioridad)}</span>
+                  <span className="line-through">{t.titulo}</span>
+                  <button onClick={() => alternar(t.id)} className="text-[11px] text-blue-600 hover:underline">
+                    {abiertas.has(t.id) ? 'Ocultar' : 'Ver lo que se mandó'}
+                  </button>
+                  <span className="text-[10px] text-gray-400 ml-auto">realizada {t.realizadoAt ? fechaCorta(t.realizadoAt) : ''}</span>
+                </div>
+                {abiertas.has(t.id) && (
+                  <div className="mt-1">
+                    <p className="text-[10px] text-gray-400">
+                      cargada {fechaCorta(t.creadoAt)} · {t.mailEnviadoAt ? `mail enviado ${fechaCorta(t.mailEnviadoAt)}` : 'el mail no se envió'}
+                    </p>
+                    {t.detalle ? <DetalleTarea detalle={t.detalle} /> : <p className="text-xs text-gray-400 mt-1">Sin detalle: solo se mandó el título.</p>}
+                  </div>
+                )}
               </li>
             ))}
           </ul>
