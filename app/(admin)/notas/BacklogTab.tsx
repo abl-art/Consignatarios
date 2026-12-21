@@ -12,7 +12,7 @@ import {
   borrarTareaBacklog,
   reenviarMailBacklog,
 } from '@/lib/actions/backlog-operaciones'
-import ObjetivosPanel from './ObjetivosPanel'
+import { CampoRico } from './formato-rico'
 import { ordenarBacklog, labelPrioridad, partirDetalle, PRIORIDADES, type TareaBacklog, type PrioridadBacklog } from '@/lib/backlog-operaciones'
 
 const CHIP: Record<PrioridadBacklog, string> = {
@@ -24,8 +24,10 @@ const CHIP: Record<PrioridadBacklog, string> = {
 const fechaCorta = (iso: string) =>
   new Date(iso).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
 
-/** El detalle tal como se cargó (es el mismo texto del mail), con las listas "a | b | c" como tabla. */
-function DetalleTarea({ detalle }: { detalle: string }) {
+/** El detalle tal como se cargó (el mismo del mail): con su formato si lo tiene, y si no con las listas "a | b | c" como tabla. */
+function DetalleTarea({ detalle, html }: { detalle: string; html?: string | null }) {
+  // El HTML llega saneado del servidor (lib/notas-html)
+  if (html) return <div className="texto-rico mt-2 text-xs text-gray-700 break-words" dangerouslySetInnerHTML={{ __html: html }} />
   return (
     <div className="mt-2 space-y-2">
       {partirDetalle(detalle).map((b, i) => b.tipo === 'texto' ? (
@@ -57,7 +59,8 @@ export default function BacklogTab() {
   })
   const [tareas, setTareas] = useState<TareaBacklog[]>([])
   const [titulo, setTitulo] = useState('')
-  const [detalle, setDetalle] = useState('')
+  const [detalle, setDetalle] = useState('') // HTML del cuadro con formato
+  const [vaciado, setVaciado] = useState(0)
   const [prioridad, setPrioridad] = useState<PrioridadBacklog>('durante_dia')
   const [aviso, setAviso] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -79,6 +82,7 @@ export default function BacklogTab() {
       if (res.error) { setError(res.error); return }
       setTitulo('')
       setDetalle('')
+      setVaciado(n => n + 1)
       setAviso(res.mailError ? `⚠ ${res.mailError}` : '✓ Tarea cargada — mail enviado a Yami')
       refrescar()
     })
@@ -99,8 +103,7 @@ export default function BacklogTab() {
   }
 
   return (
-    <div className="grid gap-5 items-start lg:grid-cols-2">
-    <div className="space-y-5 min-w-0">
+    <div className="space-y-5">
       <div className="bg-white rounded-xl border border-gray-200 p-5">
         <h2 className="text-sm font-semibold text-gray-900 mb-3">Nueva tarea para Yami</h2>
         <input
@@ -110,13 +113,9 @@ export default function BacklogTab() {
           placeholder="¿Qué hay que hacer?"
           className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-2"
         />
-        <textarea
-          value={detalle}
-          onChange={e => setDetalle(e.target.value)}
-          placeholder="Detalle (opcional)"
-          rows={2}
-          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-3"
-        />
+        <div className="mb-3">
+          <CampoRico key={vaciado} nombre="Detalle de la tarea" placeholder="Detalle (opcional)" onCambio={setDetalle} />
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           {PRIORIDADES.map(p => (
             <button
@@ -155,7 +154,7 @@ export default function BacklogTab() {
                 <div className="flex-1 min-w-[200px]">
                   <p className="text-sm text-gray-900">{t.titulo}</p>
                   {t.detalle && (abiertas.has(t.id)
-                    ? <DetalleTarea detalle={t.detalle} />
+                    ? <DetalleTarea detalle={t.detalle} html={t.detalleHtml} />
                     : <p className="text-xs text-gray-500 truncate max-w-xl">{t.detalle.split('\n')[0]}</p>)}
                   {t.detalle && (
                     <button onClick={() => alternar(t.id)} className="text-[11px] text-blue-600 hover:underline mt-0.5">
@@ -224,7 +223,7 @@ export default function BacklogTab() {
                     <p className="text-[10px] text-gray-400">
                       cargada {fechaCorta(t.creadoAt)} · {t.mailEnviadoAt ? `mail enviado ${fechaCorta(t.mailEnviadoAt)}` : 'el mail no se envió'}
                     </p>
-                    {t.detalle ? <DetalleTarea detalle={t.detalle} /> : <p className="text-xs text-gray-400 mt-1">Sin detalle: solo se mandó el título.</p>}
+                    {t.detalle ? <DetalleTarea detalle={t.detalle} html={t.detalleHtml} /> : <p className="text-xs text-gray-400 mt-1">Sin detalle: solo se mandó el título.</p>}
                   </div>
                 )}
               </li>
@@ -232,8 +231,6 @@ export default function BacklogTab() {
           </ul>
         </details>
       )}
-    </div>
-    <ObjetivosPanel />
     </div>
   )
 }

@@ -90,3 +90,16 @@ describe('partirDetalle', () => {
     expect(r.map(b => b.tipo === 'tabla' ? b.encabezado.length : 0)).toEqual([3, 4])
   })
 })
+
+describe('detalle con formato', () => {
+  it('el mail suma la versión HTML, con el título escapado y el detalle tal cual', () => {
+    const m = armarMailBacklog({ titulo: 'A <b> & B', detalle: '- uno', detalleHtml: '<ol><li>uno</li></ol>', prioridad: 'urgente' })
+    expect(m.cuerpo).toContain('- uno')
+    expect(m.html).toContain('Tarea: <b>A &lt;b&gt; &amp; B</b>')
+    expect(m.html).toContain('<div><ol><li>uno</li></ol></div>')
+    expect(m.html).toContain('href="https://goabl.app/notas"')
+  })
+  it('sin formato el mail sale solo en texto, como antes', () => {
+    expect(armarMailBacklog({ titulo: 'x', detalle: 'd', prioridad: 'urgente' }).html).toBeUndefined()
+  })
+})

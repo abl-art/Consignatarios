@@ -7,6 +7,7 @@ import { aplicarOps, hoyArgentina } from '@/lib/todos'
 import { modificarTodos } from '@/lib/todos-server'
 import { conPermisoNotas, soloError } from '@/lib/notas-permisos'
 import { crearTareaYAvisar, DESTINATARIA } from '@/lib/backlog-server'
+import { sanearHtml } from '@/lib/notas-html'
 import {
   armarMailBacklog,
   todoDeCompletada,
@@ -19,6 +20,7 @@ function mapear(r: Record<string, unknown>): TareaBacklog {
     id: r.id as string,
     titulo: r.titulo as string,
     detalle: (r.detalle as string) ?? null,
+    detalleHtml: typeof r.detalle_html === 'string' && r.detalle_html ? sanearHtml(r.detalle_html) : null,
     prioridad: r.prioridad as PrioridadBacklog,
     creadoAt: r.creado_at as string,
     realizadoAt: (r.realizado_at as string) ?? null,
@@ -34,14 +36,15 @@ export async function getBacklog(): Promise<TareaBacklog[]> {
   }, () => [])
 }
 
-/** Crea la tarea desde /notas. Ver crearTareaYAvisar. */
+/** Crea la tarea desde /notas; `detalle` es el HTML del cuadro con formato. Ver crearTareaYAvisar. */
 export async function crearTareaBacklog(
   titulo: string,
   detalle: string,
   prioridad: PrioridadBacklog,
 ): Promise<{ ok?: true; mailError?: string; error?: string }> {
   return conPermisoNotas('operar', async () => {
-    return crearTareaYAvisar(titulo, detalle, prioridad)
+    if (typeof titulo !== 'string' || typeof detalle !== 'string') return { error: 'Datos inválidos.' }
+    return crearTareaYAvisar(titulo, '', prioridad, detalle)
   }, soloError)
 }
 
@@ -53,7 +56,7 @@ export async function reenviarMailBacklog(id: string): Promise<{ ok?: true; erro
     if (!fila) return { error: 'Tarea no encontrada.' }
     const t = mapear(fila)
     const mail = armarMailBacklog(t)
-    const envio = await enviarMail({ para: DESTINATARIA, asunto: mail.asunto, texto: mail.cuerpo })
+    const envio = await enviarMail({ para: DESTINATARIA, asunto: mail.asunto, texto: mail.cuerpo, html: mail.html })
     if (!envio.ok) return { error: envio.error }
     await admin.from('backlog_operaciones').update({ mail_enviado_at: new Date().toISOString() }).eq('id', id)
     revalidatePath('/notas')

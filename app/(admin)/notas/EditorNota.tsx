@@ -1,15 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { BarraFormato, useFormato } from './formato-rico'
 import type { EstadoGuardado } from '@/lib/cola-guardado'
 import type { Nodo } from '@/lib/notas-arbol'
-
-const FORMATOS = [
-  { cmd: 'bold', tecla: 'b', label: 'N', nombre: 'Negrita', atajo: 'Ctrl+B', clase: 'font-bold' },
-  { cmd: 'italic', tecla: 'i', label: 'I', nombre: 'Cursiva', atajo: 'Ctrl+I', clase: 'italic' },
-  { cmd: 'underline', tecla: 'u', label: 'S', nombre: 'Subrayado', atajo: 'Ctrl+U', clase: 'underline' },
-  { cmd: 'insertUnorderedList', tecla: null, label: '• Lista', nombre: 'Viñetas', atajo: 'Tab: subnivel, Shift+Tab: volver', clase: '' },
-] as const
 
 /** Posición del cursor contada en caracteres, para reponerla si cambia el HTML. */
 function leerCursor(el: HTMLElement): number | null {
@@ -40,29 +34,6 @@ function ponerCursor(el: HTMLElement, posicion: number) {
   sel?.addRange(r)
 }
 
-const NIVELES_VINETA = 3 // la viñeta y dos subniveles
-
-/** Nivel (1 = principal) de cada viñeta que toca la selección; vacío si no hay ninguna. */
-function nivelesDeVineta(el: HTMLElement): number[] {
-  const sel = window.getSelection()
-  if (!sel?.rangeCount || !el.contains(sel.anchorNode)) return []
-  const r = sel.getRangeAt(0)
-  const nivel = (nodo: Element | null) => {
-    let n = 0
-    for (let x = nodo; x && x !== el; x = x.parentElement) if (x.matches('ul, ol')) n++
-    return n
-  }
-  if (r.collapsed) {
-    const desde = r.startContainer instanceof Element ? r.startContainer : r.startContainer.parentElement
-    const li = desde?.closest('li')
-    return li && el.contains(li) ? [nivel(li)] : []
-  }
-  // Solo las que tienen texto propio elegido: la que contiene a otra no cuenta por su hija
-  return Array.from(el.querySelectorAll('li'))
-    .filter(li => Array.from(li.childNodes).some(h => !(h instanceof Element && h.matches('ul, ol')) && r.intersectsNode(h)))
-    .map(nivel)
-}
-
 interface Props {
   nodo: Nodo
   ruta: string
@@ -80,8 +51,7 @@ interface Props {
 export default function EditorNota({ nodo, ruta, revision, estado, cargarTexto, onEditar, onReintentar, onRenombrar, onRecordatorio, onMail, onVolver }: Props) {
   const editorRef = useRef<HTMLDivElement>(null)
   const idCargado = useRef(nodo.id)
-  const ultimoRango = useRef<Range | null>(null)
-  const [activos, setActivos] = useState<Record<string, boolean>>({})
+  const { activos, aplicar, alTeclear, olvidarSeleccion } = useFormato(editorRef)
   const cargarRef = useRef(cargarTexto)
   cargarRef.current = cargarTexto
 
@@ -96,65 +66,9 @@ export default function EditorNota({ nodo, ruta, revision, estado, cargarTexto, 
     if (el.innerHTML === html) return
     const cursor = document.activeElement === el && !otraNota ? leerCursor(el) : null
     el.innerHTML = html
-    ultimoRango.current = null
+    olvidarSeleccion()
     if (cursor !== null) ponerCursor(el, cursor)
-  }, [nodo.id, revision])
-
-  const leerFormato = useCallback(() => {
-    const el = editorRef.current
-    const sel = window.getSelection()
-    if (!el || !sel?.rangeCount || !el.contains(sel.anchorNode)) {
-      setActivos(prev => (Object.keys(prev).length ? {} : prev))
-      return
-    }
-    ultimoRango.current = sel.getRangeAt(0).cloneRange()
-    setActivos(Object.fromEntries(FORMATOS.map(f => [f.cmd, document.queryCommandState(f.cmd)])))
-  }, [])
-
-  useEffect(() => {
-    document.addEventListener('selectionchange', leerFormato)
-    return () => document.removeEventListener('selectionchange', leerFormato)
-  }, [leerFormato])
-
-  function aplicar(cmd: string) {
-    const el = editorRef.current
-    if (!el) return
-    if (document.activeElement !== el) {
-      const rango = ultimoRango.current
-      el.focus()
-      const sel = window.getSelection()
-      if (rango && el.contains(rango.startContainer)) {
-        sel?.removeAllRanges()
-        sel?.addRange(rango)
-      }
-    }
-    document.execCommand(cmd, false)
-    leerFormato() // sin texto seleccionado no hay 'selectionchange'
-  }
-
-  /** Tab en una viñeta la baja de nivel, y en el último la quita. Shift+Tab la sube. */
-  function tabular(e: React.KeyboardEvent) {
-    const el = editorRef.current
-    const niveles = el ? nivelesDeVineta(el) : []
-    // Fuera de una viñeta, Tab sigue pasando al próximo control
-    if (!el || !niveles.length) return
-    e.preventDefault()
-    if (e.shiftKey) document.execCommand('outdent')
-    else if (Math.max(...niveles) < NIVELES_VINETA) document.execCommand('indent')
-    else if (Math.min(...niveles) >= NIVELES_VINETA) {
-      for (let i = Math.max(...niveles); i > 0 && nivelesDeVineta(el).length; i--) document.execCommand('outdent')
-    }
-    leerFormato()
-  }
-
-  function alTeclear(e: React.KeyboardEvent) {
-    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) return tabular(e)
-    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return
-    const f = FORMATOS.find(x => x.tecla === e.key.toLowerCase())
-    if (!f) return
-    e.preventDefault()
-    aplicar(f.cmd)
-  }
+  }, [nodo.id, revision, olvidarSeleccion])
 
   return (
     <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
@@ -172,25 +86,7 @@ export default function EditorNota({ nodo, ruta, revision, estado, cargarTexto, 
         </div>
         <CampoTituloNota key={nodo.id} titulo={nodo.titulo} onRenombrar={onRenombrar} />
         <div className="flex flex-wrap items-center gap-2">
-          <div role="toolbar" aria-label="Formato" className="flex gap-0.5">
-            {FORMATOS.map(f => (
-              <button
-                key={f.cmd}
-                type="button"
-                // Sin esto el clic le saca la selección al editor y el formato no se aplica
-                onMouseDown={e => e.preventDefault()}
-                onClick={() => aplicar(f.cmd)}
-                aria-pressed={!!activos[f.cmd]}
-                aria-label={f.nombre}
-                title={`${f.nombre} (${f.atajo})`}
-                className={`min-w-[32px] h-8 px-2 text-sm rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-magenta-400 ${f.clase} ${
-                  activos[f.cmd] ? 'bg-magenta-100 text-magenta-700' : 'text-gray-700 hover:bg-gray-100'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
+          <BarraFormato activos={activos} aplicar={aplicar} />
           <div className="flex flex-wrap gap-2 sm:ml-auto">
             <button type="button" onClick={onRecordatorio} className={BOTON_ACCION}>Agregar recordatorio</button>
             <button type="button" onClick={onMail} className={BOTON_ACCION}>Mandar mail</button>
