@@ -10,3 +10,6 @@ create table if not exists backlog_operaciones (
   realizado_at timestamptz,
   mail_enviado_at timestamptz
 );
+
+-- Detalle con formato (negrita, listas…), saneado. `detalle` guarda su texto plano.
+alter table backlog_operaciones add column if not exists detalle_html text;

@@ -1,12 +1,17 @@
 // Backlog Operaciones: TODOs de Emiliano para Yamila con tres prioridades.
 // Lógica pura — el mail y la DB viven en lib/actions/backlog-operaciones.ts.
 
+import { escaparHtml } from './escapar-html'
+
 export type PrioridadBacklog = 'urgente' | 'durante_dia' | 'puede_esperar'
 
 export interface TareaBacklog {
   id: string
   titulo: string
+  /** Texto plano del detalle: lo usan el mail y la vista previa. */
   detalle: string | null
+  /** El mismo detalle con formato (ya saneado), si se cargó desde la pantalla. */
+  detalleHtml?: string | null
   prioridad: PrioridadBacklog
   creadoAt: string
   realizadoAt: string | null
@@ -34,8 +39,10 @@ export function ordenarBacklog(tareas: TareaBacklog[]): TareaBacklog[] {
   })
 }
 
-/** Asunto y cuerpo del mail que recibe Yamila al cargarse una tarea. */
-export function armarMailBacklog(t: { titulo: string; detalle: string | null; prioridad: PrioridadBacklog }): { asunto: string; cuerpo: string } {
+const LINK = 'https://goabl.app/notas'
+
+/** Asunto y cuerpo del mail que recibe Yamila al cargarse una tarea. Con detalle con formato suma la versión HTML. */
+export function armarMailBacklog(t: { titulo: string; detalle: string | null; detalleHtml?: string | null; prioridad: PrioridadBacklog }): { asunto: string; cuerpo: string; html?: string } {
   const etiqueta = t.prioridad === 'urgente' ? '🔴 URGENTE' : t.prioridad === 'durante_dia' ? '🟡 Durante el día' : '⚪ Puede esperar 1 día'
   return {
     asunto: `[Backlog Operaciones] ${etiqueta}: ${t.titulo}`,
@@ -49,8 +56,17 @@ export function armarMailBacklog(t: { titulo: string; detalle: string | null; pr
       ...(t.detalle ? [``, t.detalle] : []),
       ``,
       `Cuando la termines, marcala como realizada acá:`,
-      `https://goabl.app/notas (pestaña Backlog Operaciones)`,
+      `${LINK} (pestaña Backlog Operaciones)`,
     ].join('\n'),
+    ...(t.detalleHtml ? {
+      html: [
+        `<p>Hola Yami,</p>`,
+        `<p>Tenés una tarea nueva en el Backlog de Operaciones:</p>`,
+        `<p>Prioridad: ${escaparHtml(etiqueta)}<br>Tarea: <b>${escaparHtml(t.titulo)}</b></p>`,
+        `<div>${t.detalleHtml}</div>`,
+        `<p>Cuando la termines, marcala como realizada acá:<br><a href="${LINK}">${LINK}</a> (pestaña Backlog Operaciones)</p>`,
+      ].join('\n'),
+    } : {}),
   }
 }
 

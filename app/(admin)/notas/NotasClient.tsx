@@ -4,6 +4,7 @@ import { useState } from 'react'
 import BacklogTab from './BacklogTab'
 import MailsTab from './MailsTab'
 import NotasTab from './NotasTab'
+import ObjetivosPanel from './ObjetivosPanel'
 import TodoTab from './TodoTab'
 import type { MailBorrador } from '@/lib/mail-borradores'
 import type { TodosPorFecha } from '@/lib/todos'
@@ -16,6 +17,7 @@ interface Props {
 const TABS = [
   { id: 'todo', label: 'ToDo' },
   { id: 'backlog', label: 'Backlog Operaciones' },
+  { id: 'objetivos', label: 'Objetivos' },
   { id: 'notas', label: 'Notas' },
   { id: 'mails', label: 'Mails' },
 ] as const
@@ -60,6 +62,9 @@ export default function NotasClient({ initialTodos, initialNotasEventos }: Props
       </div>
       <div style={{ display: tab === 'backlog' ? 'block' : 'none' }}>
         <BacklogTab />
+      </div>
+      <div style={{ display: tab === 'objetivos' ? 'block' : 'none' }}>
+        <ObjetivosPanel />
       </div>
       <div style={{ display: tab === 'notas' ? 'block' : 'none' }}>
         <NotasTab
