@@ -142,6 +142,17 @@ describe('traducirRespuestaPrecios', () => {
     expect(r.mensaje).toContain('Volvé a probar')
   })
 
+  it('price_drift muestra el precio actual que informa GOmarket', () => {
+    const r = traducirRespuestaPrecios(skus, false, 409, { code: 'price_drift', errors: [{ path: 'lines[0].expected_price', code: 'price_drift', current_price: '801900.00', current_compare_at_price: null }] })
+    expect(r.porSku.A.ok).toBe(false)
+    expect(r.porSku.A.texto).toMatch(/^Alguien cambió este precio en GOmarket después de leerlo: ahora está a \$\s?801\.900$/)
+  })
+
+  it('price_drift con precio actual ilegible deja el texto de siempre', () => {
+    const r = traducirRespuestaPrecios(skus, false, 409, { code: 'price_drift', errors: [{ path: 'lines[0].expected_price', code: 'price_drift', current_price: null }] })
+    expect(r.porSku.A.texto).toBe('Alguien cambió este precio en GOmarket después de leerlo')
+  })
+
   it('error que nombra la línea por sku', () => {
     const r = traducirRespuestaPrecios(skus, false, 422, { errors: [{ sku: 'A', code: 'price_delta_exceeded' }] })
     expect(r.porSku.A).toEqual({ ok: false, texto: 'Cambia más de 50%: GOmarket no lo acepta' })

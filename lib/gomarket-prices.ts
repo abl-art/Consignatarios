@@ -197,7 +197,10 @@ export function traducirRespuestaPrecios(
 
   const sueltos: string[] = []
   for (const e of body?.errors ?? []) {
-    const texto = POR_LINEA[e.code ?? ''] ?? e.message ?? e.code ?? 'dato no aceptado'
+    let texto = POR_LINEA[e.code ?? ''] ?? e.message ?? e.code ?? 'dato no aceptado'
+    // En price_drift GOmarket informa a cuánto está hoy el producto
+    const actual = e.code === 'price_drift' ? Number(e.current_price) : NaN
+    if (Number.isFinite(actual) && actual > 0) texto += `: ahora está a $${Math.round(actual).toLocaleString('es-AR')}`
     const sku = ubicar(e)
     if (sku) porSku[sku] = { ok: false, texto: porSku[sku] ? `${porSku[sku].texto}; ${texto}` : texto }
     else sueltos.push(texto)
