@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useId, useState } from 'react'
-import { getAltasPanel, procesarAltas, type AltaPanel, type EdicionAlta } from '@/lib/actions/compras-altas'
+import { cambiarCodigoAlta, getAltasPanel, procesarAltas, type AltaPanel, type EdicionAlta } from '@/lib/actions/compras-altas'
 
 type Plataforma = AltaPanel['plataforma']
 const CATALOGOS: { plataforma: Plataforma; nombre: string; despues: string }[] = [
@@ -61,6 +61,8 @@ function TablaAltas({ catalogo, altas, onCambio }: { catalogo: (typeof CATALOGOS
   const [porLinea, setPorLinea] = useState<Record<string, { ok: boolean; texto: string }>>({})
   /** Contenido exacto de la última prueba que salió bien: solo eso se puede dar de alta */
   const [probado, setProbado] = useState<string | null>(null)
+  const [codigos, setCodigos] = useState<Record<string, string>>({})
+  const [cambiando, setCambiando] = useState<string | null>(null)
 
   const gomarket = catalogo.plataforma === 'gomarket'
   const enviables = altas.filter(a => !a.manual)
@@ -101,6 +103,23 @@ function TablaAltas({ catalogo, altas, onCambio }: { catalogo: (typeof CATALOGOS
     }
   }
 
+  async function cambiarCodigo(a: AltaPanel) {
+    const nuevo = (codigos[a.id] ?? a.codigoSugerido ?? '').trim()
+    setCambiando(a.id)
+    setMensaje(null)
+    try {
+      const r = await cambiarCodigoAlta(a.id, nuevo)
+      if ('error' in r) { setPorLinea(p => ({ ...p, [a.id]: { ok: false, texto: r.error } })); return }
+      setPorLinea(({ [a.id]: _, ...resto }) => resto)
+      setMensaje({ ok: true, texto: `${a.sku} ahora es ${r.codigo}${r.notas ? (r.notas === 1 ? ', también en su nota de pedido' : `, también en sus ${r.notas} notas de pedido`) : ''}. Ya lo podés probar y dar de alta.` })
+      await onCambio()
+    } catch {
+      setPorLinea(p => ({ ...p, [a.id]: { ok: false, texto: 'No se pudo cambiar el código. Intentá de nuevo.' } }))
+    } finally {
+      setCambiando(null)
+    }
+  }
+
   if (altas.length === 0 && !mensaje) return null
   return (
     <div>
@@ -125,7 +144,7 @@ function TablaAltas({ catalogo, altas, onCambio }: { catalogo: (typeof CATALOGOS
               {altas.map(a => {
                 const d = datos(a)
                 const l = porLinea[a.id]
-                const fijo = !!a.manual || ocupado !== null
+                const fijo = !!a.manual || ocupado !== null || cambiando !== null
                 const campo = (c: 'nombre' | 'marca' | 'variante', etiqueta: string, max: number, ancho: string) => (
                   <td className={`px-2 py-2 ${ancho}`}>
                     <input aria-label={`${etiqueta} de ${a.sku}`} value={d[c]} maxLength={max} disabled={fijo} onChange={e => editar(a.id, c, e.target.value)} className={ENTRADA} />
@@ -144,6 +163,26 @@ function TablaAltas({ catalogo, altas, onCambio }: { catalogo: (typeof CATALOGOS
                     </td>
                     <td className="px-2 py-3 whitespace-nowrap font-medium text-gray-800">
                       {a.sku}
+                      {a.codigoSugerido !== null && (
+                        <span className="mt-1 flex items-center gap-1 font-normal">
+                          <input
+                            aria-label={`Código nuevo para ${a.sku}`}
+                            value={codigos[a.id] ?? a.codigoSugerido}
+                            maxLength={50}
+                            disabled={ocupado !== null || cambiando !== null}
+                            onChange={e => setCodigos(c => ({ ...c, [a.id]: e.target.value }))}
+                            className={`${ENTRADA} w-32`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => cambiarCodigo(a)}
+                            disabled={ocupado !== null || cambiando !== null || !(codigos[a.id] ?? a.codigoSugerido).trim()}
+                            className="px-2 py-1 text-xs font-semibold rounded-md bg-gray-900 text-white hover:bg-gray-800 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                          >
+                            {cambiando === a.id ? 'Cambiando…' : 'Cambiar código'}
+                          </button>
+                        </span>
+                      )}
                       {a.proveedor && <span className="block text-xs font-normal text-gray-500">{a.proveedor}</span>}
                     </td>
                     {campo('nombre', 'Nombre', 60, 'min-w-[18rem]')}

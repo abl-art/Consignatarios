@@ -29,7 +29,7 @@ vi.mock('@/lib/db-pool', () => ({
 }))
 falso.actual = crearSupabaseFalso(UNICAS_IMPORTAR)
 
-import { getAltasPanel, procesarAltas } from '@/lib/actions/compras-altas'
+import { cambiarCodigoAlta, getAltasPanel, procesarAltas } from '@/lib/actions/compras-altas'
 import { colorDelNombre, prepararAltaGomarket, referenciaLote, traducirRespuesta } from '@/lib/compras-import/alta-envio'
 import { nombreSkuGomarket } from '@/lib/gomarket-catalogo'
 
@@ -118,6 +118,42 @@ describe('getAltasPanel', () => {
     if ('error' in r) throw new Error(r.error)
     expect(r.altas).toHaveLength(2)
     expect(r.aviso).toMatch(/No se pudo leer/)
+  })
+})
+
+describe('cambiarCodigoAlta', () => {
+  const P = '00000000-0000-4000-8000-0000000000aa'
+  const nota = (id: string, extra: Record<string, unknown> = {}) => ({
+    key: `pedido_${id}`, updated_at: '2026-12-23T00:00:00.000Z',
+    value: JSON.stringify({ id, items: [{ productoId: P, productoCodigo: 'QV 5.5', cantidad: 5 }, { productoId: 'otro', productoCodigo: 'QV 5.5', cantidad: 1 }], ...extra }),
+  })
+  const items = (id: string) => (JSON.parse((falso.actual.db.flujo_config.find(f => f.key === `pedido_${id}`) as { value: string }).value) as { items: { productoCodigo: string }[] }).items.map(i => i.productoCodigo)
+  beforeEach(() => {
+    falso.actual.db.compras_altas = [alta(A, 'QV 5.5', {}, { producto_id: P }), alta(B, 'FLOR5536')]
+    falso.actual.db.compras_productos = [{ id: P, codigo: 'QV 5.5', ean: null }, { id: 'p2', codigo: 'FLOR5536', ean: null }]
+    falso.actual.db.flujo_config = [nota('NP-1-a'), nota('NP-2-b', { gocelular: { estado: 'informado' } })]
+  })
+  it('cambia el código en el alta, el producto y la nota sin informar; después se puede enviar', async () => {
+    expect((await getAltasPanel() as { altas: { sku: string; codigoSugerido: string | null }[] }).altas[0]).toMatchObject({ sku: 'QV 5.5', codigoSugerido: 'QV5.5' })
+    expect(await cambiarCodigoAlta(A, ' QV5.5 ')).toEqual({ ok: true, codigo: 'QV5.5', notas: 1 })
+    expect(de(A).sku).toBe('QV5.5')
+    expect(falso.actual.db.compras_productos[0].codigo).toBe('QV5.5')
+    expect(items('NP-1-a')).toEqual(['QV5.5', 'QV 5.5'])
+    expect(items('NP-2-b')).toEqual(['QV 5.5', 'QV 5.5'])
+    expect((await procesarAltas('gomarket', 'probar', [ed(A)])).ok).toBe(true)
+    expect(envios[0].body.lines[0].sku).toBe('QV5.5')
+  })
+  it('no cambia nada si el código es inválido, ya se usa o el alta no está pendiente', async () => {
+    expect(await cambiarCodigoAlta(A, 'QV/5')).toHaveProperty('error')
+    expect(await cambiarCodigoAlta(A, 'flor5536')).toHaveProperty('error')
+    catalogo.gomarket = ['qv5.5']
+    expect(await cambiarCodigoAlta(A, 'QV5.5')).toHaveProperty('error')
+    catalogo.gomarket = []
+    de(A).estado = 'confirmada'
+    expect(await cambiarCodigoAlta(A, 'QV5.5')).toHaveProperty('error')
+    permisos.ok = false
+    expect(await cambiarCodigoAlta(A, 'QV5.5')).toHaveProperty('error')
+    expect([de(A).sku, falso.actual.db.compras_productos[0].codigo, items('NP-1-a')[0]]).toEqual(['QV 5.5', 'QV 5.5', 'QV 5.5'])
   })
 })
 
