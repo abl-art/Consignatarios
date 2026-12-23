@@ -52,6 +52,9 @@ export function marcaDeAlta(datos: Record<string, unknown>): string | null {
 /** Formato de código de GoMarket (contrato del 17/12/2026) */
 export const skuValido = (sku: string): boolean => /^[A-Za-z0-9._-]{1,50}$/.test(sku.trim())
 
+/** Propuesta de código válido: sin espacios y con guion en lugar de lo que GoMarket no acepta («QV 5.5» → «QV5.5», «AB/12» → «AB-12») */
+export const skuSugerido = (sku: string): string => sku.trim().replace(/\s+/g, '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50)
+
 /** Lo que se corrigió a mano en el panel de altas (datos.envio) */
 function corregido(datos: Record<string, unknown>, campo: 'nombre' | 'marca' | 'variante'): string | null {
   const e = datos.envio

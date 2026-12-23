@@ -16,7 +16,7 @@ import { crearTareaYAvisar } from '@/lib/backlog-server'
 import { tareaPublicaciones } from '@/lib/backlog-operaciones'
 import { depositoDePerfil } from '@/lib/compras-import/destino-nota'
 import {
-  MAX_LINEAS_LOTE, hashLineas, lineaAddon, lineaGomarket, prepararAltaAddon, prepararAltaGomarket, referenciaLote, skuValido, traducirRespuesta,
+  MAX_LINEAS_LOTE, hashLineas, lineaAddon, lineaGomarket, prepararAltaAddon, prepararAltaGomarket, referenciaLote, skuSugerido, skuValido, traducirRespuesta,
   type EnvioAlta, type ResultadoLinea,
 } from '@/lib/compras-import/alta-envio'
 
@@ -47,6 +47,8 @@ export interface AltaPanel {
   envio: EnvioAlta
   /** Por qué no se puede mandar por el endpoint (celular nuevo, SKU con formato inválido); null = se puede */
   manual: string | null
+  /** Código propuesto cuando el SKU no tiene el formato de GoMarket: se corrige desde el panel. null = no hace falta */
+  codigoSugerido: string | null
 }
 
 async function permiso(nivel: 'ver' | 'operar'): Promise<string | null> {
@@ -133,14 +135,83 @@ export async function getAltasPanel(): Promise<{ altas: AltaPanel[]; aviso: stri
       return {
         id: a.id, plataforma: a.plataforma, sku: a.sku, estado: a.estado, envio,
         proveedor: texto(a.datos?.proveedor_nombre), categoria: texto(a.datos?.categoria),
+        codigoSugerido: a.plataforma === 'gomarket' && !esEquipo(a) && !skuValido(a.sku) ? skuSugerido(a.sku) : null,
         manual: esEquipo(a)
           ? 'Modelo de celular nuevo: lo tiene que crear un operador de GoCelular'
           : a.plataforma === 'gomarket' && !skuValido(a.sku)
-            ? 'No se puede enviar: GoMarket no acepta espacios ni barras en el SKU. Hay que cambiarle el código'
+            ? 'GoMarket no acepta espacios ni barras en el SKU: cambiale el código para poder darlo de alta'
             : null,
       }
     }),
   }
+}
+
+/**
+ * Cambia el código de un alta pendiente cuyo SKU GoMarket no acepta. Lo cambia
+ * en el alta, en el producto de 360 y en las notas de pedido sin informar, para
+ * que la compra se informe con el mismo código que se da de alta.
+ */
+export async function cambiarCodigoAlta(id: string, codigo: string): Promise<{ ok: true; codigo: string; notas: number } | { error: string }> {
+  const sinPermiso = await permiso('operar')
+  if (sinPermiso) return { error: sinPermiso }
+  if (!esUuid(id) || typeof codigo !== 'string') return { error: 'Datos inválidos' }
+  const nuevo = codigo.trim()
+  if (!skuValido(nuevo)) return { error: 'El código puede tener hasta 50 letras, números, punto, guion o guion bajo, sin espacios ni barras.' }
+  const supabase = createAdminClient()
+  const leida = await supabase.from('compras_altas').select(COLUMNAS).eq('id', id).maybeSingle()
+  const alta = leida.data as AltaRow | null
+  if (leida.error || !alta) return { error: 'No se encontró el alta. Actualizá la lista.' }
+  if (alta.estado !== 'pendiente') return { error: 'Esta alta ya no está pendiente: no se le puede cambiar el código.' }
+  if (alta.sku === nuevo) return { error: 'Es el mismo código.' }
+
+  // Que el código nuevo no sea de otro producto: en 360, en otra alta o en el catálogo
+  // (en ilike el guion bajo es comodín: la igualdad exacta se controla acá)
+  const clave = (x: string) => x.trim().toUpperCase()
+  const enUso = await supabase.from('compras_productos').select('id, codigo').ilike('codigo', nuevo).limit(20)
+  if (enUso.error) return { error: 'No se pudo controlar el código. Probá de nuevo.' }
+  if (((enUso.data ?? []) as { id: string; codigo: string | null }[]).some(p => p.id !== alta.producto_id && clave(p.codigo ?? '') === clave(nuevo))) return { error: `Ya hay otro producto en 360 con el código ${nuevo}.` }
+  const otraAlta = await supabase.from('compras_altas').select('id, sku').eq('plataforma', alta.plataforma).ilike('sku', nuevo).limit(20)
+  if (otraAlta.error) return { error: 'No se pudo controlar el código. Probá de nuevo.' }
+  if (((otraAlta.data ?? []) as { id: string; sku: string }[]).some(a => a.id !== id && clave(a.sku) === clave(nuevo))) return { error: `Ya hay otra alta con el código ${nuevo}.` }
+  const catalogos = await leerCatalogos()
+  const catalogo = catalogos ? (alta.plataforma === 'gomarket' ? catalogos.gomarket : catalogos.addons) : []
+  if (catalogo.some(x => clave(x) === clave(nuevo))) return { error: `El código ${nuevo} ya existe en el catálogo.` }
+
+  // Notas de pedido con este producto. Una ya informada no se toca: del otro lado quedó con el código viejo
+  const notas: { key: string; updated_at: string | null; valor: string }[] = []
+  if (alta.producto_id) {
+    const r = await supabase.from('flujo_config').select('key, value, updated_at').like('key', 'pedido_NP-%').like('value', `%${alta.producto_id}%`)
+    if (r.error) return { error: 'No se pudieron leer las notas de pedido. No se cambió nada.' }
+    for (const f of (r.data ?? []) as { key: string; value: string; updated_at: string | null }[]) {
+      try {
+        const p = JSON.parse(f.value) as { gocelular?: { estado?: string }; items?: { productoId?: string; productoCodigo?: string }[] }
+        const suyos = (p.items ?? []).filter(i => i.productoId === alta.producto_id && i.productoCodigo === alta.sku)
+        if (!suyos.length || p.gocelular?.estado === 'informado') continue
+        for (const i of suyos) i.productoCodigo = nuevo
+        notas.push({ key: f.key, updated_at: f.updated_at, valor: JSON.stringify(p) })
+      } catch {
+        // Un valor que no es un pedido no se toca
+      }
+    }
+  }
+
+  const ahora = new Date().toISOString()
+  // Primero el alta: si el código choca con la clave única, no se tocó nada más
+  const a = await supabase.from('compras_altas').update({ sku: nuevo, updated_at: ahora }).eq('id', id).eq('estado', 'pendiente').eq('sku', alta.sku).select('id')
+  if (a.error || !((a.data ?? []) as unknown[]).length) return { error: 'No se pudo cambiar el código del alta. No se cambió nada.' }
+  const pendientes: string[] = []
+  if (alta.producto_id) {
+    const p = await supabase.from('compras_productos').update({ codigo: nuevo }).eq('id', alta.producto_id)
+    if (p.error) pendientes.push('el producto en 360')
+  }
+  for (const n of notas) {
+    const q = supabase.from('flujo_config').update({ value: n.valor, updated_at: ahora }).eq('key', n.key)
+    const u = await (n.updated_at === null ? q.is('updated_at', null) : q.eq('updated_at', n.updated_at)).select('key')
+    if (u.error || !((u.data ?? []) as unknown[]).length) pendientes.push(`la nota ${n.key.replace('pedido_', '')}`)
+  }
+  revalidatePath('/compras')
+  if (pendientes.length) return { error: `El alta quedó con el código ${nuevo}, pero no se pudo cambiar en ${pendientes.join(' ni en ')}. Avisá para corregirlo antes de informar la compra.` }
+  return { ok: true, codigo: nuevo, notas: notas.length }
 }
 
 export interface EdicionAlta {

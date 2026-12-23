@@ -117,6 +117,11 @@ export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}, parc
         st.filtros.push(r => typeof r[c] === 'string' && re.test(r[c] as string))
         return b
       },
+      ilike: (c: string, patron: string) => {
+        const re = new RegExp(`^${patron.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.')}$`, 'i')
+        st.filtros.push(r => typeof r[c] === 'string' && re.test(r[c] as string))
+        return b
+      },
       neq: (c: string, v: unknown) => { st.filtros.push(r => r[c] !== v); return b },
       in: (c: string, v: unknown[]) => { st.inMax = Math.max(st.inMax, v.length); st.filtros.push(r => v.includes(r[c])); return b },
       is: (c: string, v: unknown) => { st.filtros.push(r => (r[c] ?? null) === v); return b },
