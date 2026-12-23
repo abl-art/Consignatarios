@@ -22,6 +22,7 @@ vi.mock('@/lib/db-pool', () => ({
   getPool: () => ({
     query: async (sql: string) => {
       if (catalogo.falla) throw new Error('caída')
+      if (sql.includes('commerce_fulfillment_profiles')) return { rows: [{ id: 'perfil-local', kind: 'local' }, { id: 'perfil-wh', kind: 'andreani_wh' }] }
       return { rows: (sql.includes('commerce_skus') ? catalogo.gomarket : catalogo.addons).map(sku => ({ sku })) }
     },
   }),
@@ -48,7 +49,7 @@ let respuestas: (() => Response)[] = []
 const json = (status: number, body: unknown) => () => new Response(JSON.stringify(body), { status })
 const creadas = () => {
   const b = envios[envios.length - 1].body
-  return new Response(JSON.stringify({ result: 'accepted', request_id: 'r1', lines: b.lines.map(l => ({ line_reference: l.line_reference, sku: l.sku, status: b.mode === 'apply' ? 'created' : 'would_create' })) }), { status: 200 })
+  return new Response(JSON.stringify({ result: 'accepted', request_id: 'r1', lines: b.lines.map(l => ({ line_reference: l.line_reference, sku: l.sku, status: b.mode === 'apply' ? 'created' : 'would_create', fulfillment_profile_id: l.sku === 'HDR280' ? 'perfil-local' : l.sku === 'FLOR5536' ? 'perfil-wh' : null })) }), { status: 200 })
 }
 
 beforeEach(() => {
@@ -144,18 +145,20 @@ describe('procesarAltas', () => {
     expect(envios[1].body.batch_reference).toBe(envios[0].body.batch_reference)
     expect([de(A).estado, de(B).estado]).toEqual(['confirmada', 'confirmada'])
   })
-  it('al dar de alta en GoMarket le carga a Yami la tarea urgente de publicación, con el nombre completo', async () => {
+  it('al dar de alta en GoMarket le carga a Yami la tarea de publicación para el día, con nombre completo, categoría, proveedor y depósito', async () => {
     de(A).datos.nombre = 'Heladera a ' + 'x'.repeat(70)
+    Object.assign(de(A).datos, { categoria: 'Línea blanca', proveedor_nombre: 'Genesio | Hogar' })
     await procesarAltas('gomarket', 'probar', [ed(A), ed(B)])
     expect(falso.actual.db.backlog_operaciones ?? []).toHaveLength(0)
     const r = await procesarAltas('gomarket', 'aplicar', [ed(A, { nombre: ('Heladera a ' + 'x'.repeat(70)).slice(0, 53) }), ed(B, { marca: 'Atma' })])
     expect(r.mensaje).toMatch(/Yami ya tiene la tarea/)
     const [t] = falso.actual.db.backlog_operaciones as { titulo: string; detalle: string; prioridad: string }[]
     expect(falso.actual.db.backlog_operaciones).toHaveLength(1)
-    expect(t).toMatchObject({ titulo: 'Tenés una nueva publicación para crear en GoMarket', prioridad: 'urgente' })
-    expect(t.detalle).toContain('1. FLOR5536 | Heladera b | Atma')
-    expect(t.detalle).toContain(`2. HDR280 | Heladera a ${'x'.repeat(70)} | Drean`)
-    expect(mails.enviados[0].asunto).toContain('URGENTE')
+    expect(t).toMatchObject({ titulo: 'Tenés una nueva publicación para crear en GoMarket', prioridad: 'durante_dia' })
+    expect(t.detalle).toContain('SKU | Descripción | Marca | Categoría | Proveedor | Stock en')
+    expect(t.detalle).toContain('1. FLOR5536 | Heladera b | Atma | Sin dato | Sin dato | Andreani')
+    expect(t.detalle).toContain(`2. HDR280 | Heladera a ${'x'.repeat(70)} | Drean | Línea blanca | Genesio / Hogar | Local`)
+    expect(mails.enviados[0].asunto).toContain('Durante el día')
   })
   it('sin alta no hay tarea; si la tarea falla, el alta vale igual', async () => {
     respuestas = [json(400, { code: 'categoria_sin_perfil', errors: [] })]

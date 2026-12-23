@@ -14,6 +14,7 @@ import { confirmarAltasExistentes } from '@/lib/compras-import/conciliar-altas'
 import { leerTodo } from '@/lib/compras-import/leer-todo'
 import { crearTareaYAvisar } from '@/lib/backlog-server'
 import { tareaPublicaciones } from '@/lib/backlog-operaciones'
+import { depositoDePerfil } from '@/lib/compras-import/destino-nota'
 import {
   MAX_LINEAS_LOTE, hashLineas, lineaAddon, lineaGomarket, prepararAltaAddon, prepararAltaGomarket, referenciaLote, skuValido, traducirRespuesta,
   type EnvioAlta, type ResultadoLinea,
@@ -248,7 +249,24 @@ export async function procesarAltas(plataforma: PlataformaAlta, modo: ModoAlta, 
       const lista = typeof a.datos?.nombre === 'string' ? a.datos.nombre.replace(/\s+/g, ' ').trim() : ''
       return lista.toLowerCase().startsWith(enviado.toLowerCase()) ? lista : enviado
     }
-    const tarea = tareaPublicaciones(altas.map((a, i) => ({ sku: a.sku, nombre: completo(a, envios[i].nombre), marca: envios[i].marca ?? '' })))
+    // Dónde cuenta el stock la tienda: el perfil logístico con que GoMarket creó cada SKU
+    const perfiles = new Map<string, string>()
+    try {
+      const r = await getPool()?.query<{ id: string; kind: string }>('SELECT id, kind FROM commerce_fulfillment_profiles')
+      for (const f of r?.rows ?? []) if (f.id) perfiles.set(f.id, f.kind)
+    } catch (e) {
+      console.error('[altas] perfiles:', e instanceof Error ? e.message : 'error')
+    }
+    const stock = (id: string) => {
+      const perfil = res.body?.lines?.find(l => l.line_reference === id)?.fulfillment_profile_id
+      const dep = depositoDePerfil(typeof perfil === 'string' ? perfiles.get(perfil) : null)
+      return dep === 'local' ? 'Local' : dep === 'andreani' ? 'Andreani' : null
+    }
+    const texto = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+    const tarea = tareaPublicaciones(altas.map((a, i) => ({
+      sku: a.sku, nombre: completo(a, envios[i].nombre), marca: envios[i].marca ?? '',
+      categoria: texto(a.datos?.categoria), proveedor: texto(a.datos?.proveedor_nombre), stock: stock(a.id),
+    })))
     const r = await crearTareaYAvisar(tarea.titulo, tarea.detalle, tarea.prioridad).catch(() => ({ error: 'error' } as { ok?: true; mailError?: string; error?: string }))
     aviso = r.error
       ? ' No se pudo cargar la tarea de publicación en el Backlog de Operaciones: cargala a mano.'

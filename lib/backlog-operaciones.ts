@@ -75,19 +75,23 @@ export function todoDeCompletada(t: { id: string; titulo: string }): { id: strin
   return { id: `backlog-${t.id}`, text: `✅ Yami completó: ${t.titulo}`, done: false }
 }
 
-/** Tarea urgente para Yami cuando un alta desde Importar lista crea SKU en GoMarket: hay que publicarlos. */
-export function tareaPublicaciones(items: { sku: string; nombre: string; marca: string }[]): { titulo: string; detalle: string; prioridad: PrioridadBacklog } {
+/** Tarea para Yami cuando un alta desde Importar lista crea SKU en GoMarket: hay que publicarlos. */
+export function tareaPublicaciones(
+  items: { sku: string; nombre: string; marca: string; categoria?: string | null; proveedor?: string | null; stock?: string | null }[],
+): { titulo: string; detalle: string; prioridad: PrioridadBacklog } {
   const orden = [...items].sort((a, b) => a.marca.localeCompare(b.marca) || a.sku.localeCompare(b.sku))
+  // El detalle separa columnas con « | »: un dato no puede traerlo
+  const dato = (v: string | null | undefined) => (v ?? '').replace(/\s*\|\s*/g, ' / ').trim() || 'Sin dato'
   return {
     titulo: 'Tenés una nueva publicación para crear en GoMarket',
-    prioridad: 'urgente',
+    prioridad: 'durante_dia',
     detalle: [
       items.length === 1
         ? 'Dimos de alta este artículo en GoMarket. Hay que crear la publicación y corroborar que quede prendida en la Tienda.'
         : `Dimos de alta estos ${items.length} artículos en GoMarket. Hay que crear la publicación de cada uno y corroborar que quede prendida en la Tienda.`,
       '',
-      'SKU | Descripción | Marca',
-      ...orden.map((x, i) => `${i + 1}. ${x.sku} | ${x.nombre} | ${x.marca}`),
+      'SKU | Descripción | Marca | Categoría | Proveedor | Stock en',
+      ...orden.map((x, i) => `${i + 1}. ${[x.sku, x.nombre, x.marca, x.categoria, x.proveedor, x.stock].map(dato).join(' | ')}`),
     ].join('\n'),
   }
 }
