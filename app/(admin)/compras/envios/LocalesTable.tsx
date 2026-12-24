@@ -20,7 +20,7 @@ const DEPOSITOS: { id: FiltroDeposito; label: string }[] = [
 ]
 const AYUDA: Record<EstadoVisible, string> = {
   a_preparar: 'Pedidos liberados y sin etiqueta: hay que generarla. Los de Genesio, mandársela a Genesio.',
-  preparado: 'Pedidos que ya tienen la etiqueta generada (últimos 30 días).',
+  preparado: 'Pedidos con la etiqueta generada que todavía están en el depósito. Cuando Andreani los retira salen de esta lista y quedan en el historial.',
 }
 
 const fecha = (iso: string) => new Date(iso).toLocaleDateString('es-AR', { timeZone: AR, day: '2-digit', month: '2-digit' })
@@ -34,13 +34,13 @@ function detalleEstado(p: PedidoLocal): string {
   return p.estado === 'preparado' ? `Pedido preparado · etiqueta del ${fecha(p.estadoDesde)}` : `A preparar · ${hace(p.diasEnEstado)}`
 }
 
-export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: PedidoLocal[]; error: string | null; ahoraISO: string }) {
+export default function LocalesTable({ pedidos, error }: { pedidos: PedidoLocal[]; error: string | null }) {
   const [deposito, setDeposito] = useState<FiltroDeposito>('todos')
   const [estado, setEstado] = useState<EstadoVisible>('a_preparar')
   const [copiado, setCopiado] = useState(false)
 
-  const conteo = useMemo(() => contarLocales(pedidos, ahoraISO), [pedidos, ahoraISO])
-  const filas = useMemo(() => filtrarLocales(pedidos, { deposito, estado }, ahoraISO), [pedidos, deposito, estado, ahoraISO])
+  const conteo = useMemo(() => contarLocales(pedidos), [pedidos])
+  const filas = useMemo(() => filtrarLocales(pedidos, { deposito, estado }), [pedidos, deposito, estado])
 
   async function copiar() {
     try {

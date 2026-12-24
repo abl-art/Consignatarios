@@ -329,7 +329,7 @@ export default async function EnviosPage({
     case 'locales':
       contenido = (
         <>
-          <LocalesTable pedidos={locales.pedidos} error={locales.error} ahoraISO={new Date().toISOString()} />
+          <LocalesTable pedidos={locales.pedidos} error={locales.error} />
           <HistorialLocales />
         </>
       )

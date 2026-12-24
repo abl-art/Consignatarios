@@ -18,9 +18,6 @@ export const LABEL_ESTADO: Record<EstadoLocal, string> = {
 }
 export const ESTADOS_VISIBLES: EstadoVisible[] = ['a_preparar', 'preparado']
 
-/** La pestaña muestra los preparados con etiqueta de estos últimos días */
-export const DIAS_PREPARADO_VISIBLE = 30
-
 export interface ItemLocalRaw { sku: string | null; titulo: string; cantidad: number }
 
 export interface PedidoLocalRaw {
@@ -50,6 +47,8 @@ export interface ItemLocal { sku: string | null; titulo: string; cantidad: numbe
 export interface PedidoLocal {
   groupId: string; orderNumber: string
   deposito: DepositoLocal; estado: EstadoLocal
+  /** Preparado que Andreani ya retiró (o entregó): sale de la pestaña y queda solo en el historial */
+  retirado: boolean
   cliente: string; entrega: 'Domicilio' | 'Sucursal' | '—'
   items: ItemLocal[]; productos: string
   pagadoAt: string; liberadoAt: string | null
@@ -105,6 +104,8 @@ function armar(
   const despachadoAt = r.tracking
     ? r.admittedAt ?? (r.groupStatus === 'in_transit' ? r.statusChangedAt : null) ?? r.deliveredAt
     : null
+  const retirado = estado === 'preparado'
+    && (['admitted', 'in_transit', 'delivered'].includes(r.groupStatus) || Boolean(r.admittedAt) || Boolean(r.deliveredAt))
   const ahora = new Date(ahoraISO).getTime()
 
   const estadoDesde =
@@ -115,7 +116,7 @@ function armar(
 
   return {
     groupId: r.groupId, orderNumber: r.orderNumber,
-    deposito: fijado?.deposito ?? calculado, estado,
+    deposito: fijado?.deposito ?? calculado, estado, retirado,
     cliente: r.clienteNombre ?? '—',
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
     items,
@@ -147,23 +148,18 @@ export function enDeposito(p: PedidoLocal, d: 'go' | 'genesio'): boolean {
   return p.deposito === d || p.deposito === 'mixto'
 }
 
-/** Pedidos de la pestaña: solo a preparar o preparados; de los preparados, los de etiqueta reciente. */
-export function filtrarLocales(
-  pedidos: PedidoLocal[],
-  f: { deposito: FiltroDeposito; estado: EstadoVisible },
-  ahoraISO: string,
-): PedidoLocal[] {
-  const corte = new Date(ahoraISO).getTime() - DIAS_PREPARADO_VISIBLE * MS_DIA
+/** Pedidos de la pestaña: a preparar, o preparados que siguen en el depósito (lo que Andreani ya retiró no se muestra). */
+export function filtrarLocales(pedidos: PedidoLocal[], f: { deposito: FiltroDeposito; estado: EstadoVisible }): PedidoLocal[] {
   return pedidos.filter(p =>
     p.estado === f.estado
-    && (f.deposito === 'todos' || enDeposito(p, f.deposito))
-    && (p.estado !== 'preparado' || new Date(p.estadoDesde).getTime() >= corte))
+    && !p.retirado
+    && (f.deposito === 'todos' || enDeposito(p, f.deposito)))
 }
 
 /** Cantidades de cada chip; coinciden con lo que devuelve filtrarLocales. */
-export function contarLocales(pedidos: PedidoLocal[], ahoraISO: string): Record<FiltroDeposito, Record<EstadoVisible, number>> {
+export function contarLocales(pedidos: PedidoLocal[]): Record<FiltroDeposito, Record<EstadoVisible, number>> {
   const fila = (deposito: FiltroDeposito) => Object.fromEntries(
-    ESTADOS_VISIBLES.map(estado => [estado, filtrarLocales(pedidos, { deposito, estado }, ahoraISO).length]),
+    ESTADOS_VISIBLES.map(estado => [estado, filtrarLocales(pedidos, { deposito, estado }).length]),
   ) as Record<EstadoVisible, number>
   return { todos: fila('todos'), go: fila('go'), genesio: fila('genesio') }
 }

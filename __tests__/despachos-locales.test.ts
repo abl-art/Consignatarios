@@ -124,16 +124,24 @@ describe('armado y filtros', () => {
     raw({ groupId: 'd2', orderNumber: 'GM-D2', groupStatus: 'accepted', tracking: '2', acceptedAt: '2026-11-25T12:00:00Z' }),
   ], GEN, SIN, AHORA)
   it('a preparar: por depósito; un mixto sale en los dos; ni cancelados ni lo que no está listo', () => {
-    const f = (deposito: 'todos' | 'go' | 'genesio') => filtrarLocales(lista(), { deposito, estado: 'a_preparar' }, AHORA).map(p => p.orderNumber).sort()
+    const f = (deposito: 'todos' | 'go' | 'genesio') => filtrarLocales(lista(), { deposito, estado: 'a_preparar' }).map(p => p.orderNumber).sort()
     expect(f('todos')).toEqual(['GM-A', 'GM-B', 'GM-M'])
     expect(f('genesio')).toEqual(['GM-A', 'GM-M'])
     expect(f('go')).toEqual(['GM-B', 'GM-M'])
   })
-  it('preparado: solo las etiquetas de los últimos 30 días', () => {
-    expect(filtrarLocales(lista(), { deposito: 'todos', estado: 'preparado' }, AHORA).map(p => p.orderNumber)).toEqual(['GM-D2'])
+  it('preparado: solo lo que sigue en el depósito; lo que Andreani ya retiró sale de la lista, por viejo que sea lo que queda', () => {
+    expect(filtrarLocales(lista(), { deposito: 'todos', estado: 'preparado' }).map(p => p.orderNumber)).toEqual(['GM-D2'])
+    const ps = armarLocales([
+      raw({ groupId: 'q', orderNumber: 'GM-ESPERA', groupStatus: 'accepted', tracking: '1', acceptedAt: '2026-10-01T12:00:00Z' }),
+      raw({ groupId: 'r1', orderNumber: 'GM-RETIRADO', groupStatus: 'admitted', tracking: '2', acceptedAt: '2026-12-22T12:00:00Z', admittedAt: '2026-12-23T12:00:00Z' }),
+      raw({ groupId: 'r2', orderNumber: 'GM-VIAJE', groupStatus: 'in_transit', tracking: '3', acceptedAt: '2026-12-22T12:00:00Z', statusChangedAt: '2026-12-23T12:00:00Z' }),
+      raw({ groupId: 'r3', orderNumber: 'GM-ENTREGADO', groupStatus: 'delivered', tracking: '4', acceptedAt: '2026-12-22T12:00:00Z', deliveredAt: '2026-12-23T18:00:00Z' }),
+    ], GEN, SIN, AHORA)
+    expect(ps.map(p => [p.orderNumber, p.retirado])).toEqual([['GM-ESPERA', false], ['GM-RETIRADO', true], ['GM-VIAJE', true], ['GM-ENTREGADO', true]])
+    expect(filtrarLocales(ps, { deposito: 'todos', estado: 'preparado' }).map(p => p.orderNumber)).toEqual(['GM-ESPERA'])
   })
   it('hay solo dos estados a la vista y las cantidades coinciden con el filtro', () => {
-    const c = contarLocales(lista(), AHORA)
+    const c = contarLocales(lista())
     expect(Object.keys(c.todos)).toEqual(['a_preparar', 'preparado'])
     expect(c.todos).toEqual({ a_preparar: 3, preparado: 1 })
     expect(c.go.a_preparar).toBe(2)

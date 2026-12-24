@@ -25,7 +25,7 @@ const pedidos = () => armarLocales([
 ], new Set(['GEN-1']), new Map(), AHORA)
 
 const numeros = () => screen.queryAllByRole('row').slice(1).map(f => within(f).getAllByRole('cell')[0].textContent)
-const mostrar = () => render(<LocalesTable pedidos={pedidos()} error={null} ahoraISO={AHORA} />)
+const mostrar = () => render(<LocalesTable pedidos={pedidos()} error={null} />)
 
 afterEach(cleanup)
 
@@ -74,7 +74,7 @@ describe('LocalesTable', () => {
     expect(texto).not.toContain('GM-GO ·')
   })
   it('si GoMarket no respondió muestra el aviso y no una lista vacía', () => {
-    render(<LocalesTable pedidos={[]} error="No se pudieron leer los pedidos locales de GoMarket." ahoraISO={AHORA} />)
+    render(<LocalesTable pedidos={[]} error="No se pudieron leer los pedidos locales de GoMarket." />)
     expect(screen.getByText(/No se pudieron leer los pedidos locales/)).toBeTruthy()
     expect(screen.queryByText(/Sin pedidos/)).toBeNull()
   })
