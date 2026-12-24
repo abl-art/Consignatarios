@@ -63,6 +63,7 @@ function consulta(tabla: string) {
     in: (c: string, vs: unknown[]) => { filtros.push(f => vs.includes(f[c])); return q },
     is: (c: string, v: null) => { filtros.push(f => (f[c] ?? null) === v); return q },
     not: (c: string, _op: string, v: null) => { filtros.push(f => (f[c] ?? null) !== v); return q },
+    neq: (c: string, v: unknown) => { filtros.push(f => f[c] !== v); return q },
     like: () => q,
     ilike: (c: string, patron: string) => { const t = patron.replace(/%/g, '').toLowerCase(); filtros.push(f => String(f[c] ?? '').toLowerCase().includes(t)); return q },
     order: (col: string, o?: { ascending?: boolean }) => { orden = { col, asc: o?.ascending ?? true }; return q },
@@ -118,6 +119,20 @@ beforeEach(() => {
 })
 
 describe('lecturas', () => {
+  it('una orden de GOcelular con arrepentimiento registrado no se lista; si el arrepentimiento se descartó, sí', async () => {
+    const cel = (n: string) => raw({ groupId: `cel-${n}`, orderNumber: n, origen: 'gocelular', orderStatus: 'paid', items: [{ sku: null, titulo: 'Moto G15', cantidad: 1 }] })
+    h.rows = [cel('SO-ARREP'), cel('SO-DESC'), cel('SO-OK'), raw({ groupId: 'gm', orderNumber: 'SO-ARREP' })]
+    h.tablas.arrepentimientos = [{ order_number: 'SO-ARREP', estado: 'pendiente' }, { order_number: 'SO-DESC', estado: 'descartada' }]
+    const r = await getLocales()
+    const estado = (id: string) => r.pedidos.find(p => p.groupId === id)!.estado
+    expect([estado('cel-SO-ARREP'), estado('cel-SO-DESC'), estado('cel-SO-OK'), estado('gm')]).toEqual(['no_listo', 'a_preparar', 'a_preparar', 'a_preparar'])
+  })
+  it('el corte diario tampoco manda a preparar una orden de GOcelular con arrepentimiento', async () => {
+    h.rows = [raw({ groupId: 'cel-1', orderNumber: 'SO-ARREP', origen: 'gocelular', orderStatus: 'paid' })]
+    h.tablas.arrepentimientos = [{ order_number: 'SO-ARREP', estado: 'confirmada' }]
+    const r = await ejecutarCorte({ ahora: DIA1 })
+    expect([r.aPreparar, h.tareas.length]).toEqual([0, 0])
+  })
   it('leerSkusGenesio saca los SKU de las notas informadas e ignora una nota rota', async () => {
     h.tablas.flujo_config.push({ key: 'pedido_NP-rota', value: '{no es json' })
     expect([...(await leerSkusGenesio())]).toEqual(['GEN-1'])
@@ -164,8 +179,8 @@ describe('ejecutarCorte', () => {
     expect(h.tablas.backlog_operaciones.find(t => t.id === 'tarea-2')!.realizado_at).toBeNull()
     expect(fila('g1').primer_corte).toBe('2026-12-24')
     expect(fila('g2').primer_corte).toBe('2026-12-25')
-    expect(h.tareas[1].detalle).toContain('Pendientes de fechas anteriores (1)\nPedido | Pagado | Días | Productos | Cliente | Entrega\n1. GM-1 ')
-    expect(h.tareas[1].detalle).toContain('Preparación del día (1)\nPedido | Pagado | Productos | Cliente | Entrega\n1. GM-2 ')
+    expect(h.tareas[1].detalle).toContain('Pendientes de fechas anteriores (1)\nPedido | Origen | Pagado | Días | Productos | Cliente | Entrega\n1. GM-1 ')
+    expect(h.tareas[1].detalle).toContain('Preparación del día (1)\nPedido | Origen | Pagado | Productos | Cliente | Entrega\n1. GM-2 ')
   })
   it('no toca una tarea vieja que Yami ya había marcado', async () => {
     await ejecutarCorte({ ahora: DIA1 })

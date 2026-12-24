@@ -78,4 +78,13 @@ describe('LocalesTable', () => {
     expect(screen.getByText(/No se pudieron leer los pedidos locales/)).toBeTruthy()
     expect(screen.queryByText(/Sin pedidos/)).toBeNull()
   })
+  it('muestra de qué negocio es cada pedido: GoMarket o GOcelular', () => {
+    render(<LocalesTable pedidos={armarLocales([
+      raw({ groupId: 'c', orderNumber: 'SO-1', origen: 'gocelular', orderStatus: 'paid', items: [{ sku: null, titulo: 'Moto G15', cantidad: 1 }] }),
+      raw({ groupId: 'b', orderNumber: 'GM-GO', items: [{ sku: 'GO-1', titulo: 'Parlante', cantidad: 1 }] }),
+    ], new Set(), new Map(), AHORA)} error={null} />)
+    const fila = (n: string) => screen.getAllByRole('row').find(f => within(f).queryByText(n))!
+    expect(within(fila('SO-1')).getByText('GOcelular')).toBeTruthy()
+    expect(within(fila('GM-GO')).getByText('GoMarket')).toBeTruthy()
+  })
 })

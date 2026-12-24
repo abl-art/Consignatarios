@@ -148,11 +148,13 @@ En el primer corte todo lo que esté a preparar sale como «Preparación del dí
 - Contra la réplica (solo lectura): los conteos de la pestaña deben coincidir con la foto del 24/12 ajustada al momento.
 - La migración se aplica en producción solo con el OK de Emiliano. El cron se prueba primero en modo simulación (sin crear tarea ni mandar mail).
 
-## Celulares de GOcelular en el depósito de Go *(Emiliano, 24/12)*
+## Órdenes de GOcelular en el depósito de Go *(Emiliano, 24/12)*
 
-Para que Yami vea el total de lo que despacha, el depósito de Go suma los celulares vendidos por GOcelular que no salen del warehouse de Andreani:
+Para que Yami vea el total de lo que despacha, el depósito de Go suma las órdenes de GOcelular (otro modelo de negocio, otras tablas) que no salen del warehouse de Andreani. Cada pedido lleva su **origen** (GoMarket / GOcelular), visible en la pestaña y en la tarea diaria; en el historial el id de GOcelular empieza con `cel-`.
 
-- Universo: compra confirmada en los últimos 45 días, sin anular ni descartar, **sin pedido vigente al warehouse de Andreani** (un pedido al warehouse cancelado no cuenta como vigente). Es la misma regla que ya usa el stock para el picking del depósito propio.
-- Estados: los mismos dos. Sin etiqueta de envío = a preparar; con etiqueta = preparado, hasta que Andreani lo retira.
-- Siempre son del depósito de Go. Se distinguen porque los productos empiezan con «Celular:»; en el historial su id empieza con `cel-`.
-- Entran en la pestaña, en la tarea diaria y en el historial igual que el resto.
+**A preparar sale de lo que indica el sistema de origen, siempre orden paga, no cancelada y sin arrepentimiento:**
+
+- GoMarket: orden `fulfilling` (paga, pasó las 15 hs y tenía stock), grupo `queued`, sin etiqueta, sin arrepentimiento pendiente (`withdrawal_requested_at` sin `withdrawal_cleared_at`).
+- GOcelular: orden `paid` con `paid_at` y sin `cancelled_at`; compra confirmada en GOcuotas en los últimos 45 días, sin descartar ni anular a mano; sin reembolso (`gocuotas_order_refunds`); que nunca tuvo pedido al warehouse de Andreani (ni siquiera cancelado); sin etiqueta; y sin arrepentimiento registrado en el 360 (tabla `arrepentimientos`, salvo los descartados).
+- Un pedido con arrepentimiento sin resolver no se muestra en ningún estado, tenga o no etiqueta.
+- Si no se pueden leer los arrepentimientos, la pestaña avisa el error y el corte no crea la tarea: mejor no listar que mandar a preparar un arrepentimiento.

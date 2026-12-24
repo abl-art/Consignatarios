@@ -3708,16 +3708,19 @@ export async function fetchPedidosLocalesRawVivo(): Promise<PedidoLocalRaw[]> {
        ) gr ON true
        WHERE o.paid_at IS NOT NULL`
     )
-    // Celulares de GOcelular que despacha el depósito de Go: compra confirmada
-    // (últimos 45 días, mismo universo que Demoras de preparación), sin anular
-    // y SIN pedido vigente al warehouse de Andreani. Sin etiqueta = a preparar.
-    const celulares = await client.query<Omit<PedidoLocalRaw, 'items' | 'celular'> & { producto: string | null }>(
+    // Órdenes de GOcelular que despacha el depósito de Go, según lo que indica
+    // GOcelular: orden «paid» con pago registrado y sin cancelar, compra
+    // confirmada en GOcuotas (últimos 45 días) sin descartar ni anular a mano,
+    // sin reembolso y que NUNCA tuvo pedido al warehouse de Andreani (uno
+    // cancelado es casi siempre un arrepentimiento). Sin etiqueta = a preparar.
+    // El arrepentimiento registrado en el 360 lo cruza lib/actions/despachos-locales.ts.
+    const celulares = await client.query<Omit<PedidoLocalRaw, 'items' | 'origen'> & { producto: string | null }>(
       `SELECT 'cel-' || so.id::text AS "groupId", so.order_number::text AS "orderNumber",
-              'paid' AS "orderStatus", NULL AS "attentionPreviousStatus",
+              so.status::text AS "orderStatus", NULL AS "attentionPreviousStatus",
               COALESCE(sh.status::text, 'queued') AS "groupStatus",
               so.customer_name AS "clienteNombre",
               CASE WHEN so.shipping_branch_id IS NOT NULL THEN 'branch' ELSE 'home' END AS "deliveryType",
-              go.order_delivered_at::text AS "paidAt", NULL AS "holdReleasedAt",
+              so.paid_at::text AS "paidAt", NULL AS "holdReleasedAt",
               sh.tracking_number AS tracking, sh.created_at::text AS "sentAt", NULL AS "acceptedAt",
               sh.admitted_at::text AS "admittedAt", sh.delivered_at::text AS "deliveredAt",
               sh.updated_at::text AS "statusChangedAt",
@@ -3731,17 +3734,17 @@ export async function fetchPedidosLocalesRawVivo(): Promise<PedidoLocalRaw[]> {
            AND s.status <> 'cancelled' AND s.tracking_number IS NOT NULL
          ORDER BY s.created_at DESC LIMIT 1
        ) sh ON true
-       WHERE go.order_delivered_at IS NOT NULL
+       WHERE so.status = 'paid' AND so.paid_at IS NOT NULL AND so.cancelled_at IS NULL
+         AND go.order_delivered_at IS NOT NULL
          AND go.order_delivered_at > now() - interval '45 days'
          AND go.order_status <> 'discarded'
-         AND so.status <> 'cancelled'
-         AND NOT EXISTS (
-           SELECT 1 FROM andreani_wh_pedidos p
-           WHERE p.store_order_id = so.id AND p.estado <> 'cancelled')`
+         AND go.manually_cancelled_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM gocuotas_order_refunds r WHERE r.store_order_id = so.id)
+         AND NOT EXISTS (SELECT 1 FROM andreani_wh_pedidos p WHERE p.store_order_id = so.id)`
     )
     return [
       ...rows.map(r => ({ ...r, items: (r.items ?? []).map(i => ({ sku: i.sku, titulo: i.titulo, cantidad: Number(i.cantidad) })) })),
-      ...celulares.rows.map(({ producto, ...r }) => ({ ...r, celular: true, items: [{ sku: null, titulo: producto ?? 'Celular', cantidad: 1 }] })),
+      ...celulares.rows.map(({ producto, ...r }) => ({ ...r, origen: 'gocelular' as const, items: [{ sku: null, titulo: producto ?? 'Celular', cantidad: 1 }] })),
     ]
   } finally {
     client.release()

@@ -7,7 +7,7 @@
 // Muestra el nombre del cliente: no loguear.
 
 import { useMemo, useState } from 'react'
-import {
+import { LABEL_ORIGEN,
   ESTADOS_VISIBLES, LABEL_DEPOSITO, LABEL_ESTADO, contarLocales, filtrarLocales, textoParaCopiar,
   type EstadoVisible, type FiltroDeposito, type PedidoLocal,
 } from '@/lib/despachos-locales'
@@ -19,7 +19,7 @@ const DEPOSITOS: { id: FiltroDeposito; label: string }[] = [
   { id: 'genesio', label: 'Genesio' },
 ]
 const AYUDA: Record<EstadoVisible, string> = {
-  a_preparar: 'Pedidos liberados y sin etiqueta: hay que generarla. Los de Genesio, mandársela a Genesio. En el depósito de Go también están los celulares de GOcelular sin etiqueta (dicen «Celular:» en productos).',
+  a_preparar: 'Pedidos liberados y sin etiqueta: hay que generarla. Los de Genesio, mandársela a Genesio. El depósito de Go incluye las órdenes de GOcelular que se despachan desde ahí (columna Origen).',
   preparado: 'Pedidos con la etiqueta generada que todavía están en el depósito. Cuando Andreani los retira salen de esta lista y quedan en el historial.',
 }
 
@@ -95,7 +95,7 @@ export default function LocalesTable({ pedidos, error }: { pedidos: PedidoLocal[
           <table className="w-full text-xs">
             <thead>
               <tr className="text-left text-gray-500 border-b border-gray-200">
-                {['Pedido', 'Pagado', 'Depósito', 'Cliente', 'Productos', 'Entrega', 'Tracking', 'Estado'].map(h => (
+                {['Pedido', 'Origen', 'Pagado', 'Depósito', 'Cliente', 'Productos', 'Entrega', 'Tracking', 'Estado'].map(h => (
                   <th key={h} className="px-2 py-2 font-medium whitespace-nowrap">{h}</th>
                 ))}
               </tr>
@@ -104,6 +104,7 @@ export default function LocalesTable({ pedidos, error }: { pedidos: PedidoLocal[
               {filas.map(p => (
                 <tr key={p.groupId} className="border-b border-gray-100 align-top">
                   <td className="px-2 py-2 font-medium text-gray-800 whitespace-nowrap">{p.orderNumber}</td>
+                  <td className="px-2 py-2 text-gray-600 whitespace-nowrap">{LABEL_ORIGEN[p.origen]}</td>
                   <td className="px-2 py-2 text-gray-600 whitespace-nowrap">{fecha(p.pagadoAt)}</td>
                   <td className="px-2 py-2 whitespace-nowrap">
                     <span className={`px-1.5 py-0.5 rounded-full border ${
