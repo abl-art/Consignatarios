@@ -212,6 +212,7 @@ export async function ejecutarCorte(opts?: { simular?: boolean; ahora?: Date }):
 export async function getHistorialLocales(q?: string): Promise<{ cortes: {...}[]; pedidos: {...}[] }>  // últimos 60 cortes; pedidos por order_number ilike, máx 100
 ```
 
+- Tablas ausentes (la migración se aplica después del deploy): `leerFijados` devuelve un mapa vacío y `getHistorialLocales` devuelve listas vacías con `aviso: 'Faltan crear las tablas del historial'`; la pestaña funciona igual. `ejecutarCorte` sin `simular` sí falla con ese mensaje y no crea la tarea.
 - Orden de `ejecutarCorte`:
   1. `fetchPedidosLocalesRawVivo()`; si lanza, **propaga** (no escribe nada).
   2. `armarLocales` con `leerSkusGenesio` y `leerFijados`.
@@ -233,6 +234,7 @@ export async function getHistorialLocales(q?: string): Promise<{ cortes: {...}[]
   - Nada a preparar: no llama a `crearTareaYAvisar`, guarda el corte con `tarea_id: null` y **igual** cierra la tarea vieja.
   - `fetchPedidosLocalesRawVivo` lanza: `ejecutarCorte` rechaza; ninguna escritura ni cierre.
   - `simular: true`: ninguna escritura, devuelve `detalle`.
+  - Tabla `despachos_locales` inexistente (el select devuelve error): `leerFijados` → mapa vacío; `ejecutarCorte()` rechaza sin llamar a `crearTareaYAvisar`; `ejecutarCorte({ simular: true })` igual devuelve el detalle.
   - Mail falla (`crearTareaYAvisar` → `{ ok: true, id, mailError }`): el corte guarda `mail_error` y la tarea no se duplica al reintentar.
 - [ ] **Step 2:** Correr → falla.
 - [ ] **Step 3:** Implementar el módulo, la ruta y el cron en `vercel.json`.
