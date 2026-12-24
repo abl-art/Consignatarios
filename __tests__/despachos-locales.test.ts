@@ -153,3 +153,28 @@ describe('armado y filtros', () => {
     expect(textoParaCopiar([uno()])).toBe('GM-1 · 1× Ventilador (PE-VP150) · Ana Pérez · sin tracking')
   })
 })
+
+describe('celulares de GOcelular en el depósito de Go', () => {
+  const cel = { groupId: 'cel-1', orderNumber: '50123', celular: true, holdReleasedAt: null, items: [{ sku: 'GEN-1', titulo: 'Moto G15', cantidad: 1 }] }
+  it('un celular sin etiqueta es un pedido a preparar del depósito de Go, aunque el código coincida con uno de Genesio', () => {
+    const p = armarLocales([raw(cel)], new Set(['GEN-1']), new Map(), AHORA)[0]
+    expect([p.deposito, p.estado, p.celular]).toEqual(['go', 'a_preparar', true])
+    expect(p.items[0].deposito).toBe('go')
+  })
+  it('se distingue de un pedido de GoMarket en la columna de productos', () => {
+    const todos = armarLocales([raw(cel), raw({ groupId: 'g-2' })], new Set(), new Map(), AHORA)
+    const c = todos.find(p => p.groupId === 'cel-1')!, g = todos.find(p => p.groupId === 'g-2')!
+    expect(c.productos).toBe('Celular: 1× Moto G15 (GEN-1)')
+    expect(g.productos.startsWith('Celular')).toBe(false)
+    expect(g.celular).toBe(false)
+  })
+  it('con etiqueta queda preparado y sale de la lista cuando Andreani lo retira', () => {
+    const todos = armarLocales([
+      raw({ ...cel, tracking: '360009', sentAt: '2026-12-23T12:00:00Z' }),
+      raw({ ...cel, groupId: 'cel-2', tracking: '360010', sentAt: '2026-12-20T12:00:00Z', admittedAt: '2026-12-21T12:00:00Z' }),
+    ], new Set(), new Map(), AHORA)
+    const a = todos.find(p => p.groupId === 'cel-1')!, b = todos.find(p => p.groupId === 'cel-2')!
+    expect([a.estado, a.retirado]).toEqual(['preparado', false])
+    expect([b.estado, b.retirado]).toEqual(['preparado', true])
+  })
+})

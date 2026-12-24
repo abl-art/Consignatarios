@@ -147,3 +147,12 @@ En el primer corte todo lo que esté a preparar sale como «Preparación del dí
 - Tests de la lógica pura: depósito por SKU (incluye mixto y SKU repetido en dos proveedores), estado (los cinco, con precedencia), separación «anteriores / del día», texto de la tarea, idempotencia del corte.
 - Contra la réplica (solo lectura): los conteos de la pestaña deben coincidir con la foto del 24/12 ajustada al momento.
 - La migración se aplica en producción solo con el OK de Emiliano. El cron se prueba primero en modo simulación (sin crear tarea ni mandar mail).
+
+## Celulares de GOcelular en el depósito de Go *(Emiliano, 24/12)*
+
+Para que Yami vea el total de lo que despacha, el depósito de Go suma los celulares vendidos por GOcelular que no salen del warehouse de Andreani:
+
+- Universo: compra confirmada en los últimos 45 días, sin anular ni descartar, **sin pedido vigente al warehouse de Andreani** (un pedido al warehouse cancelado no cuenta como vigente). Es la misma regla que ya usa el stock para el picking del depósito propio.
+- Estados: los mismos dos. Sin etiqueta de envío = a preparar; con etiqueta = preparado, hasta que Andreani lo retira.
+- Siempre son del depósito de Go. Se distinguen porque los productos empiezan con «Celular:»; en el historial su id empieza con `cel-`.
+- Entran en la pestaña, en la tarea diaria y en el historial igual que el resto.

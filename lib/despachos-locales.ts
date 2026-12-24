@@ -31,6 +31,8 @@ export interface PedidoLocalRaw {
   statusChangedAt: string | null
   /** Arrepentimiento del cliente: pedido y, si se resolvió, levantado */
   withdrawalRequestedAt?: string | null; withdrawalClearedAt?: string | null
+  /** Celular vendido por GOcelular que se despacha desde el depósito de Go (no es un pedido de GoMarket) */
+  celular?: boolean
   items: ItemLocalRaw[]
 }
 
@@ -47,6 +49,8 @@ export interface ItemLocal { sku: string | null; titulo: string; cantidad: numbe
 export interface PedidoLocal {
   groupId: string; orderNumber: string
   deposito: DepositoLocal; estado: EstadoLocal
+  /** Celular de GOcelular: siempre del depósito de Go */
+  celular: boolean
   /** Preparado que Andreani ya retiró (o entregó): sale de la pestaña y queda solo en el historial */
   retirado: boolean
   cliente: string; entrega: 'Domicilio' | 'Sucursal' | '—'
@@ -95,7 +99,8 @@ function armar(
   fijado: { deposito: DepositoLocal; primerCorte: string | null } | undefined,
   ahoraISO: string,
 ): PedidoLocal {
-  const items: ItemLocal[] = r.items.map(i => ({ ...i, deposito: genesio.has(norm(i.sku)) ? 'genesio' : 'go' }))
+  const celular = r.celular === true
+  const items: ItemLocal[] = r.items.map(i => ({ ...i, deposito: !celular && genesio.has(norm(i.sku)) ? 'genesio' : 'go' }))
   const deGenesio = items.filter(i => i.deposito === 'genesio').length
   const calculado: DepositoLocal = deGenesio === 0 ? 'go' : deGenesio === items.length ? 'genesio' : 'mixto'
 
@@ -116,11 +121,11 @@ function armar(
 
   return {
     groupId: r.groupId, orderNumber: r.orderNumber,
-    deposito: fijado?.deposito ?? calculado, estado, retirado,
+    deposito: celular ? 'go' : fijado?.deposito ?? calculado, estado, retirado, celular,
     cliente: r.clienteNombre ?? '—',
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
     items,
-    productos: items.map(i => `${i.cantidad}× ${i.titulo}${i.sku ? ` (${i.sku})` : ''}`).join(' · '),
+    productos: (celular ? 'Celular: ' : '') + items.map(i => `${i.cantidad}× ${i.titulo}${i.sku ? ` (${i.sku})` : ''}`).join(' · '),
     pagadoAt: r.paidAt, liberadoAt: r.holdReleasedAt,
     tracking: r.tracking, trackingAt, despachadoAt,
     entregadoAt: r.deliveredAt,
