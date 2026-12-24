@@ -100,7 +100,7 @@ function raw(over: Partial<PedidoLocalRaw> = {}): PedidoLocalRaw {
     groupId: 'g1', orderNumber: 'GM-1',
     orderStatus: 'fulfilling', attentionPreviousStatus: null, groupStatus: 'queued',
     clienteNombre: 'Ana Pérez', deliveryType: 'home',
-    paidAt: '2026-12-22T15:00:00Z', holdUntil: '2026-12-23T06:00:00Z', holdReleasedAt: '2026-12-23T06:00:00Z',
+    paidAt: '2026-12-22T15:00:00Z', holdReleasedAt: '2026-12-23T06:00:00Z',
     tracking: null, sentAt: null, acceptedAt: null, admittedAt: null, deliveredAt: null, statusChangedAt: null,
     items: [{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1 }],
     ...over,

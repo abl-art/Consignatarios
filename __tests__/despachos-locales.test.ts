@@ -13,7 +13,7 @@ function raw(over: Partial<PedidoLocalRaw> = {}): PedidoLocalRaw {
     groupId: 'g-1', orderNumber: 'GM-1',
     orderStatus: 'fulfilling', attentionPreviousStatus: null, groupStatus: 'queued',
     clienteNombre: 'Ana Pérez', deliveryType: 'home',
-    paidAt: '2026-12-20T12:00:00Z', holdUntil: '2026-12-21T03:00:00Z', holdReleasedAt: '2026-12-21T03:00:00Z',
+    paidAt: '2026-12-20T12:00:00Z', holdReleasedAt: '2026-12-21T03:00:00Z',
     tracking: null, sentAt: null, acceptedAt: null, admittedAt: null, deliveredAt: null, statusChangedAt: null,
     items: [{ sku: 'PE-VP150', titulo: 'Ventilador', cantidad: 1 }],
     ...over,
@@ -66,61 +66,37 @@ describe('depósito', () => {
 })
 
 describe('estado', () => {
-  it('liberado y sin tracking → a preparar', () => {
+  it('liberado y sin etiqueta → a preparar', () => {
     const p = uno()
     expect(p.estado).toBe('a_preparar')
     expect(p.estadoDesde).toBe('2026-12-21T03:00:00Z')
   })
-  it('con tracking → preparado, aunque la orden siga en espera', () => {
-    const p = uno({ groupStatus: 'accepted', tracking: '3600', acceptedAt: '2026-12-19T12:00:00Z', orderStatus: 'paid_on_hold', holdReleasedAt: null })
+  it('con etiqueta → preparado, y sigue preparado cuando Andreani lo retira o lo entrega', () => {
+    const p = uno({ groupStatus: 'accepted', tracking: '3600', acceptedAt: '2026-12-19T12:00:00Z' })
     expect(p.estado).toBe('preparado')
     expect(p.trackingAt).toBe('2026-12-19T12:00:00Z')
     expect(p.diasEnEstado).toBe(5)
-  })
-  it('retirado por Andreani, en viaje o entregado → despachado', () => {
-    expect(uno({ groupStatus: 'admitted', tracking: '1', admittedAt: '2026-12-22T12:00:00Z' }).estado).toBe('despachado')
-    const v = uno({ groupStatus: 'in_transit', tracking: '1', statusChangedAt: '2026-12-22T10:00:00Z' })
-    expect(v.estado).toBe('despachado')
+    const v = uno({ groupStatus: 'in_transit', tracking: '1', acceptedAt: '2026-12-20T12:00:00Z', statusChangedAt: '2026-12-22T10:00:00Z' })
+    expect(v.estado).toBe('preparado')
     expect(v.despachadoAt).toBe('2026-12-22T10:00:00Z')
-    const e = uno({ groupStatus: 'delivered', tracking: '1', deliveredAt: '2026-12-23T10:00:00Z' })
-    expect(e.estado).toBe('despachado')
+    const e = uno({ groupStatus: 'delivered', tracking: '1', acceptedAt: '2026-12-20T12:00:00Z', admittedAt: '2026-12-21T10:00:00Z', deliveredAt: '2026-12-23T10:00:00Z' })
+    expect(e.estado).toBe('preparado')
     expect(e.entregadoAt).toBe('2026-12-23T10:00:00Z')
   })
-  it('orden o grupo cancelado → cancelado, aunque tenga tracking', () => {
+  it('orden o grupo cancelado → cancelado, aunque tenga etiqueta', () => {
     expect(uno({ groupStatus: 'cancelled', tracking: '1', statusChangedAt: '2026-12-22T10:00:00Z' }).estado).toBe('cancelado')
     expect(uno({ orderStatus: 'cancelled' }).estado).toBe('cancelado')
   })
-  it('en espera dentro del plazo: informa cuándo se libera', () => {
-    const p = uno({ orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-24T18:00:00Z' })
-    expect(p.estado).toBe('en_espera')
-    expect(p.esperaVencida).toBe(false)
-    expect(p.liberaAt).toBe('2026-12-24T18:00:00Z')
+  it('todavía sin liberar (espera de 15 hs o sin stock) → no está listo', () => {
+    expect(uno({ orderStatus: 'paid_on_hold', holdReleasedAt: null }).estado).toBe('no_listo')
+    expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', holdReleasedAt: null }).estado).toBe('no_listo')
   })
-  it('en espera con plazo vencido o sin plazo: espera vencida', () => {
-    for (const holdUntil of ['2026-12-23T18:00:00Z', null]) {
-      const p = uno({ orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil })
-      expect(p.estado).toBe('en_espera')
-      expect(p.esperaVencida).toBe(true)
-      expect(p.liberaAt).toBeNull()
-    }
-  })
-  it('arrepentimiento pedido y sin resolver: no se prepara aunque esté liberado', () => {
-    const p = uno({ withdrawalRequestedAt: '2026-12-23T10:00:00Z', withdrawalClearedAt: null })
-    expect(p.estado).toBe('en_espera')
-    expect(p.motivoEspera).toBe('arrepentimiento')
-    expect(p.esperaVencida).toBe(false)
-    expect(p.liberaAt).toBeNull()
-  })
-  it('arrepentimiento ya levantado: vuelve a ser a preparar', () => {
+  it('arrepentimiento del cliente sin resolver → no está listo; ya levantado → a preparar', () => {
+    expect(uno({ withdrawalRequestedAt: '2026-12-23T10:00:00Z', withdrawalClearedAt: null }).estado).toBe('no_listo')
     expect(uno({ withdrawalRequestedAt: '2026-12-23T10:00:00Z', withdrawalClearedAt: '2026-12-23T12:00:00Z' }).estado).toBe('a_preparar')
   })
-  it('con tracking y arrepentimiento pendiente sigue preparado, marcado', () => {
-    const p = uno({ groupStatus: 'accepted', tracking: '1', acceptedAt: '2026-12-22T12:00:00Z', withdrawalRequestedAt: '2026-12-23T10:00:00Z' })
-    expect(p.estado).toBe('preparado')
-    expect(p.arrepPendiente).toBe(true)
-  })
-  it('requiere atención viniendo de espera sigue en espera', () => {
-    expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', holdReleasedAt: null }).estado).toBe('en_espera')
+  it('con etiqueta manda la etiqueta, aunque la orden figure en espera', () => {
+    expect(uno({ groupStatus: 'accepted', tracking: '1', acceptedAt: '2026-12-22T12:00:00Z', orderStatus: 'paid_on_hold', holdReleasedAt: null }).estado).toBe('preparado')
   })
 })
 
@@ -143,24 +119,25 @@ describe('armado y filtros', () => {
     raw({ groupId: 'b', orderNumber: 'GM-B', items: [{ sku: 'OTRO', titulo: 'x', cantidad: 1 }] }),
     raw({ groupId: 'm', orderNumber: 'GM-M', items: [{ sku: 'PE-VP150', titulo: 'a', cantidad: 1 }, { sku: 'OTRO', titulo: 'b', cantidad: 1 }] }),
     raw({ groupId: 'c', orderNumber: 'GM-C', groupStatus: 'cancelled' }),
-    raw({ groupId: 'd1', orderNumber: 'GM-D1', groupStatus: 'delivered', tracking: '1', deliveredAt: '2026-11-23T12:00:00Z' }),
-    raw({ groupId: 'd2', orderNumber: 'GM-D2', groupStatus: 'delivered', tracking: '2', deliveredAt: '2026-11-25T12:00:00Z' }),
+    raw({ groupId: 'n', orderNumber: 'GM-N', orderStatus: 'paid_on_hold', holdReleasedAt: null }),
+    raw({ groupId: 'd1', orderNumber: 'GM-D1', groupStatus: 'delivered', tracking: '1', acceptedAt: '2026-11-23T12:00:00Z', deliveredAt: '2026-11-26T12:00:00Z' }),
+    raw({ groupId: 'd2', orderNumber: 'GM-D2', groupStatus: 'accepted', tracking: '2', acceptedAt: '2026-11-25T12:00:00Z' }),
   ], GEN, SIN, AHORA)
-  it('filtra por depósito y estado; un mixto sale en los dos; cancelados nunca', () => {
+  it('a preparar: por depósito; un mixto sale en los dos; ni cancelados ni lo que no está listo', () => {
     const f = (deposito: 'todos' | 'go' | 'genesio') => filtrarLocales(lista(), { deposito, estado: 'a_preparar' }, AHORA).map(p => p.orderNumber).sort()
     expect(f('todos')).toEqual(['GM-A', 'GM-B', 'GM-M'])
     expect(f('genesio')).toEqual(['GM-A', 'GM-M'])
     expect(f('go')).toEqual(['GM-B', 'GM-M'])
   })
-  it('despachado solo muestra los últimos 30 días', () => {
-    expect(filtrarLocales(lista(), { deposito: 'todos', estado: 'despachado' }, AHORA).map(p => p.orderNumber)).toEqual(['GM-D2'])
+  it('preparado: solo las etiquetas de los últimos 30 días', () => {
+    expect(filtrarLocales(lista(), { deposito: 'todos', estado: 'preparado' }, AHORA).map(p => p.orderNumber)).toEqual(['GM-D2'])
   })
-  it('cuenta por depósito y estado igual que el filtro', () => {
+  it('hay solo dos estados a la vista y las cantidades coinciden con el filtro', () => {
     const c = contarLocales(lista(), AHORA)
-    expect(c.todos.a_preparar).toBe(3)
+    expect(Object.keys(c.todos)).toEqual(['a_preparar', 'preparado'])
+    expect(c.todos).toEqual({ a_preparar: 3, preparado: 1 })
     expect(c.go.a_preparar).toBe(2)
     expect(c.genesio.a_preparar).toBe(2)
-    expect(c.todos.despachado).toBe(1)
   })
   it('texto para copiar: una línea por pedido con productos, cliente y tracking', () => {
     const [p] = armarLocales([raw({ groupStatus: 'accepted', tracking: '360001', acceptedAt: '2026-12-22T12:00:00Z' })], GEN, SIN, AHORA)

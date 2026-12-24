@@ -1,8 +1,9 @@
 'use client'
 
 // Pestaña Warehouses locales: pedidos de GoMarket que salen del «Depósito
-// local», separados por depósito físico (Go o Genesio) y por estado. Los
-// estados salen solos de GoMarket (sin tracking = a preparar). Solo lectura.
+// local», separados por depósito físico (Go o Genesio). Dos estados, que
+// salen solos de GoMarket: a preparar (liberado, sin etiqueta) y preparado
+// (con etiqueta). Lo que todavía no se liberó no se muestra. Solo lectura.
 // Muestra el nombre del cliente: no loguear.
 
 import { useMemo, useState } from 'react'
@@ -18,14 +19,11 @@ const DEPOSITOS: { id: FiltroDeposito; label: string }[] = [
   { id: 'genesio', label: 'Genesio' },
 ]
 const AYUDA: Record<EstadoVisible, string> = {
-  a_preparar: 'Sin tracking y ya liberados: hay que generarles la etiqueta. Los de Genesio, mandársela a Genesio.',
-  en_espera: 'Todavía dentro de las 15 hs de espera por arrepentimiento, con la espera vencida sin liberar (revisar stock), o con un arrepentimiento del cliente sin resolver.',
-  preparado: 'Tienen tracking y Andreani todavía no los retiró: es lo que cada depósito tiene que despachar.',
-  despachado: 'Retirados por Andreani en los últimos 30 días.',
+  a_preparar: 'Pedidos liberados y sin etiqueta: hay que generarla. Los de Genesio, mandársela a Genesio.',
+  preparado: 'Pedidos que ya tienen la etiqueta generada (últimos 30 días).',
 }
 
 const fecha = (iso: string) => new Date(iso).toLocaleDateString('es-AR', { timeZone: AR, day: '2-digit', month: '2-digit' })
-const fechaHora = (iso: string) => new Date(iso).toLocaleString('es-AR', { timeZone: AR, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
 const hace = (dias: number) => (dias === 0 ? 'hoy' : dias === 1 ? 'hace 1 día' : `hace ${dias} días`)
 
 function chip(activo: boolean): string {
@@ -33,9 +31,7 @@ function chip(activo: boolean): string {
 }
 
 function detalleEstado(p: PedidoLocal): string {
-  if (p.motivoEspera === 'arrepentimiento') return 'arrepentimiento pendiente: no preparar'
-  if (p.estado === 'en_espera') return p.liberaAt ? `se libera ${fechaHora(p.liberaAt)}` : `espera vencida · ${hace(p.diasEnEstado)}`
-  return hace(p.diasEnEstado)
+  return p.estado === 'preparado' ? `Pedido preparado · etiqueta del ${fecha(p.estadoDesde)}` : `A preparar · ${hace(p.diasEnEstado)}`
 }
 
 export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: PedidoLocal[]; error: string | null; ahoraISO: string }) {
@@ -93,7 +89,7 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
       <p className="text-xs text-gray-500 mb-4">{AYUDA[estado]}</p>
 
       {filas.length === 0 ? (
-        <p className="text-sm text-gray-400 py-6 text-center">Sin pedidos en este estado</p>
+        <p className="text-sm text-gray-400 py-6 text-center">{estado === 'a_preparar' ? 'No hay pedidos para preparar' : 'Sin pedidos preparados'}</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
@@ -130,7 +126,6 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
                   </td>
                   <td className="px-2 py-2 text-gray-600 whitespace-nowrap">
                     {detalleEstado(p)}
-                    {p.arrepPendiente && p.estado !== 'en_espera' && <span className="ml-1 px-1.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">Arrepentimiento pendiente</span>}
                     {p.estado === 'a_preparar' && p.primerCorte && <span className="text-gray-400"> · en la lista desde {p.primerCorte.slice(8, 10)}/{p.primerCorte.slice(5, 7)}</span>}
                   </td>
                 </tr>

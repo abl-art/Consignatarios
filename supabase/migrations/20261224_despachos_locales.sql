@@ -23,7 +23,7 @@ create table if not exists despachos_locales (
   despachado_at timestamptz,
   entregado_at timestamptz,
   cancelado_at timestamptz,
-  estado text not null check (estado in ('a_preparar', 'en_espera', 'preparado', 'despachado', 'cancelado')),
+  estado text not null check (estado in ('a_preparar', 'preparado', 'no_listo', 'cancelado')),
   creado_at timestamptz not null default now(),
   actualizado_at timestamptz not null default now()
 );

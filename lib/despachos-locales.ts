@@ -1,24 +1,25 @@
 // Despachos del «Depósito local» de GoMarket, que hoy sale de dos lugares
 // físicos: el depósito de Go y el de Genesio Hogar (proveedor externo).
-// GoMarket no los distingue: acá se deduce el depósito por las compras y el
-// estado por el tracking. Lógica pura: sin acceso a datos ni a "hoy".
+// GoMarket no los distingue: acá se deduce el depósito por las compras.
+// A la vista hay solo dos estados: «a preparar» (liberado y sin etiqueta) y
+// «preparado» (ya tiene etiqueta). Lo que todavía no se liberó no se muestra.
+// Lógica pura: sin acceso a datos ni a "hoy".
 // Diseño: docs/superpowers/specs/2026-12-24-warehouses-locales-design.md
 
 export type DepositoLocal = 'go' | 'genesio' | 'mixto'
-export type EstadoLocal = 'a_preparar' | 'en_espera' | 'preparado' | 'despachado' | 'cancelado'
-export type EstadoVisible = Exclude<EstadoLocal, 'cancelado'>
+/** `no_listo` (sin liberar, o con arrepentimiento sin resolver) y `cancelado` nunca se muestran */
+export type EstadoLocal = 'a_preparar' | 'preparado' | 'no_listo' | 'cancelado'
+export type EstadoVisible = 'a_preparar' | 'preparado'
 export type FiltroDeposito = 'todos' | 'go' | 'genesio'
 
 export const LABEL_DEPOSITO: Record<DepositoLocal, string> = { go: 'Go', genesio: 'Genesio', mixto: 'Mixto' }
 export const LABEL_ESTADO: Record<EstadoLocal, string> = {
-  a_preparar: 'A preparar', en_espera: 'En espera', preparado: 'Preparado', despachado: 'Despachado', cancelado: 'Cancelado',
+  a_preparar: 'A preparar', preparado: 'Preparado', no_listo: 'Sin liberar', cancelado: 'Cancelado',
 }
-export const ESTADOS_VISIBLES: EstadoVisible[] = ['a_preparar', 'en_espera', 'preparado', 'despachado']
+export const ESTADOS_VISIBLES: EstadoVisible[] = ['a_preparar', 'preparado']
 
-/** Un preparado se lista pedido por pedido en la tarea desde estos días con tracking */
-export const DIAS_LISTAR_PREPARADO = 3
-/** La pestaña muestra los despachados de estos últimos días */
-export const DIAS_DESPACHADO_VISIBLE = 30
+/** La pestaña muestra los preparados con etiqueta de estos últimos días */
+export const DIAS_PREPARADO_VISIBLE = 30
 
 export interface ItemLocalRaw { sku: string | null; titulo: string; cantidad: number }
 
@@ -27,7 +28,7 @@ export interface PedidoLocalRaw {
   orderStatus: string; attentionPreviousStatus: string | null
   groupStatus: string
   clienteNombre: string | null; deliveryType: string | null   // 'home' | 'branch'
-  paidAt: string; holdUntil: string | null; holdReleasedAt: string | null
+  paidAt: string; holdReleasedAt: string | null
   tracking: string | null
   sentAt: string | null; acceptedAt: string | null; admittedAt: string | null; deliveredAt: string | null
   statusChangedAt: string | null
@@ -49,17 +50,9 @@ export interface ItemLocal { sku: string | null; titulo: string; cantidad: numbe
 export interface PedidoLocal {
   groupId: string; orderNumber: string
   deposito: DepositoLocal; estado: EstadoLocal
-  /** Por qué está en en_espera (null en cualquier otro estado). Un arrepentimiento sin resolver manda sobre el plazo. */
-  motivoEspera: 'plazo' | 'vencida' | 'arrepentimiento' | null
-  /** Solo en en_espera: el plazo ya pasó (o no tiene) y nadie la liberó */
-  esperaVencida: boolean
-  /** El cliente pidió el arrepentimiento y sigue sin resolverse, en cualquier estado */
-  arrepPendiente: boolean
   cliente: string; entrega: 'Domicilio' | 'Sucursal' | '—'
   items: ItemLocal[]; productos: string
   pagadoAt: string; liberadoAt: string | null
-  /** Cuándo se libera: solo en en_espera dentro del plazo */
-  liberaAt: string | null
   tracking: string | null; trackingAt: string | null; despachadoAt: string | null; entregadoAt: string | null; canceladoAt: string | null
   estadoDesde: string; diasEnEstado: number
   /** Primer corte diario en que salió «a preparar» (YYYY-MM-DD); viene del historial */
@@ -86,16 +79,15 @@ export function skusGenesio(notas: NotaCompra[]): Set<string> {
   return out
 }
 
-const arrepPendienteDe = (r: PedidoLocalRaw) => Boolean(r.withdrawalRequestedAt) && !r.withdrawalClearedAt
-
 function estadoDe(r: PedidoLocalRaw): EstadoLocal {
   if (r.orderStatus === 'cancelled' || r.groupStatus === 'cancelled') return 'cancelado'
-  if (['admitted', 'in_transit', 'delivered'].includes(r.groupStatus) || r.admittedAt || r.deliveredAt) return 'despachado'
+  // Con etiqueta ya está preparado, y lo sigue estando cuando Andreani lo retira o lo entrega
   if (r.tracking) return 'preparado'
-  // Un arrepentimiento sin resolver frena la preparación aunque la orden ya esté liberada
-  if (arrepPendienteDe(r)) return 'en_espera'
+  // Un arrepentimiento del cliente sin resolver frena la preparación
+  if (r.withdrawalRequestedAt && !r.withdrawalClearedAt) return 'no_listo'
+  // Sin liberar: dentro de las 15 hs de espera, o sin stock al momento de la venta
   const enHold = r.orderStatus === 'paid_on_hold' || r.attentionPreviousStatus === 'paid_on_hold'
-  return enHold && r.holdReleasedAt === null ? 'en_espera' : 'a_preparar'
+  return enHold && r.holdReleasedAt === null ? 'no_listo' : 'a_preparar'
 }
 
 function armar(
@@ -110,35 +102,25 @@ function armar(
 
   const estado = estadoDe(r)
   const trackingAt = r.tracking ? r.acceptedAt ?? r.sentAt : null
-  const despachadoAt = estado === 'despachado'
+  const despachadoAt = r.tracking
     ? r.admittedAt ?? (r.groupStatus === 'in_transit' ? r.statusChangedAt : null) ?? r.deliveredAt
     : null
   const ahora = new Date(ahoraISO).getTime()
-  const arrepPendiente = estado !== 'cancelado' && arrepPendienteDe(r)
-  const motivoEspera: PedidoLocal['motivoEspera'] = estado !== 'en_espera' ? null
-    : arrepPendiente ? 'arrepentimiento'
-    : r.holdUntil !== null && new Date(r.holdUntil).getTime() > ahora ? 'plazo' : 'vencida'
-  const enPlazo = motivoEspera === 'plazo'
 
   const estadoDesde =
     estado === 'a_preparar' ? r.holdReleasedAt ?? r.paidAt
     : estado === 'preparado' ? trackingAt ?? r.paidAt
-    : estado === 'despachado' ? despachadoAt ?? r.paidAt
     : estado === 'cancelado' ? r.statusChangedAt ?? r.paidAt
     : r.paidAt
 
   return {
     groupId: r.groupId, orderNumber: r.orderNumber,
     deposito: fijado?.deposito ?? calculado, estado,
-    motivoEspera,
-    esperaVencida: motivoEspera === 'vencida',
-    arrepPendiente,
     cliente: r.clienteNombre ?? '—',
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
     items,
     productos: items.map(i => `${i.cantidad}× ${i.titulo}${i.sku ? ` (${i.sku})` : ''}`).join(' · '),
     pagadoAt: r.paidAt, liberadoAt: r.holdReleasedAt,
-    liberaAt: enPlazo ? r.holdUntil : null,
     tracking: r.tracking, trackingAt, despachadoAt,
     entregadoAt: r.deliveredAt,
     canceladoAt: estado === 'cancelado' ? r.statusChangedAt : null,
@@ -165,17 +147,17 @@ export function enDeposito(p: PedidoLocal, d: 'go' | 'genesio'): boolean {
   return p.deposito === d || p.deposito === 'mixto'
 }
 
-/** Pedidos de la pestaña: nunca cancelados; despachados solo los recientes. */
+/** Pedidos de la pestaña: solo a preparar o preparados; de los preparados, los de etiqueta reciente. */
 export function filtrarLocales(
   pedidos: PedidoLocal[],
   f: { deposito: FiltroDeposito; estado: EstadoVisible },
   ahoraISO: string,
 ): PedidoLocal[] {
-  const corte = new Date(ahoraISO).getTime() - DIAS_DESPACHADO_VISIBLE * MS_DIA
+  const corte = new Date(ahoraISO).getTime() - DIAS_PREPARADO_VISIBLE * MS_DIA
   return pedidos.filter(p =>
     p.estado === f.estado
     && (f.deposito === 'todos' || enDeposito(p, f.deposito))
-    && (p.estado !== 'despachado' || new Date(p.estadoDesde).getTime() >= corte))
+    && (p.estado !== 'preparado' || new Date(p.estadoDesde).getTime() >= corte))
 }
 
 /** Cantidades de cada chip; coinciden con lo que devuelve filtrarLocales. */
@@ -200,14 +182,6 @@ export interface BloqueDeposito {
   anteriores: PedidoLocal[]
   /** A preparar que entran por primera vez en este corte */
   delDia: PedidoLocal[]
-  /** En espera dentro del plazo */
-  enPlazo: PedidoLocal[]
-  esperaVencida: PedidoLocal[]
-  /** Sin tracking y con arrepentimiento del cliente sin resolver: no preparar */
-  arrepentimiento: PedidoLocal[]
-  preparados: PedidoLocal[]
-  /** Preparados con DIAS_LISTAR_PREPARADO o más días con tracking */
-  preparadosViejos: PedidoLocal[]
 }
 
 export interface CorteArmado {
@@ -220,41 +194,27 @@ export interface CorteArmado {
 }
 
 function bloque(pedidos: PedidoLocal[], d: 'go' | 'genesio', fecha: string): BloqueDeposito {
-  const mios = pedidos.filter(p => enDeposito(p, d))
-  const aPreparar = mios.filter(p => p.estado === 'a_preparar')
-  const espera = mios.filter(p => p.estado === 'en_espera')
-  const preparados = mios.filter(p => p.estado === 'preparado')
+  const aPreparar = pedidos.filter(p => p.estado === 'a_preparar' && enDeposito(p, d))
   const anterior = (p: PedidoLocal) => p.primerCorte !== null && p.primerCorte < fecha
-  return {
-    anteriores: aPreparar.filter(anterior),
-    delDia: aPreparar.filter(p => !anterior(p)),
-    enPlazo: espera.filter(p => p.motivoEspera === 'plazo').sort((x, y) => new Date(x.liberaAt!).getTime() - new Date(y.liberaAt!).getTime()),
-    esperaVencida: espera.filter(p => p.esperaVencida),
-    arrepentimiento: espera.filter(p => p.motivoEspera === 'arrepentimiento'),
-    preparados,
-    preparadosViejos: preparados.filter(p => p.diasEnEstado >= DIAS_LISTAR_PREPARADO),
-  }
+  return { anteriores: aPreparar.filter(anterior), delDia: aPreparar.filter(p => !anterior(p)) }
 }
 
-/** Reparte los pedidos locales en los bloques de la tarea del día `fecha` (YYYY-MM-DD). */
+/** Reparte lo que hay que preparar en los bloques de la tarea del día `fecha` (YYYY-MM-DD). */
 export function armarCorte(pedidos: PedidoLocal[], fecha: string): CorteArmado {
   const go = bloque(pedidos, 'go', fecha)
   const genesio = bloque(pedidos, 'genesio', fecha)
-  const conteo: Record<string, number> = {}
-  for (const [k, b] of [['go', go], ['genesio', genesio]] as const) {
-    conteo[`${k}_anteriores`] = b.anteriores.length
-    conteo[`${k}_del_dia`] = b.delDia.length
-    conteo[`${k}_espera`] = b.enPlazo.length
-    conteo[`${k}_espera_vencida`] = b.esperaVencida.length
-    conteo[`${k}_arrepentimiento`] = b.arrepentimiento.length
-    conteo[`${k}_preparados`] = b.preparados.length
+  return {
+    fecha, go, genesio,
+    aPreparar: pedidos.filter(p => p.estado === 'a_preparar').length,
+    conteo: {
+      go_anteriores: go.anteriores.length, go_del_dia: go.delDia.length,
+      genesio_anteriores: genesio.anteriores.length, genesio_del_dia: genesio.delDia.length,
+    },
   }
-  return { fecha, go, genesio, aPreparar: pedidos.filter(p => p.estado === 'a_preparar').length, conteo }
 }
 
 const AR = 'America/Argentina/Buenos_Aires'
 const diaMes = (iso: string) => new Date(iso).toLocaleDateString('es-AR', { timeZone: AR, day: '2-digit', month: '2-digit' })
-const hora = (iso: string) => new Date(iso).toLocaleTimeString('es-AR', { timeZone: AR, hour: '2-digit', minute: '2-digit', hour12: false })
 // El detalle separa columnas con « | »: un dato no puede traerlo
 const dato = (v: string) => v.replace(/\s*\|\s*/g, ' / ').trim() || '—'
 
@@ -264,9 +224,9 @@ function tabla(encabezado: string[], filas: string[][]): string[] {
 }
 
 /**
- * Tarea del Backlog de Operaciones con lo que hay que preparar hoy. Texto plano
- * con tablas « | » (las entiende partirDetalle y salen igual en el mail).
- * null si no hay nada a preparar: ese día no se molesta a Yami.
+ * Tarea del Backlog de Operaciones con lo que hay que preparar hoy, y nada
+ * más. Texto plano con tablas « | » (las entiende partirDetalle y salen igual
+ * en el mail). null si no hay nada a preparar: ese día no se molesta a Yami.
  */
 export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: string; prioridad: 'durante_dia' } | null {
   if (c.aPreparar === 0) return null
@@ -284,16 +244,6 @@ export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: strin
       b.delDia.map(p => [p.orderNumber, diaMes(p.pagadoAt), p.productos, p.cliente, p.entrega])),
     '',
   ]
-  const entre = (ps: PedidoLocal[], texto: (p: PedidoLocal) => string) => {
-    const todos = [...new Map(ps.map(p => [p.groupId, p])).values()]
-    return todos.length ? ` (${todos.map(texto).join(', ')})` : ''
-  }
-  const viejos = (nombre: string, b: BloqueDeposito) => b.preparadosViejos.length === 0 ? [] : [
-    `${nombre}, ${DIAS_LISTAR_PREPARADO} días o más (${b.preparadosViejos.length})`,
-    ...tabla(['Pedido', 'Tracking', 'Días', 'Productos'],
-      b.preparadosViejos.map(p => [p.orderNumber, p.tracking ?? '—', String(p.diasEnEstado), p.productos])),
-    '',
-  ]
 
   const [, mes, dia] = c.fecha.split('-')
   return {
@@ -304,22 +254,6 @@ export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: strin
       '',
       ...seccion('GO', c.go, ''),
       ...seccion('GENESIO', c.genesio, ' (generá la etiqueta y mandásela a Genesio)'),
-      // Con día y hora: a las 0 hs parte de la espera vence recién al día siguiente
-      `En espera por arrepentimiento, todavía no preparar: Go ${c.go.enPlazo.length} · Genesio ${c.genesio.enPlazo.length}`
-        + entre(
-          [...c.go.enPlazo, ...c.genesio.enPlazo].sort((x, y) => new Date(x.liberaAt!).getTime() - new Date(y.liberaAt!).getTime()),
-          p => `${p.orderNumber} se libera ${diaMes(p.liberaAt!)} ${hora(p.liberaAt!)}`,
-        ),
-      `Espera vencida sin liberar (revisar stock): Go ${c.go.esperaVencida.length} · Genesio ${c.genesio.esperaVencida.length}`
-        + entre([...c.go.esperaVencida, ...c.genesio.esperaVencida], p => p.orderNumber),
-      ...(c.go.arrepentimiento.length + c.genesio.arrepentimiento.length === 0 ? [] : [
-        `Con arrepentimiento pendiente, no preparar: Go ${c.go.arrepentimiento.length} · Genesio ${c.genesio.arrepentimiento.length}`
-          + entre([...c.go.arrepentimiento, ...c.genesio.arrepentimiento], p => p.orderNumber),
-      ]),
-      '',
-      `Preparados que Andreani todavía no retiró: Go ${c.go.preparados.length} · Genesio ${c.genesio.preparados.length}`,
-      ...viejos('Go', c.go),
-      ...viejos('Genesio', c.genesio),
     ].join('\n').trim(),
   }
 }

@@ -49,13 +49,12 @@ Emiliano quiere que Yami sepa cada día, sin armar nada a mano, qué tiene que p
 
 ### Estado de un pedido local (derivado, nunca manual)
 
-En este orden:
+**Simplificado por Emiliano el 24/12** («solo quiero un listado para que Yami prepare los pedidos; una vez enviada la etiqueta, que diga pedido preparado»). A la vista hay **dos** estados:
 
-1. **Cancelado**: orden o grupo `cancelled`. No se muestra en la pestaña; sí queda en el historial.
-2. **Despachado**: grupo `admitted`, `in_transit` o `delivered`, o intento con `admitted_at` / `delivered_at`.
-3. **Preparado**: tiene tracking y todavía no está despachado. Es lo que el depósito (Go o Genesio) tiene que entregarle a Andreani.
-4. **En espera**: sin tracking y (a) el cliente pidió el arrepentimiento y sigue sin resolverse (`withdrawal_requested_at` sin `withdrawal_cleared_at`): *arrepentimiento pendiente, no preparar*, aunque la orden ya esté liberada; o (b) la orden sigue en espera (`etapaDe` = `en_espera`): *en plazo* (`hold_until` futuro) o *espera vencida sin liberar* (`hold_until` pasado). *(el caso (a) se agregó tras la revisión final)*
-5. **A preparar**: sin tracking y ya liberado. Es lo que Yami tiene que etiquetar.
+1. **A preparar**: liberado y sin etiqueta (tracking). Es la lista de Yami.
+2. **Preparado**: ya tiene etiqueta. Lo sigue estando cuando Andreani lo retira o lo entrega.
+
+No se muestra en ningún lado (ni pestaña ni tarea): lo que todavía no se liberó (dentro de las 15 hs de espera, o sin stock), lo que tiene un arrepentimiento del cliente sin resolver, y lo cancelado. Internamente quedan como `no_listo` y `cancelado` en el historial.
 
 ### Fechas del recorrido
 
@@ -67,8 +66,8 @@ En este orden:
 
 - Id de pestaña `locales`, ubicada justo después de `warehouse`. El número de la pestaña es la cantidad **a preparar**.
 - Usa los pedidos de GoMarket que la página ya trae en el set liviano; necesita además el conjunto de SKU de Genesio y los datos del historial (primer corte, depósito fijado).
-- Filtros: depósito (Todos / Go / Genesio) y estado (A preparar / En espera / Preparado / Despachado), con la cantidad en cada chip. Por defecto: Todos + A preparar. Despachado solo muestra los últimos 30 días.
-- Columnas: pedido, pagado, depósito, cliente, productos (cantidad × título, con SKU), entrega, tracking (enlace al seguimiento de Andreani como en las otras tablas), estado con los días que lleva en ese estado.
+- Filtros: depósito (Todos / Go / Genesio) y estado (A preparar / Preparado), con la cantidad en cada chip. Por defecto: Todos + A preparar. Preparado muestra las etiquetas de los últimos 30 días.
+- Columnas: pedido, pagado, depósito, cliente, productos (cantidad × título, con SKU), entrega, tracking (enlace al seguimiento de Andreani), estado («A preparar · hace N días» o «Pedido preparado · etiqueta del DD/MM»).
 - Orden: lo más viejo arriba.
 - Botón «Copiar lista»: copia al portapapeles las filas visibles como texto (pedido, productos, cliente, tracking), para pegarle a Genesio. *(decisión mía)*
 - Bloque «Historial»: buscador por pedido y tabla de los cortes diarios (fecha, cuántos a preparar por depósito, si salió la tarea), con el detalle de cada pedido y sus fechas. Se carga al abrirlo.
@@ -126,9 +125,7 @@ Se crea con `crearTareaYAvisar` (`lib/backlog-server.ts`), prioridad `durante_di
   2. **Preparación del día**: a preparar que entran por primera vez en este corte.
   - Columnas: Pedido | Pagado | Productos | Cliente | Entrega (solo «Domicilio» o «Sucursal»; la dirección está en la etiqueta).
   - Una tabla vacía se reemplaza por «Nada».
-- **En espera por arrepentimiento, todavía no preparar**: cantidad por depósito de pedidos en espera en plazo, con el día y la hora en que se liberan (a las 0 hs parte de la espera vence recién al día siguiente), para que Yami sepa lo que viene. Salen en el corte siguiente a su liberación.
-- **Espera vencida sin liberar**: lista corta por depósito, para revisar stock.
-- **Preparados que Andreani todavía no retiró**: cantidad por depósito y, pedido por pedido, los que llevan 3 días o más desde que se generó el tracking (Pedido | Tracking | Días | Productos), lo más viejo arriba, para reclamar. Los de menos de 3 días van solo en la cantidad. *(decisión mía: hoy son 93 y listarlos todos tapa lo que hay que preparar)*
+- La tarea no trae nada más: ni pedidos en espera, ni sin liberar, ni los ya preparados. *(simplificación de Emiliano, 24/12)*
 
 En el primer corte todo lo que esté a preparar sale como «Preparación del día», porque no hay cortes previos.
 

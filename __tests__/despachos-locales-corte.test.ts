@@ -11,7 +11,7 @@ function raw(over: Partial<PedidoLocalRaw> = {}): PedidoLocalRaw {
     groupId: 'g', orderNumber: 'GM-X',
     orderStatus: 'fulfilling', attentionPreviousStatus: null, groupStatus: 'queued',
     clienteNombre: 'Ana Pérez', deliveryType: 'home',
-    paidAt: '2026-12-22T15:00:00Z', holdUntil: '2026-12-23T06:00:00Z', holdReleasedAt: '2026-12-23T06:00:00Z',
+    paidAt: '2026-12-22T15:00:00Z', holdReleasedAt: '2026-12-23T06:00:00Z',
     tracking: null, sentAt: null, acceptedAt: null, admittedAt: null, deliveredAt: null, statusChangedAt: null,
     items: [{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1 }],
     ...over,
@@ -40,18 +40,14 @@ describe('armarCorte', () => {
     expect(c.genesio.delDia).toHaveLength(1)
     expect(c.aPreparar).toBe(1)
   })
-  it('reparte espera en plazo, espera vencida y preparados; lista los de 3 días o más', () => {
+  it('lo que no está listo y lo ya preparado no entran en la lista', () => {
     const c = corte([
-      raw({ groupId: 'e1', orderNumber: 'GM-E1', orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-24T12:30:00Z' }),
-      raw({ groupId: 'e2', orderNumber: 'GM-E2', orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-22T12:30:00Z' }),
-      raw({ groupId: 'p2', orderNumber: 'GM-P2', groupStatus: 'accepted', tracking: 'T2', acceptedAt: '2026-12-22T03:00:00Z' }),
-      raw({ groupId: 'p3', orderNumber: 'GM-P3', groupStatus: 'accepted', tracking: 'T3', acceptedAt: '2026-12-21T03:00:00Z' }),
+      raw({ groupId: 'e1', orderNumber: 'GM-E1', orderStatus: 'paid_on_hold', holdReleasedAt: null }),
+      raw({ groupId: 'a1', orderNumber: 'GM-A1', withdrawalRequestedAt: '2026-12-23T10:00:00Z' }),
+      raw({ groupId: 'p1', orderNumber: 'GM-P1', groupStatus: 'accepted', tracking: 'T1', acceptedAt: '2026-12-21T03:00:00Z' }),
     ])
-    expect(c.genesio.enPlazo.map(p => p.orderNumber)).toEqual(['GM-E1'])
-    expect(c.genesio.esperaVencida.map(p => p.orderNumber)).toEqual(['GM-E2'])
-    expect(c.genesio.preparados).toHaveLength(2)
-    expect(c.genesio.preparadosViejos.map(p => p.orderNumber)).toEqual(['GM-P3'])
     expect(c.aPreparar).toBe(0)
+    expect(c.conteo).toEqual({ go_anteriores: 0, go_del_dia: 0, genesio_anteriores: 0, genesio_del_dia: 0 })
   })
 })
 
@@ -60,15 +56,13 @@ describe('tareaDespachos', () => {
     raw({ groupId: 'gen-viejo', orderNumber: 'GM-V', paidAt: '2026-12-20T15:00:00Z', holdReleasedAt: '2026-12-21T06:00:00Z' }),
     raw({ groupId: 'gen-nuevo', orderNumber: 'GM-N', clienteNombre: 'A | B', deliveryType: 'branch' }),
     raw({ groupId: 'go-hoy', orderNumber: 'GM-H', ...go }),
-    raw({ groupId: 'e1', orderNumber: 'GM-E1', orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-24T12:30:00Z' }),
-    raw({ groupId: 'e2', orderNumber: 'GM-E2', orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-22T12:30:00Z' }),
-    raw({ groupId: 'p2', orderNumber: 'GM-P2', groupStatus: 'accepted', tracking: 'T2', acceptedAt: '2026-12-22T03:00:00Z' }),
+    raw({ groupId: 'e1', orderNumber: 'GM-E1', orderStatus: 'paid_on_hold', holdReleasedAt: null }),
     raw({ groupId: 'p3', orderNumber: 'GM-P3', groupStatus: 'accepted', tracking: 'T3', acceptedAt: '2026-12-21T03:00:00Z' }),
   ], fij({ 'gen-viejo': '2026-12-23' }))
 
-  it('sin nada a preparar no hay tarea, aunque haya preparados y espera vencida', () => {
+  it('sin nada a preparar no hay tarea, aunque haya pedidos preparados o sin liberar', () => {
     expect(tareaDespachos(corte([
-      raw({ orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-22T12:30:00Z' }),
+      raw({ orderStatus: 'paid_on_hold', holdReleasedAt: null }),
       raw({ groupId: 'p', groupStatus: 'accepted', tracking: 'T', acceptedAt: '2026-12-20T03:00:00Z' }),
     ]))).toBeNull()
   })
@@ -95,36 +89,16 @@ describe('tareaDespachos', () => {
     const deGo = d.slice(d.indexOf('DEPÓSITO GO'), d.indexOf('DEPÓSITO GENESIO'))
     expect(deGo).toContain('Pendientes de fechas anteriores (0)\nNada')
   })
-  it('cierra con lo que se libera hoy, la espera vencida y los preparados sin retirar', () => {
+  it('la tarea trae solo lo que hay que preparar: nada de pedidos en espera, sin liberar o ya preparados', () => {
     const d = tareaDespachos(completo())!.detalle
-    expect(d).toContain('En espera por arrepentimiento, todavía no preparar: Go 0 · Genesio 1 (GM-E1 se libera 24/12 09:30)')
-    expect(d).toContain('Espera vencida sin liberar (revisar stock): Go 0 · Genesio 1 (GM-E2)')
-    expect(d).toContain('Preparados que Andreani todavía no retiró: Go 0 · Genesio 2')
-    expect(d).toContain('Genesio, 3 días o más (1)\nPedido | Tracking | Días | Productos\n1. GM-P3 | T3 | 3 | 1× Ventilador (GEN-1)')
-    expect(d).not.toContain('GM-P2')
-    expect(d).not.toContain('Go, 3 días o más')
-  })
-  it('los que siguen en espera van ordenados por cuándo se liberan, con el día', () => {
-    const d = tareaDespachos(corte([
-      raw({ groupId: 'x' }),
-      raw({ groupId: 'm', orderNumber: 'GM-MAÑANA', orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-25T03:13:00Z' }),
-      raw({ groupId: 'h', orderNumber: 'GM-HOY', orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-24T16:48:00Z' }),
-    ]))!.detalle
-    expect(d).toContain('(GM-HOY se libera 24/12 13:48, GM-MAÑANA se libera 25/12 00:13)')
-  })
-  it('un arrepentimiento pendiente no entra en a preparar y sale avisado aparte', () => {
-    const c = corte([raw({ groupId: 'x' }), raw({ groupId: 'a', orderNumber: 'GM-ARREP', withdrawalRequestedAt: '2026-12-23T10:00:00Z' })])
-    expect(c.aPreparar).toBe(1)
-    expect(c.genesio.arrepentimiento.map(p => p.orderNumber)).toEqual(['GM-ARREP'])
-    expect(c.genesio.esperaVencida).toHaveLength(0)
-    expect(tareaDespachos(c)!.detalle).toContain('Con arrepentimiento pendiente, no preparar: Go 0 · Genesio 1 (GM-ARREP)')
-  })
-  it('sin arrepentimientos pendientes esa línea no aparece', () => {
-    expect(tareaDespachos(corte([raw()]))!.detalle).not.toContain('arrepentimiento pendiente')
+    expect(d).not.toContain('GM-E1')
+    expect(d).not.toContain('GM-P3')
+    expect(d).not.toMatch(/espera|liberan|Andreani|arrepentimiento/i)
+    expect(d.trimEnd().split('\n').at(-1)).toBe('1. GM-N | 22/12 | 1× Ventilador (GEN-1) | A / B | Sucursal')
   })
   it('las tablas del detalle se pueden mostrar en la pantalla del backlog', () => {
     const tablas = partirDetalle(tareaDespachos(completo())!.detalle).filter(b => b.tipo === 'tabla')
-    expect(tablas.length).toBe(4)   // Go del día, Genesio anteriores y del día, Genesio 3 días o más
+    expect(tablas.length).toBe(3)   // Go del día, Genesio anteriores y del día
     for (const t of tablas) if (t.tipo === 'tabla') for (const f of t.filas) expect(f).toHaveLength(t.encabezado.length)
   })
 })

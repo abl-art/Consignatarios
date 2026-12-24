@@ -63,7 +63,7 @@ export default function HistorialLocales() {
                   <table className="w-full text-xs">
                     <thead>
                       <tr className="text-left text-gray-500 border-b border-gray-200">
-                        {['Día', 'Go: anteriores', 'Go: del día', 'Genesio: anteriores', 'Genesio: del día', 'Preparados sin retirar', 'Tarea a Yami'].map(h => (
+                        {['Día', 'Go: anteriores', 'Go: del día', 'Genesio: anteriores', 'Genesio: del día', 'Tarea a Yami'].map(h => (
                           <th key={h} className="px-2 py-2 font-medium whitespace-nowrap">{h}</th>
                         ))}
                       </tr>
@@ -76,7 +76,6 @@ export default function HistorialLocales() {
                           <td className="px-2 py-2 tabular-nums">{n(c.conteo, 'go_del_dia')}</td>
                           <td className="px-2 py-2 tabular-nums">{n(c.conteo, 'genesio_anteriores')}</td>
                           <td className="px-2 py-2 tabular-nums">{n(c.conteo, 'genesio_del_dia')}</td>
-                          <td className="px-2 py-2 tabular-nums">Go {n(c.conteo, 'go_preparados')} · Genesio {n(c.conteo, 'genesio_preparados')}</td>
                           <td className="px-2 py-2 text-gray-600">
                             {c.tareaId ? (c.mailError ? 'Creada, falló el mail' : 'Enviada') : 'Sin tarea (nada a preparar)'}
                           </td>

@@ -3674,8 +3674,8 @@ export const fetchPedidosGomarketRaw = cachear(async (): Promise<PedidoGomarketR
 }, 'pedidos-gomarket', CINCO_MIN)
 
 /**
- * Grupos de despacho del «Depósito local» de GoMarket, con el SKU de cada ítem
- * y el fin de la espera de arrepentimiento. Sin DNI. Sin caché y SIN tragarse
+ * Grupos de despacho del «Depósito local» de GoMarket, con el SKU de cada
+ * ítem. Sin DNI. Sin caché y SIN tragarse
  * el error: la usa el corte diario, que no puede confundir «réplica caída» con
  * «nada para preparar».
  */
@@ -3689,7 +3689,7 @@ export async function fetchPedidosLocalesRawVivo(): Promise<PedidoLocalRaw[]> {
               o.status::text AS "orderStatus", o.attention_previous_status::text AS "attentionPreviousStatus",
               g.status::text AS "groupStatus",
               o.customer_name AS "clienteNombre", o.delivery_type::text AS "deliveryType",
-              o.paid_at::text AS "paidAt", o.hold_until::text AS "holdUntil", o.hold_released_at::text AS "holdReleasedAt",
+              o.paid_at::text AS "paidAt", o.hold_released_at::text AS "holdReleasedAt",
               o.withdrawal_requested_at::text AS "withdrawalRequestedAt", o.withdrawal_cleared_at::text AS "withdrawalClearedAt",
               a.tracking, a.sent_at::text AS "sentAt", a.accepted_at::text AS "acceptedAt",
               a.admitted_at::text AS "admittedAt", a.delivered_at::text AS "deliveredAt",

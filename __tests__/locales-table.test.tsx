@@ -10,7 +10,7 @@ function raw(over: Partial<PedidoLocalRaw> = {}): PedidoLocalRaw {
     groupId: 'g', orderNumber: 'GM-X',
     orderStatus: 'fulfilling', attentionPreviousStatus: null, groupStatus: 'queued',
     clienteNombre: 'Ana Pérez', deliveryType: 'home',
-    paidAt: '2026-12-22T15:00:00Z', holdUntil: '2026-12-23T06:00:00Z', holdReleasedAt: '2026-12-23T06:00:00Z',
+    paidAt: '2026-12-22T15:00:00Z', holdReleasedAt: '2026-12-23T06:00:00Z',
     tracking: null, sentAt: null, acceptedAt: null, admittedAt: null, deliveredAt: null, statusChangedAt: null,
     items: [{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1 }],
     ...over,
@@ -21,7 +21,7 @@ const pedidos = () => armarLocales([
   raw({ groupId: 'b', orderNumber: 'GM-GO', items: [{ sku: 'GO-1', titulo: 'Parlante', cantidad: 1 }] }),
   raw({ groupId: 'm', orderNumber: 'GM-MIX', items: [{ sku: 'GEN-1', titulo: 'a', cantidad: 1 }, { sku: 'GO-1', titulo: 'b', cantidad: 1 }] }),
   raw({ groupId: 'p', orderNumber: 'GM-PREP', groupStatus: 'accepted', tracking: '360001', acceptedAt: '2026-12-20T12:00:00Z' }),
-  raw({ groupId: 'e', orderNumber: 'GM-ESP', orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-22T06:00:00Z' }),
+  raw({ groupId: 'e', orderNumber: 'GM-ESP', orderStatus: 'paid_on_hold', holdReleasedAt: null }),
 ], new Set(['GEN-1']), new Map(), AHORA)
 
 const numeros = () => screen.queryAllByRole('row').slice(1).map(f => within(f).getAllByRole('cell')[0].textContent)
@@ -48,18 +48,19 @@ describe('LocalesTable', () => {
     expect(numeros().sort()).toEqual(['GM-GO', 'GM-MIX'])
     expect(screen.getByText('Mixto')).toBeTruthy()
   })
-  it('Preparado muestra el tracking con enlace a Andreani y los días que lleva', () => {
+  it('Preparado muestra «Pedido preparado» con la fecha de la etiqueta y el tracking con enlace a Andreani', () => {
     mostrar()
     fireEvent.click(screen.getByRole('button', { name: /Preparado 1/ }))
     expect(numeros()).toEqual(['GM-PREP'])
     expect(screen.getByRole('link', { name: '360001' }).getAttribute('href')).toBe('https://www.andreani.com/envio/360001')
-    expect(screen.getByText(/hace 4 días/)).toBeTruthy()
+    expect(screen.getByText('Pedido preparado · etiqueta del 20/12')).toBeTruthy()
   })
-  it('En espera distingue la espera vencida', () => {
+  it('hay solo dos estados y un pedido sin liberar no aparece en ninguno', () => {
     mostrar()
-    fireEvent.click(screen.getByRole('button', { name: /En espera 1/ }))
-    const fila = screen.getAllByRole('row')[1]
-    expect(within(fila).getByText(/espera vencida · hace 1 día/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /En espera|Despachado/ })).toBeNull()
+    expect(numeros()).not.toContain('GM-ESP')
+    fireEvent.click(screen.getByRole('button', { name: /Preparado 1/ }))
+    expect(numeros()).not.toContain('GM-ESP')
   })
   it('Copiar lista copia las filas que se están viendo', () => {
     const writeText = vi.fn(async (_texto: string) => {})
