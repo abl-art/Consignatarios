@@ -45,6 +45,10 @@ import DemorasTable from './DemorasTable'
 import DevolucionesTable from './DevolucionesTable'
 import SiniestrosTable from './SiniestrosTable'
 import SiniestrosStockTable from './SiniestrosStockTable'
+import LocalesTable from './LocalesTable'
+import HistorialLocales from './HistorialLocales'
+import { getLocales } from '@/lib/actions/despachos-locales'
+import type { PedidoLocal } from '@/lib/despachos-locales'
 
 // Margen sobre el default de 10s de Vercel: la página junta varias fuentes
 // (réplica + Supabase). Desde la carga por pestaña (dic 2026) solo se fetchea
@@ -55,6 +59,7 @@ const TABS: { id: string; base: string }[] = [
   { id: 'carga', base: 'Carga de Factura' },
   { id: 'costos', base: 'Costos' },
   { id: 'warehouse', base: 'Warehouse Andreani' },
+  { id: 'locales', base: 'Warehouses locales' },
   { id: 'control-stock', base: 'Control Stock' },
   { id: 'asn', base: 'ASN' },
   { id: 'alertas', base: 'Alertas' },
@@ -103,6 +108,7 @@ export default async function EnviosPage({
     cortesControlStock,
     pedidosGomarket,
     gestionesArrepGm,
+    locales,
   ]: [
     { requierenAtencion: AlertaEnvio[]; expedidosSinImei: AlertaEnvio[] },
     RescateConPedro[],
@@ -116,6 +122,7 @@ export default async function EnviosPage({
     CorteControlStock[],
     PedidoGomarket[],
     Record<string, GestionArrepGomarket>,
+    { pedidos: PedidoLocal[]; error: string | null },
   ] = await Promise.all([
     t('fetchAlertasEnvios', fetchAlertasEnvios().catch(() => ({ requierenAtencion: [], expedidosSinImei: [] }))),
     // El estado de Pedro por rescate (~2-3 s) solo se consulta dentro de la pestaña Rescates
@@ -133,6 +140,8 @@ export default async function EnviosPage({
     t('fetchPedidosGomarket', fetchPedidosGomarket().catch(() => [])),
     // Gestión en 360 de arrepentimientos GOmarket; si falla quedan todos como sin gestionar
     t('getGestionesArrepGomarket', getGestionesArrepGomarket().catch(() => ({}))),
+    // Pedidos del depósito local (query cacheada 5 min); getLocales no lanza, el catch es por las dudas
+    t('getLocales', getLocales().catch(() => ({ pedidos: [], error: 'No se pudieron leer los pedidos locales de GoMarket.' }))),
   ])
 
   // Demoras: excluye rescates (incluidos los cargados a mano), siniestros y
@@ -186,6 +195,8 @@ export default async function EnviosPage({
     ? netoPorModelo(cortesControlStock[0].filas, cortesControlStock[0].enCola).filter(m => m.dif !== 0).length
     : 0
   const badges: Record<string, number> = {
+    // Lo que Yami tiene que etiquetar hoy (sin tracking y ya liberado)
+    locales: locales.pedidos.filter(p => p.estado === 'a_preparar').length,
     'control-stock': modelosConDif,
     alertas: totalAlertas,
     demoras: demoras.length + gm.pendientes.demoras,
@@ -314,6 +325,14 @@ export default async function EnviosPage({
       break
     case 'warehouse':
       contenido = <WarehouseAndreani />
+      break
+    case 'locales':
+      contenido = (
+        <>
+          <LocalesTable pedidos={locales.pedidos} error={locales.error} ahoraISO={new Date().toISOString()} />
+          <HistorialLocales />
+        </>
+      )
       break
     case 'control-stock':
       contenido = <ControlStockTable cortes={cortesControlStock} />
