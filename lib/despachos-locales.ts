@@ -174,3 +174,124 @@ export function contarLocales(pedidos: PedidoLocal[], ahoraISO: string): Record<
 export function textoParaCopiar(pedidos: PedidoLocal[]): string {
   return pedidos.map(p => [p.orderNumber, p.productos, p.cliente, p.tracking ?? 'sin tracking'].join(' · ')).join('\n')
 }
+
+// ---------------------------------------------------------------------------
+// Corte diario: la lista que recibe Yami a las 0 hs
+// ---------------------------------------------------------------------------
+
+export interface BloqueDeposito {
+  /** A preparar que ya habían salido en un corte anterior */
+  anteriores: PedidoLocal[]
+  /** A preparar que entran por primera vez en este corte */
+  delDia: PedidoLocal[]
+  /** En espera dentro del plazo */
+  seLiberanHoy: PedidoLocal[]
+  esperaVencida: PedidoLocal[]
+  preparados: PedidoLocal[]
+  /** Preparados con DIAS_LISTAR_PREPARADO o más días con tracking */
+  preparadosViejos: PedidoLocal[]
+}
+
+export interface CorteArmado {
+  fecha: string
+  go: BloqueDeposito
+  genesio: BloqueDeposito
+  /** Pedidos únicos a preparar (un mixto cuenta una vez) */
+  aPreparar: number
+  conteo: Record<string, number>
+}
+
+function bloque(pedidos: PedidoLocal[], d: 'go' | 'genesio', fecha: string): BloqueDeposito {
+  const mios = pedidos.filter(p => enDeposito(p, d))
+  const aPreparar = mios.filter(p => p.estado === 'a_preparar')
+  const espera = mios.filter(p => p.estado === 'en_espera')
+  const preparados = mios.filter(p => p.estado === 'preparado')
+  const anterior = (p: PedidoLocal) => p.primerCorte !== null && p.primerCorte < fecha
+  return {
+    anteriores: aPreparar.filter(anterior),
+    delDia: aPreparar.filter(p => !anterior(p)),
+    seLiberanHoy: espera.filter(p => !p.esperaVencida),
+    esperaVencida: espera.filter(p => p.esperaVencida),
+    preparados,
+    preparadosViejos: preparados.filter(p => p.diasEnEstado >= DIAS_LISTAR_PREPARADO),
+  }
+}
+
+/** Reparte los pedidos locales en los bloques de la tarea del día `fecha` (YYYY-MM-DD). */
+export function armarCorte(pedidos: PedidoLocal[], fecha: string): CorteArmado {
+  const go = bloque(pedidos, 'go', fecha)
+  const genesio = bloque(pedidos, 'genesio', fecha)
+  const conteo: Record<string, number> = {}
+  for (const [k, b] of [['go', go], ['genesio', genesio]] as const) {
+    conteo[`${k}_anteriores`] = b.anteriores.length
+    conteo[`${k}_del_dia`] = b.delDia.length
+    conteo[`${k}_espera`] = b.seLiberanHoy.length
+    conteo[`${k}_espera_vencida`] = b.esperaVencida.length
+    conteo[`${k}_preparados`] = b.preparados.length
+  }
+  return { fecha, go, genesio, aPreparar: pedidos.filter(p => p.estado === 'a_preparar').length, conteo }
+}
+
+const AR = 'America/Argentina/Buenos_Aires'
+const diaMes = (iso: string) => new Date(iso).toLocaleDateString('es-AR', { timeZone: AR, day: '2-digit', month: '2-digit' })
+const hora = (iso: string) => new Date(iso).toLocaleTimeString('es-AR', { timeZone: AR, hour: '2-digit', minute: '2-digit', hour12: false })
+// El detalle separa columnas con « | »: un dato no puede traerlo
+const dato = (v: string) => v.replace(/\s*\|\s*/g, ' / ').trim() || '—'
+
+function tabla(encabezado: string[], filas: string[][]): string[] {
+  if (filas.length === 0) return ['Nada']
+  return [encabezado.join(' | '), ...filas.map((f, i) => `${i + 1}. ${f.map(dato).join(' | ')}`)]
+}
+
+/**
+ * Tarea del Backlog de Operaciones con lo que hay que preparar hoy. Texto plano
+ * con tablas « | » (las entiende partirDetalle y salen igual en el mail).
+ * null si no hay nada a preparar: ese día no se molesta a Yami.
+ */
+export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: string; prioridad: 'durante_dia' } | null {
+  if (c.aPreparar === 0) return null
+  const cuantos = (b: BloqueDeposito) => b.anteriores.length + b.delDia.length
+
+  const seccion = (nombre: string, b: BloqueDeposito, nota: string) => [
+    `DEPÓSITO ${nombre} — ${cuantos(b)} a preparar${nota}`,
+    '',
+    `Pendientes de fechas anteriores (${b.anteriores.length})`,
+    ...tabla(['Pedido', 'Pagado', 'Días', 'Productos', 'Cliente', 'Entrega'],
+      b.anteriores.map(p => [p.orderNumber, diaMes(p.pagadoAt), String(p.diasEnEstado), p.productos, p.cliente, p.entrega])),
+    '',
+    `Preparación del día (${b.delDia.length})`,
+    ...tabla(['Pedido', 'Pagado', 'Productos', 'Cliente', 'Entrega'],
+      b.delDia.map(p => [p.orderNumber, diaMes(p.pagadoAt), p.productos, p.cliente, p.entrega])),
+    '',
+  ]
+  const entre = (ps: PedidoLocal[], texto: (p: PedidoLocal) => string) => {
+    const todos = [...new Map(ps.map(p => [p.groupId, p])).values()]
+    return todos.length ? ` (${todos.map(texto).join(', ')})` : ''
+  }
+  const viejos = (nombre: string, b: BloqueDeposito) => b.preparadosViejos.length === 0 ? [] : [
+    `${nombre}, ${DIAS_LISTAR_PREPARADO} días o más (${b.preparadosViejos.length})`,
+    ...tabla(['Pedido', 'Tracking', 'Días', 'Productos'],
+      b.preparadosViejos.map(p => [p.orderNumber, p.tracking ?? '—', String(p.diasEnEstado), p.productos])),
+    '',
+  ]
+
+  const [, mes, dia] = c.fecha.split('-')
+  return {
+    titulo: `Despachos locales del ${dia}/${mes}: ${c.aPreparar} a preparar (Go ${cuantos(c.go)} · Genesio ${cuantos(c.genesio)})`,
+    prioridad: 'durante_dia',
+    detalle: [
+      'Descartá los mails de despachos de días anteriores: todos los pedidos a preparar están en este.',
+      '',
+      ...seccion('GO', c.go, ''),
+      ...seccion('GENESIO', c.genesio, ' (generá la etiqueta y mandásela a Genesio)'),
+      `Se liberan hoy: Go ${c.go.seLiberanHoy.length} · Genesio ${c.genesio.seLiberanHoy.length}`
+        + entre([...c.go.seLiberanHoy, ...c.genesio.seLiberanHoy], p => `${p.orderNumber} ${hora(p.liberaAt!)}`),
+      `Espera vencida sin liberar (revisar stock): Go ${c.go.esperaVencida.length} · Genesio ${c.genesio.esperaVencida.length}`
+        + entre([...c.go.esperaVencida, ...c.genesio.esperaVencida], p => p.orderNumber),
+      '',
+      `Preparados que Andreani todavía no retiró: Go ${c.go.preparados.length} · Genesio ${c.genesio.preparados.length}`,
+      ...viejos('Go', c.go),
+      ...viejos('Genesio', c.genesio),
+    ].join('\n').trim(),
+  }
+}
