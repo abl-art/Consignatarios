@@ -1,0 +1,227 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PedidoLocalRaw } from '@/lib/despachos-locales'
+
+type Fila = Record<string, unknown>
+const h = vi.hoisted(() => ({
+  tablas: {} as Record<string, Record<string, unknown>[]>,
+  faltan: new Set<string>(),
+  rows: [] as unknown[],
+  replicaCaida: false,
+  tareas: [] as { titulo: string; detalle: string; prioridad: string }[],
+  mailError: null as string | null,
+  escrituras: 0,
+}))
+
+const PK: Record<string, string> = { despachos_locales: 'group_id', despachos_locales_cortes: 'fecha', backlog_operaciones: 'id' }
+
+// Supabase de mentira: guarda en memoria y entiende los filtros que usa el módulo
+function consulta(tabla: string) {
+  const filtros: ((f: Fila) => boolean)[] = []
+  let accion: { tipo: 'select' } | { tipo: 'update'; cambios: Fila } | { tipo: 'upsert'; filas: Fila[] } = { tipo: 'select' }
+  let orden: { col: string; asc: boolean } | null = null
+  let tope: number | null = null
+  let rango: [number, number] | null = null
+  const correr = () => {
+    if (h.faltan.has(tabla)) return { data: null, error: { message: `Could not find the table 'public.${tabla}'` } }
+    const todas = (h.tablas[tabla] ??= [])
+    if (accion.tipo === 'upsert') {
+      h.escrituras++
+      for (const fila of accion.filas) {
+        const previa = todas.find(x => x[PK[tabla]] === fila[PK[tabla]])
+        if (previa) Object.assign(previa, fila); else todas.push({ ...fila })
+      }
+      return { data: null, error: null }
+    }
+    const elegidas = todas.filter(f => filtros.every(fn => fn(f)))
+    if (accion.tipo === 'update') { h.escrituras++; for (const f of elegidas) Object.assign(f, accion.cambios); return { data: elegidas.map(f => ({ ...f })), error: null } }
+    let out = elegidas.map(f => ({ ...f }))
+    if (orden) { const { col, asc } = orden; out.sort((a, b) => String(a[col]).localeCompare(String(b[col])) * (asc ? 1 : -1)) }
+    if (rango) out = out.slice(rango[0], rango[1] + 1)
+    if (tope !== null) out = out.slice(0, tope)
+    return { data: out, error: null }
+  }
+  const q = {
+    select: () => q,
+    update: (cambios: Fila) => { accion = { tipo: 'update', cambios }; return q },
+    upsert: (filas: Fila | Fila[]) => { accion = { tipo: 'upsert', filas: Array.isArray(filas) ? filas : [filas] }; return q },
+    eq: (c: string, v: unknown) => { filtros.push(f => f[c] === v); return q },
+    lt: (c: string, v: string) => { filtros.push(f => String(f[c]) < v); return q },
+    in: (c: string, vs: unknown[]) => { filtros.push(f => vs.includes(f[c])); return q },
+    is: (c: string, v: null) => { filtros.push(f => (f[c] ?? null) === v); return q },
+    not: (c: string, _op: string, v: null) => { filtros.push(f => (f[c] ?? null) !== v); return q },
+    like: () => q,
+    ilike: (c: string, patron: string) => { const t = patron.replace(/%/g, '').toLowerCase(); filtros.push(f => String(f[c] ?? '').toLowerCase().includes(t)); return q },
+    order: (col: string, o?: { ascending?: boolean }) => { orden = { col, asc: o?.ascending ?? true }; return q },
+    limit: (n: number) => { tope = n; return q },
+    range: (a: number, b: number) => { rango = [a, b]; return q },
+    maybeSingle: async () => { const r = correr(); return { data: r.data?.[0] ?? null, error: r.error } },
+    then: (ok: (v: unknown) => unknown, mal?: (e: unknown) => unknown) => Promise.resolve(correr()).then(ok, mal),
+  }
+  return q
+}
+
+vi.mock('next/cache', () => ({ revalidatePath: () => {}, unstable_cache: (fn: unknown) => fn }))
+vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => ({ from: (t: string) => consulta(t) }) }))
+vi.mock('@/lib/gocelular', () => {
+  const leer = async () => { if (h.replicaCaida) throw new Error('réplica caída'); return h.rows }
+  return { fetchPedidosLocalesRawVivo: leer, fetchPedidosLocalesRaw: leer }
+})
+vi.mock('@/lib/backlog-server', () => ({
+  crearTareaYAvisar: async (titulo: string, detalle: string, prioridad: string) => {
+    h.tareas.push({ titulo, detalle, prioridad })
+    const id = `tarea-${h.tareas.length}`
+    ;(h.tablas.backlog_operaciones ??= []).push({ id, titulo, realizado_at: null })
+    return h.mailError ? { ok: true, id, mailError: h.mailError } : { ok: true, id }
+  },
+}))
+
+import { ejecutarCorte, getHistorialLocales, getLocales, leerFijados, leerSkusGenesio } from '@/lib/actions/despachos-locales'
+
+const DIA1 = new Date('2026-12-24T03:00:00Z')   // 0 hs AR del 24/12
+const DIA2 = new Date('2026-12-25T03:00:00Z')
+
+function raw(over: Partial<PedidoLocalRaw> = {}): PedidoLocalRaw {
+  return {
+    groupId: 'g1', orderNumber: 'GM-1',
+    orderStatus: 'fulfilling', attentionPreviousStatus: null, groupStatus: 'queued',
+    clienteNombre: 'Ana Pérez', deliveryType: 'home',
+    paidAt: '2026-12-22T15:00:00Z', holdUntil: '2026-12-23T06:00:00Z', holdReleasedAt: '2026-12-23T06:00:00Z',
+    tracking: null, sentAt: null, acceptedAt: null, admittedAt: null, deliveredAt: null, statusChangedAt: null,
+    items: [{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1 }],
+    ...over,
+  }
+}
+const notaGenesio = (sku = 'GEN-1') => ({
+  key: `pedido_NP-${sku}`,
+  value: JSON.stringify({ proveedorNombre: 'Genesio Hogar', plataforma: 'gomarket', gocelular: { estado: 'informado' }, items: [{ productoCodigo: sku }] }),
+})
+const fila = (id: string) => h.tablas.despachos_locales.find(f => f.group_id === id)!
+
+beforeEach(() => {
+  h.tablas = { flujo_config: [notaGenesio()], despachos_locales: [], despachos_locales_cortes: [], backlog_operaciones: [] }
+  h.faltan = new Set(); h.rows = [raw()]; h.replicaCaida = false; h.tareas = []; h.mailError = null; h.escrituras = 0
+})
+
+describe('lecturas', () => {
+  it('leerSkusGenesio saca los SKU de las notas informadas e ignora una nota rota', async () => {
+    h.tablas.flujo_config.push({ key: 'pedido_NP-rota', value: '{no es json' })
+    expect([...(await leerSkusGenesio())]).toEqual(['GEN-1'])
+  })
+  it('sin las tablas del historial, leerFijados devuelve vacío y la pestaña igual tiene pedidos', async () => {
+    h.faltan.add('despachos_locales')
+    expect((await leerFijados()).size).toBe(0)
+    const r = await getLocales()
+    expect(r.error).toBeNull()
+    expect(r.pedidos.map(p => [p.orderNumber, p.deposito, p.estado])).toEqual([['GM-1', 'genesio', 'a_preparar']])
+  })
+  it('con la réplica caída getLocales avisa en vez de devolver cero pedidos sin más', async () => {
+    h.replicaCaida = true
+    const r = await getLocales()
+    expect(r.pedidos).toEqual([])
+    expect(r.error).toMatch(/GoMarket/)
+  })
+})
+
+describe('ejecutarCorte', () => {
+  it('crea la tarea del día, guarda el corte y registra cada pedido con su primer corte', async () => {
+    const r = await ejecutarCorte({ ahora: DIA1 })
+    expect(r).toMatchObject({ fecha: '2026-12-24', aPreparar: 1, tareaCreada: true, yaExistia: false, tareaId: 'tarea-1', simulado: false })
+    expect(h.tareas).toHaveLength(1)
+    expect(h.tareas[0].prioridad).toBe('durante_dia')
+    expect(h.tareas[0].titulo).toBe('Despachos locales del 24/12: 1 a preparar (Go 0 · Genesio 1)')
+    expect(h.tablas.despachos_locales_cortes[0]).toMatchObject({ fecha: '2026-12-24', tarea_id: 'tarea-1', mail_error: null })
+    expect(fila('g1')).toMatchObject({ order_number: 'GM-1', deposito: 'genesio', estado: 'a_preparar', primer_corte: '2026-12-24', cliente: 'Ana Pérez', entrega: 'Domicilio' })
+    expect(fila('g1').items).toEqual([{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1, deposito: 'genesio' }])
+  })
+  it('si corre dos veces el mismo día no duplica la tarea', async () => {
+    await ejecutarCorte({ ahora: DIA1 })
+    const r = await ejecutarCorte({ ahora: new Date('2026-12-24T03:20:00Z') })
+    expect(r).toMatchObject({ yaExistia: true, tareaCreada: false, tareaId: 'tarea-1' })
+    expect(h.tareas).toHaveLength(1)
+    expect(h.tablas.despachos_locales_cortes).toHaveLength(1)
+  })
+  it('al día siguiente cierra la tarea vieja y lo que sigue pendiente sale como de fechas anteriores', async () => {
+    await ejecutarCorte({ ahora: DIA1 })
+    h.rows = [raw(), raw({ groupId: 'g2', orderNumber: 'GM-2' })]
+    const r = await ejecutarCorte({ ahora: DIA2 })
+    expect(r).toMatchObject({ tareaCreada: true, tareaId: 'tarea-2', cerradas: 1 })
+    expect(h.tablas.backlog_operaciones.find(t => t.id === 'tarea-1')!.realizado_at).toBeTruthy()
+    expect(h.tablas.backlog_operaciones.find(t => t.id === 'tarea-2')!.realizado_at).toBeNull()
+    expect(fila('g1').primer_corte).toBe('2026-12-24')
+    expect(fila('g2').primer_corte).toBe('2026-12-25')
+    expect(h.tareas[1].detalle).toContain('Pendientes de fechas anteriores (1)\nPedido | Pagado | Días | Productos | Cliente | Entrega\n1. GM-1 ')
+    expect(h.tareas[1].detalle).toContain('Preparación del día (1)\nPedido | Pagado | Productos | Cliente | Entrega\n1. GM-2 ')
+  })
+  it('no toca una tarea vieja que Yami ya había marcado', async () => {
+    await ejecutarCorte({ ahora: DIA1 })
+    h.tablas.backlog_operaciones[0].realizado_at = '2026-12-24T15:00:00Z'
+    const r = await ejecutarCorte({ ahora: DIA2 })
+    expect(r.cerradas).toBe(0)
+    expect(h.tablas.backlog_operaciones[0].realizado_at).toBe('2026-12-24T15:00:00Z')
+  })
+  it('el depósito ya registrado no cambia aunque después el SKU pase a ser de Genesio, y el recorrido sí se actualiza', async () => {
+    h.tablas.flujo_config = []
+    await ejecutarCorte({ ahora: DIA1 })
+    expect(fila('g1').deposito).toBe('go')
+    h.tablas.flujo_config = [notaGenesio()]
+    h.rows = [raw({ groupStatus: 'accepted', tracking: 'T1', acceptedAt: '2026-12-24T14:00:00Z' })]
+    await ejecutarCorte({ ahora: DIA2 })
+    expect(fila('g1')).toMatchObject({ deposito: 'go', estado: 'preparado', tracking: 'T1', tracking_at: '2026-12-24T14:00:00Z', primer_corte: '2026-12-24' })
+    expect(fila('g1').items).toEqual([{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1, deposito: 'go' }])
+  })
+  it('sin nada a preparar no crea tarea, guarda el corte vacío e igual cierra la de ayer', async () => {
+    await ejecutarCorte({ ahora: DIA1 })
+    h.rows = [raw({ groupStatus: 'accepted', tracking: 'T1', acceptedAt: '2026-12-24T14:00:00Z' })]
+    const r = await ejecutarCorte({ ahora: DIA2 })
+    expect(r).toMatchObject({ aPreparar: 0, tareaCreada: false, tareaId: null, cerradas: 1 })
+    expect(h.tareas).toHaveLength(1)
+    expect(h.tablas.despachos_locales_cortes.find(c => c.fecha === '2026-12-25')).toMatchObject({ tarea_id: null })
+  })
+  it('con la réplica caída falla sin escribir nada ni cerrar tareas', async () => {
+    await ejecutarCorte({ ahora: DIA1 })
+    const antes = h.escrituras
+    h.replicaCaida = true
+    await expect(ejecutarCorte({ ahora: DIA2 })).rejects.toThrow('réplica caída')
+    expect(h.escrituras).toBe(antes)
+    expect(h.tablas.backlog_operaciones[0].realizado_at).toBeNull()
+    expect(h.tareas).toHaveLength(1)
+  })
+  it('en simulación devuelve la lista sin escribir nada', async () => {
+    const r = await ejecutarCorte({ ahora: DIA1, simular: true })
+    expect(r).toMatchObject({ simulado: true, aPreparar: 1, tareaCreada: false })
+    expect(r.detalle).toContain('DEPÓSITO GENESIO — 1 a preparar')
+    expect(h.escrituras).toBe(0)
+    expect(h.tareas).toHaveLength(0)
+  })
+  it('si el mail falla queda anotado en el corte y el reintento no duplica la tarea', async () => {
+    h.mailError = 'La tarea se creó pero el mail falló: smtp'
+    const r = await ejecutarCorte({ ahora: DIA1 })
+    expect(r.mailError).toMatch(/smtp/)
+    expect(h.tablas.despachos_locales_cortes[0].mail_error).toMatch(/smtp/)
+    await ejecutarCorte({ ahora: DIA1 })
+    expect(h.tareas).toHaveLength(1)
+  })
+  it('sin las tablas creadas el corte real falla sin crear la tarea, y la simulación funciona', async () => {
+    h.faltan = new Set(['despachos_locales', 'despachos_locales_cortes'])
+    await expect(ejecutarCorte({ ahora: DIA1 })).rejects.toThrow(/tablas del historial/)
+    expect(h.tareas).toHaveLength(0)
+    expect((await ejecutarCorte({ ahora: DIA1, simular: true })).detalle).toContain('GM-1')
+  })
+})
+
+describe('getHistorialLocales', () => {
+  it('devuelve los cortes, lo más nuevo arriba, y busca pedidos por número', async () => {
+    await ejecutarCorte({ ahora: DIA1 })
+    h.rows = [raw(), raw({ groupId: 'g2', orderNumber: 'GM-2' })]
+    await ejecutarCorte({ ahora: DIA2 })
+    const r = await getHistorialLocales('gm-2')
+    expect(r.aviso).toBeNull()
+    expect(r.cortes.map(c => c.fecha)).toEqual(['2026-12-25', '2026-12-24'])
+    expect(r.pedidos.map(p => p.orderNumber)).toEqual(['GM-2'])
+  })
+  it('sin las tablas avisa y no rompe', async () => {
+    h.faltan = new Set(['despachos_locales', 'despachos_locales_cortes'])
+    expect(await getHistorialLocales()).toEqual({ cortes: [], pedidos: [], aviso: 'Faltan crear las tablas del historial' })
+  })
+})
