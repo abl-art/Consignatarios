@@ -1,6 +1,6 @@
 # Warehouses locales: pestaña, historial y corte diario para Yami
 
-**Fecha:** 2026-12-24 · **Estado:** pendiente de aprobación de Emiliano
+**Fecha:** 2026-12-24 · **Aprobado por Emiliano:** 24/12/2026 («mete este cambio y el diseño está aprobado»)
 
 ## Intención
 
@@ -45,7 +45,7 @@ Emiliano quiere que Yami sepa cada día, sin armar nada a mano, qué tiene que p
 - Pedido: `genesio` si todos sus ítems son de Genesio, `go` si ninguno, `mixto` si hay de los dos. Un mixto aparece en los dos filtros, marcado «Mixto», y en las dos secciones de la tarea. *(decisión mía: hoy no existe ninguno)*
 - El depósito se calcula en vivo para un pedido nuevo y queda **fijo** en el historial desde la primera vez que se registra, aunque después cambien las compras.
 - Identificación del proveedor: por nombre que contenga «genesio», sin distinguir mayúsculas. *(decisión mía; es temporal)*
-- Notas que cuentan: solo las de estado `confirmado` o `enviado`. Los borradores (los que deja Importar lista sin confirmar) no cuentan. *(decisión mía)*
+- Notas que cuentan: solo las ya **informadas a GoMarket** (`gocelular.estado === 'informado'` en una nota de `plataforma: 'gomarket'`). Una nota confirmada o enviada pero sin informar no cuenta, y un borrador tampoco. *(decisión de Emiliano, 24/12)*
 
 ### Estado de un pedido local (derivado, nunca manual)
 
