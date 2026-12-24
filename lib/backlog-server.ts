@@ -21,7 +21,7 @@ export async function crearTareaYAvisar(
   detalle: string,
   prioridad: PrioridadBacklog,
   detalleHtml?: string,
-): Promise<{ ok?: true; mailError?: string; error?: string }> {
+): Promise<{ ok?: true; id?: string; mailError?: string; error?: string }> {
   const limpio = titulo.trim()
   if (!limpio) return { error: 'Escribí la tarea.' }
   if (!['urgente', 'durante_dia', 'puede_esperar'].includes(prioridad)) return { error: 'Prioridad inválida.' }
@@ -48,5 +48,6 @@ export async function crearTareaYAvisar(
     await admin.from('backlog_operaciones').update({ mail_enviado_at: new Date().toISOString() }).eq('id', data.id)
   }
   revalidatePath('/notas')
-  return envio.ok ? { ok: true } : { ok: true, mailError: `La tarea se creó pero el mail falló: ${envio.error}` }
+  const id = data.id as string
+  return envio.ok ? { ok: true, id } : { ok: true, id, mailError: `La tarea se creó pero el mail falló: ${envio.error}` }
 }

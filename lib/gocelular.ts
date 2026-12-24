@@ -1,3 +1,4 @@
+import type { PedidoLocalRaw } from '@/lib/despachos-locales'
 import { unstable_cache } from 'next/cache'
 import { getPool, getGocuotasPool } from './db-pool'
 import type { VentaMensualDim, PuntoMensual } from './proyeccion-ventas'
@@ -3671,6 +3672,50 @@ export const fetchPedidosGomarketRaw = cachear(async (): Promise<PedidoGomarketR
     client.release()
   }
 }, 'pedidos-gomarket', CINCO_MIN)
+
+/**
+ * Grupos de despacho del «Depósito local» de GoMarket, con el SKU de cada
+ * ítem. Sin DNI. Sin caché y SIN tragarse
+ * el error: la usa el corte diario, que no puede confundir «réplica caída» con
+ * «nada para preparar».
+ */
+export async function fetchPedidosLocalesRawVivo(): Promise<PedidoLocalRaw[]> {
+  const pool = getPool()
+  if (!pool) throw new Error('GOCELULAR_DB_URL sin configurar')
+  const client = await pool.connect()
+  try {
+    const { rows } = await client.query<Omit<PedidoLocalRaw, 'items'> & { items: { sku: string | null; titulo: string; cantidad: number | string }[] | null }>(
+      `SELECT g.id::text AS "groupId", o.order_number AS "orderNumber",
+              o.status::text AS "orderStatus", o.attention_previous_status::text AS "attentionPreviousStatus",
+              g.status::text AS "groupStatus",
+              o.customer_name AS "clienteNombre", o.delivery_type::text AS "deliveryType",
+              o.paid_at::text AS "paidAt", o.hold_released_at::text AS "holdReleasedAt",
+              o.withdrawal_requested_at::text AS "withdrawalRequestedAt", o.withdrawal_cleared_at::text AS "withdrawalClearedAt",
+              a.tracking, a.sent_at::text AS "sentAt", a.accepted_at::text AS "acceptedAt",
+              a.admitted_at::text AS "admittedAt", a.delivered_at::text AS "deliveredAt",
+              g.status_changed_at::text AS "statusChangedAt",
+              COALESCE(gr.items, '[]'::jsonb) AS items
+       FROM commerce_fulfillment_groups g
+       JOIN commerce_orders o ON o.id = g.order_id
+       JOIN commerce_inventory_locations l ON l.id = g.location_id AND l.kind = 'local'
+       LEFT JOIN commerce_fulfillment_attempts a ON a.id = g.current_attempt_id
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(jsonb_build_object('sku', COALESCE(s.sku, oi.sku_code), 'titulo', oi.title, 'cantidad', gi.quantity)) AS items
+         FROM commerce_fulfillment_group_items gi
+         JOIN commerce_order_items oi ON oi.id = gi.order_item_id
+         LEFT JOIN commerce_skus s ON s.id = oi.sku_id
+         WHERE gi.group_id = g.id
+       ) gr ON true
+       WHERE o.paid_at IS NOT NULL`
+    )
+    return rows.map(r => ({ ...r, items: (r.items ?? []).map(i => ({ sku: i.sku, titulo: i.titulo, cantidad: Number(i.cantidad) })) }))
+  } finally {
+    client.release()
+  }
+}
+
+/** La misma consulta, cacheada 5 min, para la pestaña Warehouses locales. */
+export const fetchPedidosLocalesRaw = cachear(fetchPedidosLocalesRawVivo, 'pedidos-locales', CINCO_MIN)
 
 /**
  * Precio y tachado publicados en GOmarket por SKU (commerce_listing_skus, EN
