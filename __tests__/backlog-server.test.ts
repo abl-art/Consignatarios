@@ -20,7 +20,7 @@ beforeEach(() => { h.filas = []; h.mails = [] })
 describe('crearTareaYAvisar', () => {
   it('con formato guarda el HTML saneado y su texto plano, y manda las dos versiones', async () => {
     const html = '<div><b>Ojo</b><script>alert(1)</script></div><ol><li>uno</li><li onclick="x()">dos</li></ol>'
-    expect(await crearTareaYAvisar(' Revisar ', '', 'urgente', html)).toEqual({ ok: true })
+    expect(await crearTareaYAvisar(' Revisar ', '', 'urgente', html)).toEqual({ ok: true, id: 'x' })
     expect(h.filas[0]).toEqual({ titulo: 'Revisar', detalle: 'Ojo\n- uno\n- dos', prioridad: 'urgente', detalle_html: '<div><b>Ojo</b></div><ol><li>uno</li><li>dos</li></ol>' })
     expect(h.mails[0].texto).toContain('Ojo\n- uno\n- dos')
     expect(h.mails[0].html).toContain('<ol><li>uno</li><li>dos</li></ol>')
