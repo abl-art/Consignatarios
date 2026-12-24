@@ -211,3 +211,20 @@ describe('resumenLocales: las tarjetas', () => {
     expect(resumenLocales(pedidos, 'genesio', AHORA)).toEqual({ a_preparar: 0, preparado: 0, en_viaje: 1, entregado: 0 })
   })
 })
+
+describe('GoMarket local: el pago queda «en espera» hasta que Yami genera la etiqueta', () => {
+  const espera = { orderStatus: 'paid_on_hold', holdReleasedAt: null }
+  it('cumplidas las 15 hs es un pedido a preparar aunque la orden siga en pago en espera', () => {
+    const p = uno({ ...espera, holdUntil: '2026-12-23T06:00:00Z' })
+    expect([p.estado, p.estadoDesde, p.liberadoAt]).toEqual(['a_preparar', '2026-12-23T06:00:00Z', '2026-12-23T06:00:00Z'])
+  })
+  it('dentro de las 15 hs no se muestra', () => {
+    expect(uno({ ...espera, holdUntil: '2026-12-24T18:00:00Z' }).estado).toBe('no_listo')
+  })
+  it('cumplidas las 15 hs pero con arrepentimiento pendiente no se muestra', () => {
+    expect(uno({ ...espera, holdUntil: '2026-12-23T06:00:00Z', withdrawalRequestedAt: '2026-12-23T01:00:00Z' }).estado).toBe('no_listo')
+  })
+  it('una orden que requiere atención no se muestra aunque haya cumplido las 15 hs', () => {
+    expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-23T06:00:00Z' }).estado).toBe('no_listo')
+  })
+})

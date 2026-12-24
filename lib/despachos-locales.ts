@@ -29,6 +29,8 @@ export interface PedidoLocalRaw {
   groupStatus: string
   clienteNombre: string | null; deliveryType: string | null   // 'home' | 'branch'
   paidAt: string; holdReleasedAt: string | null
+  /** Fin de la espera de 15 hs por arrepentimiento (GoMarket) */
+  holdUntil?: string | null
   tracking: string | null
   sentAt: string | null; acceptedAt: string | null; admittedAt: string | null; deliveredAt: string | null
   statusChangedAt: string | null
@@ -87,17 +89,22 @@ export function skusGenesio(notas: NotaCompra[]): Set<string> {
   return out
 }
 
-function estadoDe(r: PedidoLocalRaw): EstadoLocal {
+function estadoDe(r: PedidoLocalRaw, ahora: number): EstadoLocal {
   if (r.orderStatus === 'cancelled' || r.groupStatus === 'cancelled') return 'cancelado'
   // Con un arrepentimiento del cliente sin resolver no se muestra, tenga o no etiqueta
   if (r.withdrawalRequestedAt && !r.withdrawalClearedAt) return 'no_listo'
   // Con etiqueta ya está preparado (la pestaña lo saca cuando Andreani lo retira)
   if (r.tracking) return 'preparado'
-  // A preparar es solo lo que el sistema de origen da por pago y listo:
-  // GOcelular, la orden «paid»; GoMarket, la orden «fulfilling» (pasó las 15 hs
-  // de espera y tenía stock) con el grupo en cola («queued»).
+  // GOcelular: la orden paga («paid»).
   if (r.origen === 'gocelular') return r.orderStatus === 'paid' ? 'a_preparar' : 'no_listo'
-  return r.orderStatus === 'fulfilling' && r.groupStatus === 'queued' ? 'a_preparar' : 'no_listo'
+  // GoMarket: el grupo en cola («queued») de una orden en preparación, o de una
+  // orden paga que ya cumplió las 15 hs de espera. En los pedidos locales la
+  // orden sigue «paid_on_hold» hasta que Yami genera la etiqueta (verificado
+  // 24/12: 114 de 125 pasaron a «fulfilling» en el mismo minuto que la etiqueta).
+  if (r.groupStatus !== 'queued') return 'no_listo'
+  if (r.orderStatus === 'fulfilling') return 'a_preparar'
+  const cumplioEspera = Boolean(r.holdReleasedAt) || (Boolean(r.holdUntil) && new Date(r.holdUntil!).getTime() <= ahora)
+  return r.orderStatus === 'paid_on_hold' && cumplioEspera ? 'a_preparar' : 'no_listo'
 }
 
 function armar(
@@ -112,17 +119,18 @@ function armar(
   const deGenesio = items.filter(i => i.deposito === 'genesio').length
   const calculado: DepositoLocal = deGenesio === 0 ? 'go' : deGenesio === items.length ? 'genesio' : 'mixto'
 
-  const estado = estadoDe(r)
+  const ahora = new Date(ahoraISO).getTime()
+  const estado = estadoDe(r, ahora)
+  const liberadoAt = r.holdReleasedAt ?? (estado === 'a_preparar' ? r.holdUntil ?? null : null)
   const trackingAt = r.tracking ? r.acceptedAt ?? r.sentAt : null
   const despachadoAt = r.tracking
     ? r.admittedAt ?? (r.groupStatus === 'in_transit' ? r.statusChangedAt : null) ?? r.deliveredAt
     : null
   const retirado = estado === 'preparado'
     && (['admitted', 'in_transit', 'delivered'].includes(r.groupStatus) || Boolean(r.admittedAt) || Boolean(r.deliveredAt))
-  const ahora = new Date(ahoraISO).getTime()
 
   const estadoDesde =
-    estado === 'a_preparar' ? r.holdReleasedAt ?? r.paidAt
+    estado === 'a_preparar' ? liberadoAt ?? r.paidAt
     : estado === 'preparado' ? trackingAt ?? r.paidAt
     : estado === 'cancelado' ? r.statusChangedAt ?? r.paidAt
     : r.paidAt
@@ -134,7 +142,7 @@ function armar(
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
     items,
     productos: items.map(i => `${i.cantidad}× ${i.titulo}${i.sku ? ` (${i.sku})` : ''}`).join(' · '),
-    pagadoAt: r.paidAt, liberadoAt: r.holdReleasedAt,
+    pagadoAt: r.paidAt, liberadoAt,
     tracking: r.tracking, trackingAt, despachadoAt,
     entregadoAt: r.deliveredAt,
     canceladoAt: estado === 'cancelado' ? r.statusChangedAt : null,

@@ -154,7 +154,7 @@ Para que Yami vea el total de lo que despacha, el depósito de Go suma las órde
 
 **A preparar sale de lo que indica el sistema de origen, siempre orden paga, no cancelada y sin arrepentimiento:**
 
-- GoMarket: orden `fulfilling` (paga, pasó las 15 hs y tenía stock), grupo `queued`, sin etiqueta, sin arrepentimiento pendiente (`withdrawal_requested_at` sin `withdrawal_cleared_at`).
+- GoMarket: grupo `queued`, sin etiqueta, sin arrepentimiento pendiente (`withdrawal_requested_at` sin `withdrawal_cleared_at`), con la orden `fulfilling` o `paid_on_hold` **ya cumplidas las 15 hs** (`hold_until` pasado). En los pedidos locales «pago en espera» se refiere al pago, no al picking: la orden pasa a `fulfilling` recién cuando Yami genera la etiqueta *(Emiliano, 24/12; verificado: 114 de 125 pasaron en el mismo minuto que la etiqueta)*. Dentro de las 15 hs no se muestra; `requires_attention` tampoco.
 - GOcelular: orden `paid` con `paid_at` y sin `cancelled_at`; compra confirmada en GOcuotas en los últimos 45 días, sin descartar ni anular a mano; sin reembolso (`gocuotas_order_refunds`); que nunca tuvo pedido al warehouse de Andreani (ni siquiera cancelado); sin etiqueta; y sin arrepentimiento registrado en el 360 (tabla `arrepentimientos`, salvo los descartados).
 - Un pedido con arrepentimiento sin resolver no se muestra en ningún estado, tenga o no etiqueta.
 - Si no se pueden leer los arrepentimientos, la pestaña avisa el error y el corte no crea la tarea: mejor no listar que mandar a preparar un arrepentimiento.

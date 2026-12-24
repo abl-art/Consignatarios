@@ -3689,7 +3689,7 @@ export async function fetchPedidosLocalesRawVivo(): Promise<PedidoLocalRaw[]> {
               o.status::text AS "orderStatus", o.attention_previous_status::text AS "attentionPreviousStatus",
               g.status::text AS "groupStatus",
               o.customer_name AS "clienteNombre", o.delivery_type::text AS "deliveryType",
-              o.paid_at::text AS "paidAt", o.hold_released_at::text AS "holdReleasedAt",
+              o.paid_at::text AS "paidAt", o.hold_released_at::text AS "holdReleasedAt", o.hold_until::text AS "holdUntil",
               o.withdrawal_requested_at::text AS "withdrawalRequestedAt", o.withdrawal_cleared_at::text AS "withdrawalClearedAt",
               a.tracking, a.sent_at::text AS "sentAt", a.accepted_at::text AS "acceptedAt",
               a.admitted_at::text AS "admittedAt", a.delivered_at::text AS "deliveredAt",
