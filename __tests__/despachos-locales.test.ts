@@ -104,6 +104,21 @@ describe('estado', () => {
       expect(p.liberaAt).toBeNull()
     }
   })
+  it('arrepentimiento pedido y sin resolver: no se prepara aunque esté liberado', () => {
+    const p = uno({ withdrawalRequestedAt: '2026-12-23T10:00:00Z', withdrawalClearedAt: null })
+    expect(p.estado).toBe('en_espera')
+    expect(p.motivoEspera).toBe('arrepentimiento')
+    expect(p.esperaVencida).toBe(false)
+    expect(p.liberaAt).toBeNull()
+  })
+  it('arrepentimiento ya levantado: vuelve a ser a preparar', () => {
+    expect(uno({ withdrawalRequestedAt: '2026-12-23T10:00:00Z', withdrawalClearedAt: '2026-12-23T12:00:00Z' }).estado).toBe('a_preparar')
+  })
+  it('con tracking y arrepentimiento pendiente sigue preparado, marcado', () => {
+    const p = uno({ groupStatus: 'accepted', tracking: '1', acceptedAt: '2026-12-22T12:00:00Z', withdrawalRequestedAt: '2026-12-23T10:00:00Z' })
+    expect(p.estado).toBe('preparado')
+    expect(p.arrepPendiente).toBe(true)
+  })
   it('requiere atención viniendo de espera sigue en espera', () => {
     expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', holdReleasedAt: null }).estado).toBe('en_espera')
   })

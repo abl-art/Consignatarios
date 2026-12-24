@@ -127,32 +127,57 @@ export async function ejecutarCorte(opts: { simular?: boolean; ahora?: Date } = 
   }
   base.sincronizados = filas.length
 
-  const { data: previo, error: errorCorte } = await admin.from('despachos_locales_cortes').select('tarea_id, mail_error').eq('fecha', fecha).maybeSingle()
+  const { data: previo, error: errorCorte } = await admin.from('despachos_locales_cortes').select('tarea_id, mail_error, detalle').eq('fecha', fecha).maybeSingle()
   if (errorCorte) throw new Error(`No se pudo leer el corte del día: ${errorCorte.message}`)
+  const conteo = { ...corte.conteo, a_preparar: corte.aPreparar }
 
-  // Las tareas de cortes anteriores ya tienen la lista vieja: se cierran solas.
-  // Actualización directa a propósito: no genera el ToDo «Yami completó».
-  const { data: viejos } = await admin.from('despachos_locales_cortes').select('tarea_id').lt('fecha', fecha).not('tarea_id', 'is', null).order('fecha', { ascending: false }).limit(30)
-  const idsViejos = ((viejos ?? []) as { tarea_id: string }[]).map(v => v.tarea_id)
-  if (idsViejos.length > 0) {
-    const { data: cerradas } = await admin.from('backlog_operaciones').update({ realizado_at: new Date().toISOString() }).in('id', idsViejos).is('realizado_at', null).select('id')
-    base.cerradas = (cerradas ?? []).length
-  }
+  if (previo?.tarea_id) {
+    base.yaExistia = true
+    base.tareaId = previo.tarea_id as string
+    base.mailError = (previo.mail_error as string | null) ?? null
+  } else if (previo?.detalle) {
+    // Otra corrida tomó el día y no llegó a anotar la tarea (sigue en curso, o
+    // la creó y falló al guardar). Recrearla le mandaría a Yami un segundo mail.
+    console.error(`[despachos-locales] corte ${fecha}: tiene la lista guardada y no la tarea; revisar el Backlog de Operaciones`)
+    base.yaExistia = true
+  } else if (!tarea) {
+    if (!previo) {
+      const { error } = await admin.from('despachos_locales_cortes').insert({ fecha, conteo, detalle: null, tarea_id: null, mail_error: null })
+      if (error && error.code !== '23505') throw new Error(`No se pudo guardar el corte: ${error.message}`)
+    }
+  } else {
+    // Reservar el día ANTES de crear la tarea: la fila con la lista es la marca
+    // de «hoy ya se está mandando». Dos corridas a la vez no pasan las dos.
+    const reserva = previo
+      ? await admin.from('despachos_locales_cortes').update({ conteo, detalle: tarea.detalle }).eq('fecha', fecha).is('detalle', null).select('fecha')
+      : await admin.from('despachos_locales_cortes').insert({ fecha, conteo, detalle: tarea.detalle, tarea_id: null, mail_error: null }).select('fecha')
+    if (reserva.error && reserva.error.code !== '23505') throw new Error(`No se pudo reservar el corte del día: ${reserva.error.message}`)
+    if (reserva.error || (reserva.data ?? []).length === 0) return { ...base, yaExistia: true }
 
-  if (previo?.tarea_id) return { ...base, yaExistia: true, tareaId: previo.tarea_id as string, mailError: (previo.mail_error as string | null) ?? null }
-
-  if (tarea) {
     const r = await crearTareaYAvisar(tarea.titulo, tarea.detalle, tarea.prioridad)
-    if (r.error || !r.id) throw new Error(`No se pudo crear la tarea de despachos: ${r.error ?? 'sin id'}`)
+    if (r.error || !r.id) {
+      // No se creó nada: se libera la reserva para que el reintento la cree
+      await admin.from('despachos_locales_cortes').update({ detalle: null }).eq('fecha', fecha)
+      throw new Error(`No se pudo crear la tarea de despachos: ${r.error ?? 'sin id'}`)
+    }
     base.tareaId = r.id
     base.tareaCreada = true
     base.mailError = r.mailError ?? null
+    const { error: errorGuardar } = await admin.from('despachos_locales_cortes').update({ tarea_id: r.id, mail_error: base.mailError }).eq('fecha', fecha)
+    if (errorGuardar) throw new Error(`La tarea ${r.id} quedó creada pero no se pudo anotar en el corte: ${errorGuardar.message}`)
   }
-  const { error: errorGuardar } = await admin.from('despachos_locales_cortes').upsert(
-    { fecha, conteo: { ...corte.conteo, a_preparar: corte.aPreparar }, detalle: tarea?.detalle ?? null, tarea_id: base.tareaId, mail_error: base.mailError },
-    { onConflict: 'fecha' },
-  )
-  if (errorGuardar) throw new Error(`La tarea ${base.tareaId ?? '(ninguna)'} quedó creada pero no se pudo guardar el corte: ${errorGuardar.message}`)
+
+  // Recién ahora, con la lista nueva resuelta: las tareas de cortes anteriores
+  // tienen la lista vieja y se cierran solas. Actualización directa a
+  // propósito: no genera el ToDo «Yami completó».
+  const viejos = await admin.from('despachos_locales_cortes').select('tarea_id').lt('fecha', fecha).not('tarea_id', 'is', null).order('fecha', { ascending: false }).limit(30)
+  if (viejos.error) console.error('[despachos-locales] no se pudieron leer los cortes anteriores:', viejos.error.message)
+  const idsViejos = ((viejos.data ?? []) as { tarea_id: string }[]).map(v => v.tarea_id)
+  if (idsViejos.length > 0) {
+    const cerradas = await admin.from('backlog_operaciones').update({ realizado_at: new Date().toISOString() }).in('id', idsViejos).is('realizado_at', null).select('id')
+    if (cerradas.error) console.error('[despachos-locales] no se pudieron cerrar las tareas anteriores:', cerradas.error.message)
+    base.cerradas = (cerradas.data ?? []).length
+  }
   return base
 }
 

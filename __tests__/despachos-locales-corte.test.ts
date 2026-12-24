@@ -112,6 +112,16 @@ describe('tareaDespachos', () => {
     ]))!.detalle
     expect(d).toContain('(GM-HOY se libera 24/12 13:48, GM-MAÑANA se libera 25/12 00:13)')
   })
+  it('un arrepentimiento pendiente no entra en a preparar y sale avisado aparte', () => {
+    const c = corte([raw({ groupId: 'x' }), raw({ groupId: 'a', orderNumber: 'GM-ARREP', withdrawalRequestedAt: '2026-12-23T10:00:00Z' })])
+    expect(c.aPreparar).toBe(1)
+    expect(c.genesio.arrepentimiento.map(p => p.orderNumber)).toEqual(['GM-ARREP'])
+    expect(c.genesio.esperaVencida).toHaveLength(0)
+    expect(tareaDespachos(c)!.detalle).toContain('Con arrepentimiento pendiente, no preparar: Go 0 · Genesio 1 (GM-ARREP)')
+  })
+  it('sin arrepentimientos pendientes esa línea no aparece', () => {
+    expect(tareaDespachos(corte([raw()]))!.detalle).not.toContain('arrepentimiento pendiente')
+  })
   it('las tablas del detalle se pueden mostrar en la pantalla del backlog', () => {
     const tablas = partirDetalle(tareaDespachos(completo())!.detalle).filter(b => b.tipo === 'tabla')
     expect(tablas.length).toBe(4)   // Go del día, Genesio anteriores y del día, Genesio 3 días o más

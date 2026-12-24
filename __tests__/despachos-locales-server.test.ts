@@ -10,6 +10,8 @@ const h = vi.hoisted(() => ({
   replicaCaida: false,
   tareas: [] as { titulo: string; detalle: string; prioridad: string }[],
   mailError: null as string | null,
+  tareaError: null as string | null,
+  fallaGuardarTarea: false,
   escrituras: 0,
 }))
 
@@ -18,7 +20,7 @@ const PK: Record<string, string> = { despachos_locales: 'group_id', despachos_lo
 // Supabase de mentira: guarda en memoria y entiende los filtros que usa el módulo
 function consulta(tabla: string) {
   const filtros: ((f: Fila) => boolean)[] = []
-  let accion: { tipo: 'select' } | { tipo: 'update'; cambios: Fila } | { tipo: 'upsert'; filas: Fila[] } = { tipo: 'select' }
+  let accion: { tipo: 'select' } | { tipo: 'update'; cambios: Fila } | { tipo: 'upsert'; filas: Fila[] } | { tipo: 'insert'; fila: Fila } = { tipo: 'select' }
   let orden: { col: string; asc: boolean } | null = null
   let tope: number | null = null
   let rango: [number, number] | null = null
@@ -33,7 +35,17 @@ function consulta(tabla: string) {
       }
       return { data: null, error: null }
     }
+    if (accion.tipo === 'insert') {
+      const nueva = accion.fila
+      if (todas.some(x => x[PK[tabla]] === nueva[PK[tabla]])) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } }
+      h.escrituras++
+      todas.push({ ...nueva })
+      return { data: [{ ...nueva }], error: null }
+    }
     const elegidas = todas.filter(f => filtros.every(fn => fn(f)))
+    if (accion.tipo === 'update' && tabla === 'despachos_locales_cortes' && h.fallaGuardarTarea && 'tarea_id' in accion.cambios && accion.cambios.tarea_id) {
+      return { data: null, error: { message: 'timeout guardando el corte' } }
+    }
     if (accion.tipo === 'update') { h.escrituras++; for (const f of elegidas) Object.assign(f, accion.cambios); return { data: elegidas.map(f => ({ ...f })), error: null } }
     let out = elegidas.map(f => ({ ...f }))
     if (orden) { const { col, asc } = orden; out.sort((a, b) => String(a[col]).localeCompare(String(b[col])) * (asc ? 1 : -1)) }
@@ -44,6 +56,7 @@ function consulta(tabla: string) {
   const q = {
     select: () => q,
     update: (cambios: Fila) => { accion = { tipo: 'update', cambios }; return q },
+    insert: (fila: Fila) => { accion = { tipo: 'insert', fila }; return q },
     upsert: (filas: Fila | Fila[]) => { accion = { tipo: 'upsert', filas: Array.isArray(filas) ? filas : [filas] }; return q },
     eq: (c: string, v: unknown) => { filtros.push(f => f[c] === v); return q },
     lt: (c: string, v: string) => { filtros.push(f => String(f[c]) < v); return q },
@@ -69,6 +82,7 @@ vi.mock('@/lib/gocelular', () => {
 })
 vi.mock('@/lib/backlog-server', () => ({
   crearTareaYAvisar: async (titulo: string, detalle: string, prioridad: string) => {
+    if (h.tareaError) return { error: h.tareaError }
     h.tareas.push({ titulo, detalle, prioridad })
     const id = `tarea-${h.tareas.length}`
     ;(h.tablas.backlog_operaciones ??= []).push({ id, titulo, realizado_at: null })
@@ -100,7 +114,7 @@ const fila = (id: string) => h.tablas.despachos_locales.find(f => f.group_id ===
 
 beforeEach(() => {
   h.tablas = { flujo_config: [notaGenesio()], despachos_locales: [], despachos_locales_cortes: [], backlog_operaciones: [] }
-  h.faltan = new Set(); h.rows = [raw()]; h.replicaCaida = false; h.tareas = []; h.mailError = null; h.escrituras = 0
+  h.faltan = new Set(); h.rows = [raw()]; h.replicaCaida = false; h.tareas = []; h.mailError = null; h.tareaError = null; h.fallaGuardarTarea = false; h.escrituras = 0
 })
 
 describe('lecturas', () => {
@@ -201,6 +215,40 @@ describe('ejecutarCorte', () => {
     expect(h.tablas.despachos_locales_cortes[0].mail_error).toMatch(/smtp/)
     await ejecutarCorte({ ahora: DIA1 })
     expect(h.tareas).toHaveLength(1)
+  })
+  it('si otra corrida ya tomó el día (fila del corte con la lista y sin tarea), no crea una segunda tarea', async () => {
+    h.tablas.despachos_locales_cortes.push({ fecha: '2026-12-24', detalle: 'lista en curso', tarea_id: null, mail_error: null })
+    const r = await ejecutarCorte({ ahora: DIA1 })
+    expect(r).toMatchObject({ yaExistia: true, tareaCreada: false })
+    expect(h.tareas).toHaveLength(0)
+  })
+  it('si la tarea se creó pero no se pudo anotar en el corte, el reintento no manda otra', async () => {
+    h.fallaGuardarTarea = true
+    await expect(ejecutarCorte({ ahora: DIA1 })).rejects.toThrow(/quedó creada/)
+    expect(h.tareas).toHaveLength(1)
+    h.fallaGuardarTarea = false
+    const r = await ejecutarCorte({ ahora: new Date('2026-12-24T04:00:00Z') })
+    expect(r).toMatchObject({ yaExistia: true, tareaCreada: false })
+    expect(h.tareas).toHaveLength(1)
+  })
+  it('si no se pudo crear la tarea nueva, la de ayer sigue abierta y el reintento la crea', async () => {
+    await ejecutarCorte({ ahora: DIA1 })
+    h.tareaError = 'base caída'
+    await expect(ejecutarCorte({ ahora: DIA2 })).rejects.toThrow(/No se pudo crear la tarea/)
+    expect(h.tablas.backlog_operaciones.find(t => t.id === 'tarea-1')!.realizado_at).toBeNull()
+    h.tareaError = null
+    const r = await ejecutarCorte({ ahora: DIA2 })
+    expect(r).toMatchObject({ tareaCreada: true, cerradas: 1 })
+    expect(h.tareas).toHaveLength(2)
+  })
+  it('un día sin tarea que después tiene algo a preparar sí la crea al volver a correr', async () => {
+    h.rows = []
+    expect((await ejecutarCorte({ ahora: DIA1 })).tareaCreada).toBe(false)
+    h.rows = [raw()]
+    const r = await ejecutarCorte({ ahora: new Date('2026-12-24T12:00:00Z') })
+    expect(r).toMatchObject({ tareaCreada: true, yaExistia: false })
+    expect(h.tablas.despachos_locales_cortes).toHaveLength(1)
+    expect(h.tablas.despachos_locales_cortes[0].tarea_id).toBe('tarea-1')
   })
   it('sin las tablas creadas el corte real falla sin crear la tarea, y la simulación funciona', async () => {
     h.faltan = new Set(['despachos_locales', 'despachos_locales_cortes'])

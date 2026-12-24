@@ -19,7 +19,7 @@ const DEPOSITOS: { id: FiltroDeposito; label: string }[] = [
 ]
 const AYUDA: Record<EstadoVisible, string> = {
   a_preparar: 'Sin tracking y ya liberados: hay que generarles la etiqueta. Los de Genesio, mandársela a Genesio.',
-  en_espera: 'Todavía dentro de las 15 hs de espera por arrepentimiento, o con la espera vencida sin liberar (revisar stock).',
+  en_espera: 'Todavía dentro de las 15 hs de espera por arrepentimiento, con la espera vencida sin liberar (revisar stock), o con un arrepentimiento del cliente sin resolver.',
   preparado: 'Tienen tracking y Andreani todavía no los retiró: es lo que cada depósito tiene que despachar.',
   despachado: 'Retirados por Andreani en los últimos 30 días.',
 }
@@ -33,6 +33,7 @@ function chip(activo: boolean): string {
 }
 
 function detalleEstado(p: PedidoLocal): string {
+  if (p.motivoEspera === 'arrepentimiento') return 'arrepentimiento pendiente: no preparar'
   if (p.estado === 'en_espera') return p.liberaAt ? `se libera ${fechaHora(p.liberaAt)}` : `espera vencida · ${hace(p.diasEnEstado)}`
   return hace(p.diasEnEstado)
 }
@@ -129,6 +130,7 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
                   </td>
                   <td className="px-2 py-2 text-gray-600 whitespace-nowrap">
                     {detalleEstado(p)}
+                    {p.arrepPendiente && p.estado !== 'en_espera' && <span className="ml-1 px-1.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">Arrepentimiento pendiente</span>}
                     {p.estado === 'a_preparar' && p.primerCorte && <span className="text-gray-400"> · en la lista desde {p.primerCorte.slice(8, 10)}/{p.primerCorte.slice(5, 7)}</span>}
                   </td>
                 </tr>

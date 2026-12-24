@@ -31,6 +31,8 @@ export interface PedidoLocalRaw {
   tracking: string | null
   sentAt: string | null; acceptedAt: string | null; admittedAt: string | null; deliveredAt: string | null
   statusChangedAt: string | null
+  /** Arrepentimiento del cliente: pedido y, si se resolvió, levantado */
+  withdrawalRequestedAt?: string | null; withdrawalClearedAt?: string | null
   items: ItemLocalRaw[]
 }
 
@@ -47,8 +49,12 @@ export interface ItemLocal { sku: string | null; titulo: string; cantidad: numbe
 export interface PedidoLocal {
   groupId: string; orderNumber: string
   deposito: DepositoLocal; estado: EstadoLocal
+  /** Por qué está en en_espera (null en cualquier otro estado). Un arrepentimiento sin resolver manda sobre el plazo. */
+  motivoEspera: 'plazo' | 'vencida' | 'arrepentimiento' | null
   /** Solo en en_espera: el plazo ya pasó (o no tiene) y nadie la liberó */
   esperaVencida: boolean
+  /** El cliente pidió el arrepentimiento y sigue sin resolverse, en cualquier estado */
+  arrepPendiente: boolean
   cliente: string; entrega: 'Domicilio' | 'Sucursal' | '—'
   items: ItemLocal[]; productos: string
   pagadoAt: string; liberadoAt: string | null
@@ -80,10 +86,14 @@ export function skusGenesio(notas: NotaCompra[]): Set<string> {
   return out
 }
 
+const arrepPendienteDe = (r: PedidoLocalRaw) => Boolean(r.withdrawalRequestedAt) && !r.withdrawalClearedAt
+
 function estadoDe(r: PedidoLocalRaw): EstadoLocal {
   if (r.orderStatus === 'cancelled' || r.groupStatus === 'cancelled') return 'cancelado'
   if (['admitted', 'in_transit', 'delivered'].includes(r.groupStatus) || r.admittedAt || r.deliveredAt) return 'despachado'
   if (r.tracking) return 'preparado'
+  // Un arrepentimiento sin resolver frena la preparación aunque la orden ya esté liberada
+  if (arrepPendienteDe(r)) return 'en_espera'
   const enHold = r.orderStatus === 'paid_on_hold' || r.attentionPreviousStatus === 'paid_on_hold'
   return enHold && r.holdReleasedAt === null ? 'en_espera' : 'a_preparar'
 }
@@ -104,7 +114,11 @@ function armar(
     ? r.admittedAt ?? (r.groupStatus === 'in_transit' ? r.statusChangedAt : null) ?? r.deliveredAt
     : null
   const ahora = new Date(ahoraISO).getTime()
-  const enPlazo = estado === 'en_espera' && r.holdUntil !== null && new Date(r.holdUntil).getTime() > ahora
+  const arrepPendiente = estado !== 'cancelado' && arrepPendienteDe(r)
+  const motivoEspera: PedidoLocal['motivoEspera'] = estado !== 'en_espera' ? null
+    : arrepPendiente ? 'arrepentimiento'
+    : r.holdUntil !== null && new Date(r.holdUntil).getTime() > ahora ? 'plazo' : 'vencida'
+  const enPlazo = motivoEspera === 'plazo'
 
   const estadoDesde =
     estado === 'a_preparar' ? r.holdReleasedAt ?? r.paidAt
@@ -116,7 +130,9 @@ function armar(
   return {
     groupId: r.groupId, orderNumber: r.orderNumber,
     deposito: fijado?.deposito ?? calculado, estado,
-    esperaVencida: estado === 'en_espera' && !enPlazo,
+    motivoEspera,
+    esperaVencida: motivoEspera === 'vencida',
+    arrepPendiente,
     cliente: r.clienteNombre ?? '—',
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
     items,
@@ -187,6 +203,8 @@ export interface BloqueDeposito {
   /** En espera dentro del plazo */
   enPlazo: PedidoLocal[]
   esperaVencida: PedidoLocal[]
+  /** Sin tracking y con arrepentimiento del cliente sin resolver: no preparar */
+  arrepentimiento: PedidoLocal[]
   preparados: PedidoLocal[]
   /** Preparados con DIAS_LISTAR_PREPARADO o más días con tracking */
   preparadosViejos: PedidoLocal[]
@@ -210,8 +228,9 @@ function bloque(pedidos: PedidoLocal[], d: 'go' | 'genesio', fecha: string): Blo
   return {
     anteriores: aPreparar.filter(anterior),
     delDia: aPreparar.filter(p => !anterior(p)),
-    enPlazo: espera.filter(p => !p.esperaVencida).sort((x, y) => new Date(x.liberaAt!).getTime() - new Date(y.liberaAt!).getTime()),
+    enPlazo: espera.filter(p => p.motivoEspera === 'plazo').sort((x, y) => new Date(x.liberaAt!).getTime() - new Date(y.liberaAt!).getTime()),
     esperaVencida: espera.filter(p => p.esperaVencida),
+    arrepentimiento: espera.filter(p => p.motivoEspera === 'arrepentimiento'),
     preparados,
     preparadosViejos: preparados.filter(p => p.diasEnEstado >= DIAS_LISTAR_PREPARADO),
   }
@@ -227,6 +246,7 @@ export function armarCorte(pedidos: PedidoLocal[], fecha: string): CorteArmado {
     conteo[`${k}_del_dia`] = b.delDia.length
     conteo[`${k}_espera`] = b.enPlazo.length
     conteo[`${k}_espera_vencida`] = b.esperaVencida.length
+    conteo[`${k}_arrepentimiento`] = b.arrepentimiento.length
     conteo[`${k}_preparados`] = b.preparados.length
   }
   return { fecha, go, genesio, aPreparar: pedidos.filter(p => p.estado === 'a_preparar').length, conteo }
@@ -292,6 +312,10 @@ export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: strin
         ),
       `Espera vencida sin liberar (revisar stock): Go ${c.go.esperaVencida.length} · Genesio ${c.genesio.esperaVencida.length}`
         + entre([...c.go.esperaVencida, ...c.genesio.esperaVencida], p => p.orderNumber),
+      ...(c.go.arrepentimiento.length + c.genesio.arrepentimiento.length === 0 ? [] : [
+        `Con arrepentimiento pendiente, no preparar: Go ${c.go.arrepentimiento.length} · Genesio ${c.genesio.arrepentimiento.length}`
+          + entre([...c.go.arrepentimiento, ...c.genesio.arrepentimiento], p => p.orderNumber),
+      ]),
       '',
       `Preparados que Andreani todavía no retiró: Go ${c.go.preparados.length} · Genesio ${c.genesio.preparados.length}`,
       ...viejos('Go', c.go),

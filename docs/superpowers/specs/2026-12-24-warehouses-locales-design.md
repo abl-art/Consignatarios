@@ -54,7 +54,7 @@ En este orden:
 1. **Cancelado**: orden o grupo `cancelled`. No se muestra en la pestaña; sí queda en el historial.
 2. **Despachado**: grupo `admitted`, `in_transit` o `delivered`, o intento con `admitted_at` / `delivered_at`.
 3. **Preparado**: tiene tracking y todavía no está despachado. Es lo que el depósito (Go o Genesio) tiene que entregarle a Andreani.
-4. **En espera**: sin tracking y la orden sigue en espera (`etapaDe` = `en_espera`). Dos casos: *en plazo* (`hold_until` futuro) y *espera vencida sin liberar* (`hold_until` pasado).
+4. **En espera**: sin tracking y (a) el cliente pidió el arrepentimiento y sigue sin resolverse (`withdrawal_requested_at` sin `withdrawal_cleared_at`): *arrepentimiento pendiente, no preparar*, aunque la orden ya esté liberada; o (b) la orden sigue en espera (`etapaDe` = `en_espera`): *en plazo* (`hold_until` futuro) o *espera vencida sin liberar* (`hold_until` pasado). *(el caso (a) se agregó tras la revisión final)*
 5. **A preparar**: sin tracking y ya liberado. Es lo que Yami tiene que etiquetar.
 
 ### Fechas del recorrido
@@ -110,7 +110,7 @@ El historial se actualiza en el corte diario (una vez por día). La pestaña mue
 
 - Cron nuevo `/api/cron/despachos-locales` en `vercel.json`, `0 3 * * *` (0 hs de Argentina), con `Authorization: Bearer CRON_SECRET` como los demás.
 - Pasos: leer pedidos locales sin caché → calcular depósito y estado → upsert en `despachos_locales` (sin pisar `deposito` ni `primer_corte` ya cargados) → armar la lista → crear la tarea → guardar el corte.
-- **Idempotencia:** si ya existe el corte de esa fecha con tarea, no crea otra; solo vuelve a sincronizar el historial.
+- **Idempotencia:** si ya existe el corte de esa fecha con tarea, no crea otra; solo vuelve a sincronizar el historial. El día se reserva (fila del corte con la lista) **antes** de crear la tarea: una fila con lista y sin tarea significa «otra corrida la está mandando o falló al anotarla» y no se recrea. Las tareas viejas se cierran al final, después de resolver la nueva.
 - Si no hay nada «a preparar», no se crea tarea ni sale mail, aunque haya pedidos en espera o preparados sin retirar (el corte se guarda igual con `tarea_id` null). *(decisión mía)*
 - En cada corte, haya o no tarea nueva, las tareas de cortes anteriores que sigan sin realizar se marcan como realizadas, porque su lista ya está vieja. Se hace con una actualización directa, sin pasar por `marcarRealizadaBacklog`: no le genera el ToDo «Yami completó» a Emiliano. *(decisión mía)*
 - `crearTareaYAvisar` hoy no devuelve el id de la tarea. Se le agrega al resultado (cambio aditivo; los otros usos no cambian).
