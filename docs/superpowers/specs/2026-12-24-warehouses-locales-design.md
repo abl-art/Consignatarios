@@ -23,7 +23,7 @@ Emiliano quiere que Yami sepa cada día, sin armar nada a mano, qué tiene que p
 
 ## Lo que no debe pasar
 
-- Que un pedido figure «preparado» o desaparezca de los pendientes mientras sigue sin salir del depósito.
+- Que un pedido con tracking se pierda de vista mientras sigue sin salir del depósito: deja de estar «a preparar», pero sigue visible como «Preparado» (pestaña y tarea) hasta que Andreani lo retira.
 - Que Yami tenga que juntar varios mails para saber qué preparar: el mail del día reemplaza a los anteriores.
 - Que el cron duplique la tarea del día si corre dos veces.
 
@@ -45,6 +45,7 @@ Emiliano quiere que Yami sepa cada día, sin armar nada a mano, qué tiene que p
 - Pedido: `genesio` si todos sus ítems son de Genesio, `go` si ninguno, `mixto` si hay de los dos. Un mixto aparece en los dos filtros, marcado «Mixto», y en las dos secciones de la tarea. *(decisión mía: hoy no existe ninguno)*
 - El depósito se calcula en vivo para un pedido nuevo y queda **fijo** en el historial desde la primera vez que se registra, aunque después cambien las compras.
 - Identificación del proveedor: por nombre que contenga «genesio», sin distinguir mayúsculas. *(decisión mía; es temporal)*
+- Notas que cuentan: solo las de estado `confirmado` o `enviado`. Los borradores (los que deja Importar lista sin confirmar) no cuentan. *(decisión mía)*
 
 ### Estado de un pedido local (derivado, nunca manual)
 
@@ -85,7 +86,7 @@ Solo agregan; RLS habilitado sin políticas (acceso solo server con service role
 | `order_number` | número GM-… |
 | `deposito` | `go` / `genesio` / `mixto`, fijado al crear la fila |
 | `items` (jsonb) | `[{sku, titulo, cantidad, deposito}]` |
-| `cliente`, `entrega` | nombre y domicilio/sucursal (sin DNI) |
+| `cliente`, `entrega` | nombre y tipo de entrega («Domicilio» o «Sucursal»). No se guarda DNI ni dirección |
 | `pagado_at`, `liberado_at` | de la orden |
 | `primer_corte` (date) | primer corte en que salió en la lista «a preparar»; null si nunca |
 | `tracking`, `tracking_at`, `despachado_at`, `entregado_at`, `cancelado_at` | recorrido |
@@ -110,8 +111,9 @@ El historial se actualiza en el corte diario (una vez por día). La pestaña mue
 - Cron nuevo `/api/cron/despachos-locales` en `vercel.json`, `0 3 * * *` (0 hs de Argentina), con `Authorization: Bearer CRON_SECRET` como los demás.
 - Pasos: leer pedidos locales sin caché → calcular depósito y estado → upsert en `despachos_locales` (sin pisar `deposito` ni `primer_corte` ya cargados) → armar la lista → crear la tarea → guardar el corte.
 - **Idempotencia:** si ya existe el corte de esa fecha con tarea, no crea otra; solo vuelve a sincronizar el historial.
-- Si no hay nada «a preparar», no se crea tarea (el corte se guarda igual con `tarea_id` null).
-- Al crear la tarea del día, las tareas de cortes anteriores que sigan sin realizar se marcan como realizadas sin generarle el aviso a Emiliano, porque la nueva las reemplaza. *(decisión mía)*
+- Si no hay nada «a preparar», no se crea tarea ni sale mail, aunque haya pedidos en espera o preparados sin retirar (el corte se guarda igual con `tarea_id` null). *(decisión mía)*
+- En cada corte, haya o no tarea nueva, las tareas de cortes anteriores que sigan sin realizar se marcan como realizadas, porque su lista ya está vieja. Se hace con una actualización directa, sin pasar por `marcarRealizadaBacklog`: no le genera el ToDo «Yami completó» a Emiliano. *(decisión mía)*
+- `crearTareaYAvisar` hoy no devuelve el id de la tarea. Se le agrega al resultado (cambio aditivo; los otros usos no cambian).
 
 ### Contenido de la tarea (y del mail)
 
@@ -122,11 +124,11 @@ Se crea con `crearTareaYAvisar` (`lib/backlog-server.ts`), prioridad `durante_di
 - Por cada depósito (Go primero, Genesio después; el de Genesio aclara «generá la etiqueta y mandásela a Genesio»), dos tablas separadas:
   1. **Pendientes de fechas anteriores**: a preparar que ya habían salido en un corte previo (`primer_corte` anterior a hoy), con los días que llevan. Lo más viejo arriba.
   2. **Preparación del día**: a preparar que entran por primera vez en este corte.
-  - Columnas: Pedido | Pagado | Productos | Cliente | Entrega.
+  - Columnas: Pedido | Pagado | Productos | Cliente | Entrega (solo «Domicilio» o «Sucursal»; la dirección está en la etiqueta).
   - Una tabla vacía se reemplaza por «Nada».
 - **Se liberan hoy**: cantidad por depósito de pedidos en espera en plazo, con la hora en que se liberan, para que Yami sepa lo que entra durante el día (salen en el corte de mañana).
 - **Espera vencida sin liberar**: lista corta por depósito, para revisar stock.
-- **Preparados que Andreani todavía no retiró**: cantidad por depósito y el más viejo de cada uno, para reclamar.
+- **Preparados que Andreani todavía no retiró**: cantidad por depósito y, pedido por pedido, los que llevan 3 días o más desde que se generó el tracking (Pedido | Tracking | Días | Productos), lo más viejo arriba, para reclamar. Los de menos de 3 días van solo en la cantidad. *(decisión mía: hoy son 93 y listarlos todos tapa lo que hay que preparar)*
 
 En el primer corte todo lo que esté a preparar sale como «Preparación del día», porque no hay cortes previos.
 
