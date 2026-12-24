@@ -78,4 +78,23 @@ describe('LocalesTable', () => {
     expect(screen.getByText(/No se pudieron leer los pedidos locales/)).toBeTruthy()
     expect(screen.queryByText(/Sin pedidos/)).toBeNull()
   })
+  it('muestra de qué negocio es cada pedido: GoMarket o GOcelular', () => {
+    render(<LocalesTable pedidos={armarLocales([
+      raw({ groupId: 'c', orderNumber: 'SO-1', origen: 'gocelular', orderStatus: 'paid', items: [{ sku: null, titulo: 'Moto G15', cantidad: 1 }] }),
+      raw({ groupId: 'b', orderNumber: 'GM-GO', items: [{ sku: 'GO-1', titulo: 'Parlante', cantidad: 1 }] }),
+    ], new Set(), new Map(), AHORA)} error={null} ahoraISO={AHORA} />)
+    const fila = (n: string) => screen.getAllByRole('row').find(f => within(f).queryByText(n))!
+    expect(within(fila('SO-1')).getByText('GOcelular')).toBeTruthy()
+    expect(within(fila('GM-GO')).getByText('GoMarket')).toBeTruthy()
+  })
+  it('arriba hay tarjetas con cuántos hay a preparar, preparados, en viaje y entregados', () => {
+    render(<LocalesTable pedidos={armarLocales([
+      raw({ groupId: 'a' }),
+      raw({ groupId: 'c', tracking: '360002', acceptedAt: '2026-12-22T12:00:00Z', groupStatus: 'in_transit' }),
+      raw({ groupId: 'e', tracking: '360003', acceptedAt: '2026-12-22T12:00:00Z', groupStatus: 'delivered', deliveredAt: '2026-12-23T12:00:00Z' }),
+      raw({ groupId: 'e2', tracking: '360004', acceptedAt: '2026-12-22T12:00:00Z', groupStatus: 'delivered', deliveredAt: '2026-12-23T13:00:00Z' }),
+    ], new Set(), new Map(), AHORA)} error={null} ahoraISO={AHORA} />)
+    const tarjeta = (n: string) => within(screen.getByRole('group', { name: 'Resumen' })).getByText(n).parentElement!.textContent
+    expect([tarjeta('A preparar'), tarjeta('Preparados'), tarjeta('En viaje'), tarjeta('Entregados')].map(t => t!.match(/\d+/)![0])).toEqual(['1', '0', '1', '2'])
+  })
 })

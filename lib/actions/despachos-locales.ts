@@ -10,7 +10,7 @@ import { crearTareaYAvisar } from '@/lib/backlog-server'
 import { hoyArgentina } from '@/lib/fecha-ar'
 import {
   armarCorte, armarLocales, skusGenesio, tareaDespachos,
-  type DepositoLocal, type ItemLocal, type NotaCompra, type PedidoLocal,
+  type DepositoLocal, type ItemLocal, type NotaCompra, type PedidoLocal, type PedidoLocalRaw,
 } from '@/lib/despachos-locales'
 
 type Admin = ReturnType<typeof createAdminClient>
@@ -28,6 +28,26 @@ export async function leerSkusGenesio(admin: Admin = createAdminClient()): Promi
     try { return [JSON.parse(f.value) as NotaCompra] } catch { return [] }
   })
   return skusGenesio(notas)
+}
+
+/**
+ * Las órdenes de GOcelular con un arrepentimiento registrado en el 360 (salvo
+ * los descartados) no se preparan ni se muestran. Si no se puede leer, falla:
+ * es preferible no listar nada a mandar a preparar un arrepentimiento.
+ */
+async function sinArrepentidos(rows: PedidoLocalRaw[], admin: Admin): Promise<PedidoLocalRaw[]> {
+  if (!rows.some(r => r.origen === 'gocelular')) return rows
+  const arrepentidos = new Set<string>()
+  for (let desde = 0; ; desde += PAGINA) {
+    const { data, error } = await admin.from('arrepentimientos').select('order_number').neq('estado', 'descartada').order('order_number').range(desde, desde + PAGINA - 1)
+    if (error) throw new Error(`No se pudieron leer los arrepentimientos: ${error.message}`)
+    const filas = (data ?? []) as { order_number: string | null }[]
+    for (const f of filas) if (f.order_number) arrepentidos.add(f.order_number)
+    if (filas.length < PAGINA) break
+  }
+  return rows.map(r => r.origen === 'gocelular' && arrepentidos.has(r.orderNumber)
+    ? { ...r, withdrawalRequestedAt: r.withdrawalRequestedAt ?? r.paidAt, withdrawalClearedAt: null }
+    : r)
 }
 
 async function leerFijadosEstricto(admin: Admin): Promise<{ fijados: Fijados; error: string | null }> {
@@ -50,7 +70,7 @@ export async function leerFijados(admin: Admin = createAdminClient()): Promise<F
 export async function getLocales(ahora: Date = new Date()): Promise<{ pedidos: PedidoLocal[]; error: string | null }> {
   try {
     const admin = createAdminClient()
-    const [rows, genesio, fijados] = await Promise.all([fetchPedidosLocalesRaw(), leerSkusGenesio(admin), leerFijados(admin)])
+    const [rows, genesio, fijados] = await Promise.all([fetchPedidosLocalesRaw().then(r => sinArrepentidos(r, admin)), leerSkusGenesio(admin), leerFijados(admin)])
     return { pedidos: armarLocales(rows, genesio, fijados, ahora.toISOString()), error: null }
   } catch (e) {
     console.error('[despachos-locales] getLocales:', e instanceof Error ? e.message : 'error')
@@ -95,7 +115,7 @@ export async function ejecutarCorte(opts: { simular?: boolean; ahora?: Date } = 
   const fecha = hoyArgentina(ahora)
   const admin = createAdminClient()
 
-  const rows = await fetchPedidosLocalesRawVivo()
+  const rows = await sinArrepentidos(await fetchPedidosLocalesRawVivo(), admin)
   const genesio = await leerSkusGenesio(admin)
   const { fijados, error: errorFijados } = await leerFijadosEstricto(admin)
   if (errorFijados && !opts.simular) throw new Error(`${AVISO_SIN_TABLAS} (${errorFijados}): no se crea la tarea`)

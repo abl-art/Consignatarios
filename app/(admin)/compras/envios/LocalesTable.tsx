@@ -7,8 +7,8 @@
 // Muestra el nombre del cliente: no loguear.
 
 import { useMemo, useState } from 'react'
-import {
-  ESTADOS_VISIBLES, LABEL_DEPOSITO, LABEL_ESTADO, contarLocales, filtrarLocales, textoParaCopiar,
+import { LABEL_ORIGEN,
+  ESTADOS_VISIBLES, LABEL_DEPOSITO, LABEL_ESTADO, contarLocales, filtrarLocales, resumenLocales, textoParaCopiar,
   type EstadoVisible, type FiltroDeposito, type PedidoLocal,
 } from '@/lib/despachos-locales'
 
@@ -19,8 +19,8 @@ const DEPOSITOS: { id: FiltroDeposito; label: string }[] = [
   { id: 'genesio', label: 'Genesio' },
 ]
 const AYUDA: Record<EstadoVisible, string> = {
-  a_preparar: 'Pedidos liberados y sin etiqueta: hay que generarla. Los de Genesio, mandársela a Genesio.',
-  preparado: 'Pedidos que ya tienen la etiqueta generada (últimos 30 días).',
+  a_preparar: 'Pedidos liberados y sin etiqueta: hay que generarla. Los de Genesio, mandársela a Genesio. El depósito de Go incluye las órdenes de GOcelular que se despachan desde ahí (columna Origen).',
+  preparado: 'Pedidos con la etiqueta generada que todavía están en el depósito. Cuando Andreani los retira salen de esta lista y quedan en el historial.',
 }
 
 const fecha = (iso: string) => new Date(iso).toLocaleDateString('es-AR', { timeZone: AR, day: '2-digit', month: '2-digit' })
@@ -39,8 +39,9 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
   const [estado, setEstado] = useState<EstadoVisible>('a_preparar')
   const [copiado, setCopiado] = useState(false)
 
-  const conteo = useMemo(() => contarLocales(pedidos, ahoraISO), [pedidos, ahoraISO])
-  const filas = useMemo(() => filtrarLocales(pedidos, { deposito, estado }, ahoraISO), [pedidos, deposito, estado, ahoraISO])
+  const conteo = useMemo(() => contarLocales(pedidos), [pedidos])
+  const resumen = useMemo(() => resumenLocales(pedidos, deposito, ahoraISO), [pedidos, deposito, ahoraISO])
+  const filas = useMemo(() => filtrarLocales(pedidos, { deposito, estado }), [pedidos, deposito, estado])
 
   async function copiar() {
     try {
@@ -59,8 +60,23 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
   return (
     <div className="bg-white border border-gray-200 rounded-xl p-4 md:p-6">
       <p className="text-sm text-gray-600 mb-4">
-        Ventas de GoMarket que salen del depósito local. Va a <b>Genesio</b> todo producto comprado a Genesio Hogar en una nota ya informada a GoMarket; el resto sale del depósito de <b>Go</b>.
+        Pedidos de GoMarket y órdenes de GOcelular que salen del depósito local. Va a <b>Genesio</b> todo producto comprado a Genesio Hogar en una nota ya informada a GoMarket; el resto sale del depósito de <b>Go</b>.
       </p>
+
+      <div role="group" aria-label="Resumen" className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+        {([
+          ['A preparar', resumen.a_preparar, 'sin etiqueta', 'text-amber-700'],
+          ['Preparados', resumen.preparado, 'esperan a Andreani', 'text-blue-700'],
+          ['En viaje', resumen.en_viaje, 'retirados, sin entregar', 'text-purple-700'],
+          ['Entregados', resumen.entregado, 'últimos 30 días', 'text-green-700'],
+        ] as const).map(([titulo, n, nota, color]) => (
+          <div key={titulo} className="border border-gray-200 rounded-xl px-4 py-3">
+            <p className="text-xs text-gray-500">{titulo}</p>
+            <p className={`text-2xl font-semibold tabular-nums ${color}`}>{n}</p>
+            <p className="text-[11px] text-gray-400">{nota}</p>
+          </div>
+        ))}
+      </div>
 
       <div className="flex flex-wrap items-center gap-2 mb-2">
         <span className="text-xs text-gray-500 w-16">Depósito</span>
@@ -95,7 +111,7 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
           <table className="w-full text-xs">
             <thead>
               <tr className="text-left text-gray-500 border-b border-gray-200">
-                {['Pedido', 'Pagado', 'Depósito', 'Cliente', 'Productos', 'Entrega', 'Tracking', 'Estado'].map(h => (
+                {['Pedido', 'Origen', 'Pagado', 'Depósito', 'Cliente', 'Productos', 'Entrega', 'Tracking', 'Estado'].map(h => (
                   <th key={h} className="px-2 py-2 font-medium whitespace-nowrap">{h}</th>
                 ))}
               </tr>
@@ -104,6 +120,7 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
               {filas.map(p => (
                 <tr key={p.groupId} className="border-b border-gray-100 align-top">
                   <td className="px-2 py-2 font-medium text-gray-800 whitespace-nowrap">{p.orderNumber}</td>
+                  <td className="px-2 py-2 text-gray-600 whitespace-nowrap">{LABEL_ORIGEN[p.origen]}</td>
                   <td className="px-2 py-2 text-gray-600 whitespace-nowrap">{fecha(p.pagadoAt)}</td>
                   <td className="px-2 py-2 whitespace-nowrap">
                     <span className={`px-1.5 py-0.5 rounded-full border ${

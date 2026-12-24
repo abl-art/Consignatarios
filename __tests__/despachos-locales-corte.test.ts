@@ -84,8 +84,8 @@ describe('tareaDespachos', () => {
   it('en cada depósito van los pendientes anteriores y aparte la preparación del día', () => {
     const d = tareaDespachos(completo())!.detalle
     const genesio = d.slice(d.indexOf('DEPÓSITO GENESIO'))
-    expect(genesio).toContain('Pendientes de fechas anteriores (1)\nPedido | Pagado | Días | Productos | Cliente | Entrega\n1. GM-V | 20/12 | 2 | 1× Ventilador (GEN-1) | Ana Pérez | Domicilio')
-    expect(genesio).toContain('Preparación del día (1)\nPedido | Pagado | Productos | Cliente | Entrega\n1. GM-N | 22/12 | 1× Ventilador (GEN-1) | A / B | Sucursal')
+    expect(genesio).toContain('Pendientes de fechas anteriores (1)\nPedido | Origen | Pagado | Días | Productos | Cliente | Entrega\n1. GM-V | GoMarket | 20/12 | 2 | 1× Ventilador (GEN-1) | Ana Pérez | Domicilio')
+    expect(genesio).toContain('Preparación del día (1)\nPedido | Origen | Pagado | Productos | Cliente | Entrega\n1. GM-N | GoMarket | 22/12 | 1× Ventilador (GEN-1) | A / B | Sucursal')
     const deGo = d.slice(d.indexOf('DEPÓSITO GO'), d.indexOf('DEPÓSITO GENESIO'))
     expect(deGo).toContain('Pendientes de fechas anteriores (0)\nNada')
   })
@@ -94,11 +94,20 @@ describe('tareaDespachos', () => {
     expect(d).not.toContain('GM-E1')
     expect(d).not.toContain('GM-P3')
     expect(d).not.toMatch(/espera|liberan|Andreani|arrepentimiento/i)
-    expect(d.trimEnd().split('\n').at(-1)).toBe('1. GM-N | 22/12 | 1× Ventilador (GEN-1) | A / B | Sucursal')
+    expect(d.trimEnd().split('\n').at(-1)).toBe('1. GM-N | GoMarket | 22/12 | 1× Ventilador (GEN-1) | A / B | Sucursal')
   })
   it('las tablas del detalle se pueden mostrar en la pantalla del backlog', () => {
     const tablas = partirDetalle(tareaDespachos(completo())!.detalle).filter(b => b.tipo === 'tabla')
     expect(tablas.length).toBe(3)   // Go del día, Genesio anteriores y del día
     for (const t of tablas) if (t.tipo === 'tabla') for (const f of t.filas) expect(f).toHaveLength(t.encabezado.length)
+  })
+  it('cada fila dice si el pedido es de GoMarket o de GOcelular', () => {
+    const t = tareaDespachos(corte([
+      raw({ groupId: 'go-1', orderNumber: 'GM-H', ...go }),
+      raw({ groupId: 'cel-1', orderNumber: 'SO-1', origen: 'gocelular', orderStatus: 'paid', items: [{ sku: null, titulo: 'Moto G15', cantidad: 1 }] }),
+    ]))!
+    expect(t.detalle).toMatch(/^Pedido \| Origen \|/m)
+    expect(t.detalle).toMatch(/SO-1 \| GOcelular \|/)
+    expect(t.detalle).toMatch(/GM-H \| GoMarket \|/)
   })
 })

@@ -52,7 +52,7 @@ Emiliano quiere que Yami sepa cada día, sin armar nada a mano, qué tiene que p
 **Simplificado por Emiliano el 24/12** («solo quiero un listado para que Yami prepare los pedidos; una vez enviada la etiqueta, que diga pedido preparado»). A la vista hay **dos** estados:
 
 1. **A preparar**: liberado y sin etiqueta (tracking). Es la lista de Yami.
-2. **Preparado**: ya tiene etiqueta. Lo sigue estando cuando Andreani lo retira o lo entrega.
+2. **Preparado**: ya tiene etiqueta y sigue en el depósito. Cuando Andreani lo retira deja de mostrarse en la pestaña y queda solo en el historial, con su fecha de retiro. *(Emiliano, 24/12)*
 
 No se muestra en ningún lado (ni pestaña ni tarea): lo que todavía no se liberó (dentro de las 15 hs de espera, o sin stock), lo que tiene un arrepentimiento del cliente sin resolver, y lo cancelado. Internamente quedan como `no_listo` y `cancelado` en el historial.
 
@@ -66,7 +66,7 @@ No se muestra en ningún lado (ni pestaña ni tarea): lo que todavía no se libe
 
 - Id de pestaña `locales`, ubicada justo después de `warehouse`. El número de la pestaña es la cantidad **a preparar**.
 - Usa los pedidos de GoMarket que la página ya trae en el set liviano; necesita además el conjunto de SKU de Genesio y los datos del historial (primer corte, depósito fijado).
-- Filtros: depósito (Todos / Go / Genesio) y estado (A preparar / Preparado), con la cantidad en cada chip. Por defecto: Todos + A preparar. Preparado muestra las etiquetas de los últimos 30 días.
+- Filtros: depósito (Todos / Go / Genesio) y estado (A preparar / Preparado), con la cantidad en cada chip. Por defecto: Todos + A preparar. Preparado muestra solo lo que Andreani todavía no retiró, sin tope de días.
 - Columnas: pedido, pagado, depósito, cliente, productos (cantidad × título, con SKU), entrega, tracking (enlace al seguimiento de Andreani), estado («A preparar · hace N días» o «Pedido preparado · etiqueta del DD/MM»).
 - Orden: lo más viejo arriba.
 - Botón «Copiar lista»: copia al portapapeles las filas visibles como texto (pedido, productos, cliente, tracking), para pegarle a Genesio. *(decisión mía)*
@@ -147,3 +147,14 @@ En el primer corte todo lo que esté a preparar sale como «Preparación del dí
 - Tests de la lógica pura: depósito por SKU (incluye mixto y SKU repetido en dos proveedores), estado (los cinco, con precedencia), separación «anteriores / del día», texto de la tarea, idempotencia del corte.
 - Contra la réplica (solo lectura): los conteos de la pestaña deben coincidir con la foto del 24/12 ajustada al momento.
 - La migración se aplica en producción solo con el OK de Emiliano. El cron se prueba primero en modo simulación (sin crear tarea ni mandar mail).
+
+## Órdenes de GOcelular en el depósito de Go *(Emiliano, 24/12)*
+
+Para que Yami vea el total de lo que despacha, el depósito de Go suma las órdenes de GOcelular (otro modelo de negocio, otras tablas) que no salen del warehouse de Andreani. Cada pedido lleva su **origen** (GoMarket / GOcelular), visible en la pestaña y en la tarea diaria; en el historial el id de GOcelular empieza con `cel-`.
+
+**A preparar sale de lo que indica el sistema de origen, siempre orden paga, no cancelada y sin arrepentimiento:**
+
+- GoMarket: orden `fulfilling` (paga, pasó las 15 hs y tenía stock), grupo `queued`, sin etiqueta, sin arrepentimiento pendiente (`withdrawal_requested_at` sin `withdrawal_cleared_at`).
+- GOcelular: orden `paid` con `paid_at` y sin `cancelled_at`; compra confirmada en GOcuotas en los últimos 45 días, sin descartar ni anular a mano; sin reembolso (`gocuotas_order_refunds`); que nunca tuvo pedido al warehouse de Andreani (ni siquiera cancelado); sin etiqueta; y sin arrepentimiento registrado en el 360 (tabla `arrepentimientos`, salvo los descartados).
+- Un pedido con arrepentimiento sin resolver no se muestra en ningún estado, tenga o no etiqueta.
+- Si no se pueden leer los arrepentimientos, la pestaña avisa el error y el corte no crea la tarea: mejor no listar que mandar a preparar un arrepentimiento.

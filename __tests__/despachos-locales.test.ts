@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  armarLocales, contarLocales, enDeposito, filtrarLocales, skusGenesio, textoParaCopiar,
+  armarLocales, contarLocales, resumenLocales, enDeposito, filtrarLocales, skusGenesio, textoParaCopiar,
   type NotaCompra, type PedidoLocalRaw,
 } from '@/lib/despachos-locales'
 
@@ -124,16 +124,24 @@ describe('armado y filtros', () => {
     raw({ groupId: 'd2', orderNumber: 'GM-D2', groupStatus: 'accepted', tracking: '2', acceptedAt: '2026-11-25T12:00:00Z' }),
   ], GEN, SIN, AHORA)
   it('a preparar: por depósito; un mixto sale en los dos; ni cancelados ni lo que no está listo', () => {
-    const f = (deposito: 'todos' | 'go' | 'genesio') => filtrarLocales(lista(), { deposito, estado: 'a_preparar' }, AHORA).map(p => p.orderNumber).sort()
+    const f = (deposito: 'todos' | 'go' | 'genesio') => filtrarLocales(lista(), { deposito, estado: 'a_preparar' }).map(p => p.orderNumber).sort()
     expect(f('todos')).toEqual(['GM-A', 'GM-B', 'GM-M'])
     expect(f('genesio')).toEqual(['GM-A', 'GM-M'])
     expect(f('go')).toEqual(['GM-B', 'GM-M'])
   })
-  it('preparado: solo las etiquetas de los últimos 30 días', () => {
-    expect(filtrarLocales(lista(), { deposito: 'todos', estado: 'preparado' }, AHORA).map(p => p.orderNumber)).toEqual(['GM-D2'])
+  it('preparado: solo lo que sigue en el depósito; lo que Andreani ya retiró sale de la lista, por viejo que sea lo que queda', () => {
+    expect(filtrarLocales(lista(), { deposito: 'todos', estado: 'preparado' }).map(p => p.orderNumber)).toEqual(['GM-D2'])
+    const ps = armarLocales([
+      raw({ groupId: 'q', orderNumber: 'GM-ESPERA', groupStatus: 'accepted', tracking: '1', acceptedAt: '2026-10-01T12:00:00Z' }),
+      raw({ groupId: 'r1', orderNumber: 'GM-RETIRADO', groupStatus: 'admitted', tracking: '2', acceptedAt: '2026-12-22T12:00:00Z', admittedAt: '2026-12-23T12:00:00Z' }),
+      raw({ groupId: 'r2', orderNumber: 'GM-VIAJE', groupStatus: 'in_transit', tracking: '3', acceptedAt: '2026-12-22T12:00:00Z', statusChangedAt: '2026-12-23T12:00:00Z' }),
+      raw({ groupId: 'r3', orderNumber: 'GM-ENTREGADO', groupStatus: 'delivered', tracking: '4', acceptedAt: '2026-12-22T12:00:00Z', deliveredAt: '2026-12-23T18:00:00Z' }),
+    ], GEN, SIN, AHORA)
+    expect(ps.map(p => [p.orderNumber, p.retirado])).toEqual([['GM-ESPERA', false], ['GM-RETIRADO', true], ['GM-VIAJE', true], ['GM-ENTREGADO', true]])
+    expect(filtrarLocales(ps, { deposito: 'todos', estado: 'preparado' }).map(p => p.orderNumber)).toEqual(['GM-ESPERA'])
   })
   it('hay solo dos estados a la vista y las cantidades coinciden con el filtro', () => {
-    const c = contarLocales(lista(), AHORA)
+    const c = contarLocales(lista())
     expect(Object.keys(c.todos)).toEqual(['a_preparar', 'preparado'])
     expect(c.todos).toEqual({ a_preparar: 3, preparado: 1 })
     expect(c.go.a_preparar).toBe(2)
@@ -143,5 +151,63 @@ describe('armado y filtros', () => {
     const [p] = armarLocales([raw({ groupStatus: 'accepted', tracking: '360001', acceptedAt: '2026-12-22T12:00:00Z' })], GEN, SIN, AHORA)
     expect(textoParaCopiar([p])).toBe('GM-1 · 1× Ventilador (PE-VP150) · Ana Pérez · 360001')
     expect(textoParaCopiar([uno()])).toBe('GM-1 · 1× Ventilador (PE-VP150) · Ana Pérez · sin tracking')
+  })
+})
+
+describe('pedidos de GOcelular en el depósito de Go', () => {
+  const cel = { groupId: 'cel-1', orderNumber: 'SO-1', origen: 'gocelular' as const, orderStatus: 'paid', holdReleasedAt: null, items: [{ sku: 'GEN-1', titulo: 'Moto G15', cantidad: 1 }] }
+  const de = (rows: PedidoLocalRaw[], id: string) => armarLocales(rows, new Set(['GEN-1']), new Map(), AHORA).find(p => p.groupId === id)!
+  it('una orden paga de GOcelular sin etiqueta es un pedido a preparar del depósito de Go', () => {
+    const p = de([raw(cel)], 'cel-1')
+    expect([p.origen, p.deposito, p.estado, p.items[0].deposito]).toEqual(['gocelular', 'go', 'a_preparar', 'go'])
+    expect(p.productos).toBe('1× Moto G15 (GEN-1)')
+  })
+  it('un pedido de GoMarket lleva su origen', () => {
+    expect(de([raw({ groupId: 'g-2' })], 'g-2').origen).toBe('gomarket')
+  })
+  it('una orden de GOcelular que no figura paga no se prepara', () => {
+    expect(de([raw({ ...cel, orderStatus: 'pending' })], 'cel-1').estado).toBe('no_listo')
+  })
+  it('con etiqueta queda preparado y sale de la lista cuando Andreani lo retira', () => {
+    const rows = [
+      raw({ ...cel, tracking: '360009', sentAt: '2026-12-23T12:00:00Z' }),
+      raw({ ...cel, groupId: 'cel-2', tracking: '360010', sentAt: '2026-12-20T12:00:00Z', admittedAt: '2026-12-21T12:00:00Z' }),
+    ]
+    expect([de(rows, 'cel-1').estado, de(rows, 'cel-1').retirado]).toEqual(['preparado', false])
+    expect([de(rows, 'cel-2').estado, de(rows, 'cel-2').retirado]).toEqual(['preparado', true])
+  })
+})
+
+describe('solo se prepara lo que el sistema de origen da por pago, liberado y sin arrepentimiento', () => {
+  it('con arrepentimiento sin resolver no se muestra ni como preparado, aunque ya tenga etiqueta', () => {
+    expect(uno({ tracking: '360001', groupStatus: 'accepted', withdrawalRequestedAt: '2026-12-23T10:00:00Z' }).estado).toBe('no_listo')
+  })
+  it('GoMarket: una orden que no está en preparación (requiere atención) no se lista para preparar', () => {
+    expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'fulfilling' }).estado).toBe('no_listo')
+  })
+  it('GoMarket: un grupo que no está en cola de preparación no se lista para preparar', () => {
+    expect(uno({ groupStatus: 'accepted' }).estado).toBe('no_listo')
+  })
+})
+
+describe('resumenLocales: las tarjetas', () => {
+  const trk = { tracking: '360001', acceptedAt: '2026-12-22T12:00:00Z' }
+  const rows = [
+    raw({ groupId: 'a' }),                                                                  // a preparar (Go)
+    raw({ groupId: 'b', ...trk, groupStatus: 'accepted' }),                                   // preparado
+    raw({ groupId: 'c', ...trk, groupStatus: 'in_transit' }),                                 // en viaje
+    raw({ groupId: 'd', ...trk, groupStatus: 'admitted', admittedAt: '2026-12-23T12:00:00Z' }), // en viaje
+    raw({ groupId: 'e', ...trk, groupStatus: 'delivered', deliveredAt: '2026-12-23T12:00:00Z' }), // entregado
+    raw({ groupId: 'f', ...trk, groupStatus: 'delivered', deliveredAt: '2026-10-01T12:00:00Z' }), // entregado hace más de 30 días
+    raw({ groupId: 'g', orderStatus: 'cancelled' }),
+    raw({ groupId: 'h', orderStatus: 'paid_on_hold', holdReleasedAt: null }),
+    raw({ groupId: 'i', ...trk, groupStatus: 'in_transit', items: [{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1 }] }),
+  ]
+  const pedidos = armarLocales(rows, new Set(['GEN-1']), new Map(), AHORA)
+  it('cuenta a preparar, preparados, en viaje y entregados de los últimos 30 días', () => {
+    expect(resumenLocales(pedidos, 'todos', AHORA)).toEqual({ a_preparar: 1, preparado: 1, en_viaje: 3, entregado: 1 })
+  })
+  it('respeta el depósito elegido', () => {
+    expect(resumenLocales(pedidos, 'genesio', AHORA)).toEqual({ a_preparar: 0, preparado: 0, en_viaje: 1, entregado: 0 })
   })
 })

@@ -18,10 +18,10 @@ export const LABEL_ESTADO: Record<EstadoLocal, string> = {
 }
 export const ESTADOS_VISIBLES: EstadoVisible[] = ['a_preparar', 'preparado']
 
-/** La pestaña muestra los preparados con etiqueta de estos últimos días */
-export const DIAS_PREPARADO_VISIBLE = 30
-
 export interface ItemLocalRaw { sku: string | null; titulo: string; cantidad: number }
+
+export type OrigenLocal = 'gomarket' | 'gocelular'
+export const LABEL_ORIGEN: Record<OrigenLocal, string> = { gomarket: 'GoMarket', gocelular: 'GOcelular' }
 
 export interface PedidoLocalRaw {
   groupId: string; orderNumber: string
@@ -34,6 +34,8 @@ export interface PedidoLocalRaw {
   statusChangedAt: string | null
   /** Arrepentimiento del cliente: pedido y, si se resolvió, levantado */
   withdrawalRequestedAt?: string | null; withdrawalClearedAt?: string | null
+  /** De qué negocio viene: pedido de GoMarket (por defecto) u orden de GOcelular que despacha el depósito de Go */
+  origen?: OrigenLocal
   items: ItemLocalRaw[]
 }
 
@@ -50,6 +52,12 @@ export interface ItemLocal { sku: string | null; titulo: string; cantidad: numbe
 export interface PedidoLocal {
   groupId: string; orderNumber: string
   deposito: DepositoLocal; estado: EstadoLocal
+  /** Negocio de origen; lo de GOcelular es siempre del depósito de Go */
+  origen: OrigenLocal
+  /** Preparado que Andreani ya retiró (o entregó): sale de la pestaña y queda solo en el historial */
+  retirado: boolean
+  /** Retirado y ya entregado al cliente */
+  entregado: boolean
   cliente: string; entrega: 'Domicilio' | 'Sucursal' | '—'
   items: ItemLocal[]; productos: string
   pagadoAt: string; liberadoAt: string | null
@@ -81,13 +89,15 @@ export function skusGenesio(notas: NotaCompra[]): Set<string> {
 
 function estadoDe(r: PedidoLocalRaw): EstadoLocal {
   if (r.orderStatus === 'cancelled' || r.groupStatus === 'cancelled') return 'cancelado'
-  // Con etiqueta ya está preparado, y lo sigue estando cuando Andreani lo retira o lo entrega
-  if (r.tracking) return 'preparado'
-  // Un arrepentimiento del cliente sin resolver frena la preparación
+  // Con un arrepentimiento del cliente sin resolver no se muestra, tenga o no etiqueta
   if (r.withdrawalRequestedAt && !r.withdrawalClearedAt) return 'no_listo'
-  // Sin liberar: dentro de las 15 hs de espera, o sin stock al momento de la venta
-  const enHold = r.orderStatus === 'paid_on_hold' || r.attentionPreviousStatus === 'paid_on_hold'
-  return enHold && r.holdReleasedAt === null ? 'no_listo' : 'a_preparar'
+  // Con etiqueta ya está preparado (la pestaña lo saca cuando Andreani lo retira)
+  if (r.tracking) return 'preparado'
+  // A preparar es solo lo que el sistema de origen da por pago y listo:
+  // GOcelular, la orden «paid»; GoMarket, la orden «fulfilling» (pasó las 15 hs
+  // de espera y tenía stock) con el grupo en cola («queued»).
+  if (r.origen === 'gocelular') return r.orderStatus === 'paid' ? 'a_preparar' : 'no_listo'
+  return r.orderStatus === 'fulfilling' && r.groupStatus === 'queued' ? 'a_preparar' : 'no_listo'
 }
 
 function armar(
@@ -96,7 +106,9 @@ function armar(
   fijado: { deposito: DepositoLocal; primerCorte: string | null } | undefined,
   ahoraISO: string,
 ): PedidoLocal {
-  const items: ItemLocal[] = r.items.map(i => ({ ...i, deposito: genesio.has(norm(i.sku)) ? 'genesio' : 'go' }))
+  const origen: OrigenLocal = r.origen ?? 'gomarket'
+  const celular = origen === 'gocelular'
+  const items: ItemLocal[] = r.items.map(i => ({ ...i, deposito: !celular && genesio.has(norm(i.sku)) ? 'genesio' : 'go' }))
   const deGenesio = items.filter(i => i.deposito === 'genesio').length
   const calculado: DepositoLocal = deGenesio === 0 ? 'go' : deGenesio === items.length ? 'genesio' : 'mixto'
 
@@ -105,6 +117,8 @@ function armar(
   const despachadoAt = r.tracking
     ? r.admittedAt ?? (r.groupStatus === 'in_transit' ? r.statusChangedAt : null) ?? r.deliveredAt
     : null
+  const retirado = estado === 'preparado'
+    && (['admitted', 'in_transit', 'delivered'].includes(r.groupStatus) || Boolean(r.admittedAt) || Boolean(r.deliveredAt))
   const ahora = new Date(ahoraISO).getTime()
 
   const estadoDesde =
@@ -115,7 +129,7 @@ function armar(
 
   return {
     groupId: r.groupId, orderNumber: r.orderNumber,
-    deposito: fijado?.deposito ?? calculado, estado,
+    deposito: celular ? 'go' : fijado?.deposito ?? calculado, estado, retirado, entregado: retirado && (r.groupStatus === 'delivered' || Boolean(r.deliveredAt)), origen,
     cliente: r.clienteNombre ?? '—',
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
     items,
@@ -147,25 +161,38 @@ export function enDeposito(p: PedidoLocal, d: 'go' | 'genesio'): boolean {
   return p.deposito === d || p.deposito === 'mixto'
 }
 
-/** Pedidos de la pestaña: solo a preparar o preparados; de los preparados, los de etiqueta reciente. */
-export function filtrarLocales(
-  pedidos: PedidoLocal[],
-  f: { deposito: FiltroDeposito; estado: EstadoVisible },
-  ahoraISO: string,
-): PedidoLocal[] {
-  const corte = new Date(ahoraISO).getTime() - DIAS_PREPARADO_VISIBLE * MS_DIA
+/** Pedidos de la pestaña: a preparar, o preparados que siguen en el depósito (lo que Andreani ya retiró no se muestra). */
+export function filtrarLocales(pedidos: PedidoLocal[], f: { deposito: FiltroDeposito; estado: EstadoVisible }): PedidoLocal[] {
   return pedidos.filter(p =>
     p.estado === f.estado
-    && (f.deposito === 'todos' || enDeposito(p, f.deposito))
-    && (p.estado !== 'preparado' || new Date(p.estadoDesde).getTime() >= corte))
+    && !p.retirado
+    && (f.deposito === 'todos' || enDeposito(p, f.deposito)))
 }
 
 /** Cantidades de cada chip; coinciden con lo que devuelve filtrarLocales. */
-export function contarLocales(pedidos: PedidoLocal[], ahoraISO: string): Record<FiltroDeposito, Record<EstadoVisible, number>> {
+export function contarLocales(pedidos: PedidoLocal[]): Record<FiltroDeposito, Record<EstadoVisible, number>> {
   const fila = (deposito: FiltroDeposito) => Object.fromEntries(
-    ESTADOS_VISIBLES.map(estado => [estado, filtrarLocales(pedidos, { deposito, estado }, ahoraISO).length]),
+    ESTADOS_VISIBLES.map(estado => [estado, filtrarLocales(pedidos, { deposito, estado }).length]),
   ) as Record<EstadoVisible, number>
   return { todos: fila('todos'), go: fila('go'), genesio: fila('genesio') }
+}
+
+export const DIAS_ENTREGADOS = 30
+export interface ResumenLocales { a_preparar: number; preparado: number; en_viaje: number; entregado: number }
+
+/** Las tarjetas: lo pendiente hoy, lo que está en viaje y lo entregado en los últimos 30 días. */
+export function resumenLocales(pedidos: PedidoLocal[], deposito: FiltroDeposito, ahoraISO: string): ResumenLocales {
+  const desde = new Date(ahoraISO).getTime() - DIAS_ENTREGADOS * MS_DIA
+  const r: ResumenLocales = { a_preparar: 0, preparado: 0, en_viaje: 0, entregado: 0 }
+  for (const p of pedidos) {
+    if (deposito !== 'todos' && !enDeposito(p, deposito)) continue
+    if (p.estado === 'a_preparar') r.a_preparar++
+    else if (p.estado !== 'preparado') continue
+    else if (!p.retirado) r.preparado++
+    else if (!p.entregado) r.en_viaje++
+    else if (new Date(p.entregadoAt ?? p.estadoDesde).getTime() >= desde) r.entregado++
+  }
+  return r
 }
 
 /** Texto para pegarle a Genesio: una línea por pedido. */
@@ -236,12 +263,12 @@ export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: strin
     `DEPÓSITO ${nombre} — ${cuantos(b)} a preparar${nota}`,
     '',
     `Pendientes de fechas anteriores (${b.anteriores.length})`,
-    ...tabla(['Pedido', 'Pagado', 'Días', 'Productos', 'Cliente', 'Entrega'],
-      b.anteriores.map(p => [p.orderNumber, diaMes(p.pagadoAt), String(p.diasEnEstado), p.productos, p.cliente, p.entrega])),
+    ...tabla(['Pedido', 'Origen', 'Pagado', 'Días', 'Productos', 'Cliente', 'Entrega'],
+      b.anteriores.map(p => [p.orderNumber, LABEL_ORIGEN[p.origen], diaMes(p.pagadoAt), String(p.diasEnEstado), p.productos, p.cliente, p.entrega])),
     '',
     `Preparación del día (${b.delDia.length})`,
-    ...tabla(['Pedido', 'Pagado', 'Productos', 'Cliente', 'Entrega'],
-      b.delDia.map(p => [p.orderNumber, diaMes(p.pagadoAt), p.productos, p.cliente, p.entrega])),
+    ...tabla(['Pedido', 'Origen', 'Pagado', 'Productos', 'Cliente', 'Entrega'],
+      b.delDia.map(p => [p.orderNumber, LABEL_ORIGEN[p.origen], diaMes(p.pagadoAt), p.productos, p.cliente, p.entrega])),
     '',
   ]
 
