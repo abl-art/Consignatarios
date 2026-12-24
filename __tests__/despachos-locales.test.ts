@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  armarLocales, contarLocales, enDeposito, filtrarLocales, skusGenesio, textoParaCopiar,
+  armarLocales, contarLocales, resumenLocales, enDeposito, filtrarLocales, skusGenesio, textoParaCopiar,
   type NotaCompra, type PedidoLocalRaw,
 } from '@/lib/despachos-locales'
 
@@ -187,5 +187,27 @@ describe('solo se prepara lo que el sistema de origen da por pago, liberado y si
   })
   it('GoMarket: un grupo que no está en cola de preparación no se lista para preparar', () => {
     expect(uno({ groupStatus: 'accepted' }).estado).toBe('no_listo')
+  })
+})
+
+describe('resumenLocales: las tarjetas', () => {
+  const trk = { tracking: '360001', acceptedAt: '2026-12-22T12:00:00Z' }
+  const rows = [
+    raw({ groupId: 'a' }),                                                                  // a preparar (Go)
+    raw({ groupId: 'b', ...trk, groupStatus: 'accepted' }),                                   // preparado
+    raw({ groupId: 'c', ...trk, groupStatus: 'in_transit' }),                                 // en viaje
+    raw({ groupId: 'd', ...trk, groupStatus: 'admitted', admittedAt: '2026-12-23T12:00:00Z' }), // en viaje
+    raw({ groupId: 'e', ...trk, groupStatus: 'delivered', deliveredAt: '2026-12-23T12:00:00Z' }), // entregado
+    raw({ groupId: 'f', ...trk, groupStatus: 'delivered', deliveredAt: '2026-10-01T12:00:00Z' }), // entregado hace más de 30 días
+    raw({ groupId: 'g', orderStatus: 'cancelled' }),
+    raw({ groupId: 'h', orderStatus: 'paid_on_hold', holdReleasedAt: null }),
+    raw({ groupId: 'i', ...trk, groupStatus: 'in_transit', items: [{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1 }] }),
+  ]
+  const pedidos = armarLocales(rows, new Set(['GEN-1']), new Map(), AHORA)
+  it('cuenta a preparar, preparados, en viaje y entregados de los últimos 30 días', () => {
+    expect(resumenLocales(pedidos, 'todos', AHORA)).toEqual({ a_preparar: 1, preparado: 1, en_viaje: 3, entregado: 1 })
+  })
+  it('respeta el depósito elegido', () => {
+    expect(resumenLocales(pedidos, 'genesio', AHORA)).toEqual({ a_preparar: 0, preparado: 0, en_viaje: 1, entregado: 0 })
   })
 })

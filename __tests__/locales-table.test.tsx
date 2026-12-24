@@ -25,7 +25,7 @@ const pedidos = () => armarLocales([
 ], new Set(['GEN-1']), new Map(), AHORA)
 
 const numeros = () => screen.queryAllByRole('row').slice(1).map(f => within(f).getAllByRole('cell')[0].textContent)
-const mostrar = () => render(<LocalesTable pedidos={pedidos()} error={null} />)
+const mostrar = () => render(<LocalesTable pedidos={pedidos()} error={null} ahoraISO={AHORA} />)
 
 afterEach(cleanup)
 
@@ -74,7 +74,7 @@ describe('LocalesTable', () => {
     expect(texto).not.toContain('GM-GO ·')
   })
   it('si GoMarket no respondió muestra el aviso y no una lista vacía', () => {
-    render(<LocalesTable pedidos={[]} error="No se pudieron leer los pedidos locales de GoMarket." />)
+    render(<LocalesTable pedidos={[]} error="No se pudieron leer los pedidos locales de GoMarket." ahoraISO={AHORA} />)
     expect(screen.getByText(/No se pudieron leer los pedidos locales/)).toBeTruthy()
     expect(screen.queryByText(/Sin pedidos/)).toBeNull()
   })
@@ -82,9 +82,19 @@ describe('LocalesTable', () => {
     render(<LocalesTable pedidos={armarLocales([
       raw({ groupId: 'c', orderNumber: 'SO-1', origen: 'gocelular', orderStatus: 'paid', items: [{ sku: null, titulo: 'Moto G15', cantidad: 1 }] }),
       raw({ groupId: 'b', orderNumber: 'GM-GO', items: [{ sku: 'GO-1', titulo: 'Parlante', cantidad: 1 }] }),
-    ], new Set(), new Map(), AHORA)} error={null} />)
+    ], new Set(), new Map(), AHORA)} error={null} ahoraISO={AHORA} />)
     const fila = (n: string) => screen.getAllByRole('row').find(f => within(f).queryByText(n))!
     expect(within(fila('SO-1')).getByText('GOcelular')).toBeTruthy()
     expect(within(fila('GM-GO')).getByText('GoMarket')).toBeTruthy()
+  })
+  it('arriba hay tarjetas con cuántos hay a preparar, preparados, en viaje y entregados', () => {
+    render(<LocalesTable pedidos={armarLocales([
+      raw({ groupId: 'a' }),
+      raw({ groupId: 'c', tracking: '360002', acceptedAt: '2026-12-22T12:00:00Z', groupStatus: 'in_transit' }),
+      raw({ groupId: 'e', tracking: '360003', acceptedAt: '2026-12-22T12:00:00Z', groupStatus: 'delivered', deliveredAt: '2026-12-23T12:00:00Z' }),
+      raw({ groupId: 'e2', tracking: '360004', acceptedAt: '2026-12-22T12:00:00Z', groupStatus: 'delivered', deliveredAt: '2026-12-23T13:00:00Z' }),
+    ], new Set(), new Map(), AHORA)} error={null} ahoraISO={AHORA} />)
+    const tarjeta = (n: string) => within(screen.getByRole('group', { name: 'Resumen' })).getByText(n).parentElement!.textContent
+    expect([tarjeta('A preparar'), tarjeta('Preparados'), tarjeta('En viaje'), tarjeta('Entregados')].map(t => t!.match(/\d+/)![0])).toEqual(['1', '0', '1', '2'])
   })
 })

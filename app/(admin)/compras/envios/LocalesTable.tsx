@@ -8,7 +8,7 @@
 
 import { useMemo, useState } from 'react'
 import { LABEL_ORIGEN,
-  ESTADOS_VISIBLES, LABEL_DEPOSITO, LABEL_ESTADO, contarLocales, filtrarLocales, textoParaCopiar,
+  ESTADOS_VISIBLES, LABEL_DEPOSITO, LABEL_ESTADO, contarLocales, filtrarLocales, resumenLocales, textoParaCopiar,
   type EstadoVisible, type FiltroDeposito, type PedidoLocal,
 } from '@/lib/despachos-locales'
 
@@ -34,12 +34,13 @@ function detalleEstado(p: PedidoLocal): string {
   return p.estado === 'preparado' ? `Pedido preparado · etiqueta del ${fecha(p.estadoDesde)}` : `A preparar · ${hace(p.diasEnEstado)}`
 }
 
-export default function LocalesTable({ pedidos, error }: { pedidos: PedidoLocal[]; error: string | null }) {
+export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: PedidoLocal[]; error: string | null; ahoraISO: string }) {
   const [deposito, setDeposito] = useState<FiltroDeposito>('todos')
   const [estado, setEstado] = useState<EstadoVisible>('a_preparar')
   const [copiado, setCopiado] = useState(false)
 
   const conteo = useMemo(() => contarLocales(pedidos), [pedidos])
+  const resumen = useMemo(() => resumenLocales(pedidos, deposito, ahoraISO), [pedidos, deposito, ahoraISO])
   const filas = useMemo(() => filtrarLocales(pedidos, { deposito, estado }), [pedidos, deposito, estado])
 
   async function copiar() {
@@ -59,8 +60,23 @@ export default function LocalesTable({ pedidos, error }: { pedidos: PedidoLocal[
   return (
     <div className="bg-white border border-gray-200 rounded-xl p-4 md:p-6">
       <p className="text-sm text-gray-600 mb-4">
-        Ventas de GoMarket que salen del depósito local. Va a <b>Genesio</b> todo producto comprado a Genesio Hogar en una nota ya informada a GoMarket; el resto sale del depósito de <b>Go</b>.
+        Pedidos de GoMarket y órdenes de GOcelular que salen del depósito local. Va a <b>Genesio</b> todo producto comprado a Genesio Hogar en una nota ya informada a GoMarket; el resto sale del depósito de <b>Go</b>.
       </p>
+
+      <div role="group" aria-label="Resumen" className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+        {([
+          ['A preparar', resumen.a_preparar, 'sin etiqueta', 'text-amber-700'],
+          ['Preparados', resumen.preparado, 'esperan a Andreani', 'text-blue-700'],
+          ['En viaje', resumen.en_viaje, 'retirados, sin entregar', 'text-purple-700'],
+          ['Entregados', resumen.entregado, 'últimos 30 días', 'text-green-700'],
+        ] as const).map(([titulo, n, nota, color]) => (
+          <div key={titulo} className="border border-gray-200 rounded-xl px-4 py-3">
+            <p className="text-xs text-gray-500">{titulo}</p>
+            <p className={`text-2xl font-semibold tabular-nums ${color}`}>{n}</p>
+            <p className="text-[11px] text-gray-400">{nota}</p>
+          </div>
+        ))}
+      </div>
 
       <div className="flex flex-wrap items-center gap-2 mb-2">
         <span className="text-xs text-gray-500 w-16">Depósito</span>

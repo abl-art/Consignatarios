@@ -56,6 +56,8 @@ export interface PedidoLocal {
   origen: OrigenLocal
   /** Preparado que Andreani ya retiró (o entregó): sale de la pestaña y queda solo en el historial */
   retirado: boolean
+  /** Retirado y ya entregado al cliente */
+  entregado: boolean
   cliente: string; entrega: 'Domicilio' | 'Sucursal' | '—'
   items: ItemLocal[]; productos: string
   pagadoAt: string; liberadoAt: string | null
@@ -127,7 +129,7 @@ function armar(
 
   return {
     groupId: r.groupId, orderNumber: r.orderNumber,
-    deposito: celular ? 'go' : fijado?.deposito ?? calculado, estado, retirado, origen,
+    deposito: celular ? 'go' : fijado?.deposito ?? calculado, estado, retirado, entregado: retirado && (r.groupStatus === 'delivered' || Boolean(r.deliveredAt)), origen,
     cliente: r.clienteNombre ?? '—',
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
     items,
@@ -173,6 +175,24 @@ export function contarLocales(pedidos: PedidoLocal[]): Record<FiltroDeposito, Re
     ESTADOS_VISIBLES.map(estado => [estado, filtrarLocales(pedidos, { deposito, estado }).length]),
   ) as Record<EstadoVisible, number>
   return { todos: fila('todos'), go: fila('go'), genesio: fila('genesio') }
+}
+
+export const DIAS_ENTREGADOS = 30
+export interface ResumenLocales { a_preparar: number; preparado: number; en_viaje: number; entregado: number }
+
+/** Las tarjetas: lo pendiente hoy, lo que está en viaje y lo entregado en los últimos 30 días. */
+export function resumenLocales(pedidos: PedidoLocal[], deposito: FiltroDeposito, ahoraISO: string): ResumenLocales {
+  const desde = new Date(ahoraISO).getTime() - DIAS_ENTREGADOS * MS_DIA
+  const r: ResumenLocales = { a_preparar: 0, preparado: 0, en_viaje: 0, entregado: 0 }
+  for (const p of pedidos) {
+    if (deposito !== 'todos' && !enDeposito(p, deposito)) continue
+    if (p.estado === 'a_preparar') r.a_preparar++
+    else if (p.estado !== 'preparado') continue
+    else if (!p.retirado) r.preparado++
+    else if (!p.entregado) r.en_viaje++
+    else if (new Date(p.entregadoAt ?? p.estadoDesde).getTime() >= desde) r.entregado++
+  }
+  return r
 }
 
 /** Texto para pegarle a Genesio: una línea por pedido. */
