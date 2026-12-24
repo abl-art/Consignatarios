@@ -47,7 +47,7 @@ describe('armarCorte', () => {
       raw({ groupId: 'p2', orderNumber: 'GM-P2', groupStatus: 'accepted', tracking: 'T2', acceptedAt: '2026-12-22T03:00:00Z' }),
       raw({ groupId: 'p3', orderNumber: 'GM-P3', groupStatus: 'accepted', tracking: 'T3', acceptedAt: '2026-12-21T03:00:00Z' }),
     ])
-    expect(c.genesio.seLiberanHoy.map(p => p.orderNumber)).toEqual(['GM-E1'])
+    expect(c.genesio.enPlazo.map(p => p.orderNumber)).toEqual(['GM-E1'])
     expect(c.genesio.esperaVencida.map(p => p.orderNumber)).toEqual(['GM-E2'])
     expect(c.genesio.preparados).toHaveLength(2)
     expect(c.genesio.preparadosViejos.map(p => p.orderNumber)).toEqual(['GM-P3'])
@@ -97,12 +97,20 @@ describe('tareaDespachos', () => {
   })
   it('cierra con lo que se libera hoy, la espera vencida y los preparados sin retirar', () => {
     const d = tareaDespachos(completo())!.detalle
-    expect(d).toContain('Se liberan hoy: Go 0 · Genesio 1 (GM-E1 09:30)')
+    expect(d).toContain('En espera por arrepentimiento, todavía no preparar: Go 0 · Genesio 1 (GM-E1 se libera 24/12 09:30)')
     expect(d).toContain('Espera vencida sin liberar (revisar stock): Go 0 · Genesio 1 (GM-E2)')
     expect(d).toContain('Preparados que Andreani todavía no retiró: Go 0 · Genesio 2')
     expect(d).toContain('Genesio, 3 días o más (1)\nPedido | Tracking | Días | Productos\n1. GM-P3 | T3 | 3 | 1× Ventilador (GEN-1)')
     expect(d).not.toContain('GM-P2')
     expect(d).not.toContain('Go, 3 días o más')
+  })
+  it('los que siguen en espera van ordenados por cuándo se liberan, con el día', () => {
+    const d = tareaDespachos(corte([
+      raw({ groupId: 'x' }),
+      raw({ groupId: 'm', orderNumber: 'GM-MAÑANA', orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-25T03:13:00Z' }),
+      raw({ groupId: 'h', orderNumber: 'GM-HOY', orderStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-24T16:48:00Z' }),
+    ]))!.detalle
+    expect(d).toContain('(GM-HOY se libera 24/12 13:48, GM-MAÑANA se libera 25/12 00:13)')
   })
   it('las tablas del detalle se pueden mostrar en la pantalla del backlog', () => {
     const tablas = partirDetalle(tareaDespachos(completo())!.detalle).filter(b => b.tipo === 'tabla')

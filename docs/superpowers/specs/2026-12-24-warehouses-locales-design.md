@@ -126,7 +126,7 @@ Se crea con `crearTareaYAvisar` (`lib/backlog-server.ts`), prioridad `durante_di
   2. **Preparación del día**: a preparar que entran por primera vez en este corte.
   - Columnas: Pedido | Pagado | Productos | Cliente | Entrega (solo «Domicilio» o «Sucursal»; la dirección está en la etiqueta).
   - Una tabla vacía se reemplaza por «Nada».
-- **Se liberan hoy**: cantidad por depósito de pedidos en espera en plazo, con la hora en que se liberan, para que Yami sepa lo que entra durante el día (salen en el corte de mañana).
+- **En espera por arrepentimiento, todavía no preparar**: cantidad por depósito de pedidos en espera en plazo, con el día y la hora en que se liberan (a las 0 hs parte de la espera vence recién al día siguiente), para que Yami sepa lo que viene. Salen en el corte siguiente a su liberación.
 - **Espera vencida sin liberar**: lista corta por depósito, para revisar stock.
 - **Preparados que Andreani todavía no retiró**: cantidad por depósito y, pedido por pedido, los que llevan 3 días o más desde que se generó el tracking (Pedido | Tracking | Días | Productos), lo más viejo arriba, para reclamar. Los de menos de 3 días van solo en la cantidad. *(decisión mía: hoy son 93 y listarlos todos tapa lo que hay que preparar)*
 

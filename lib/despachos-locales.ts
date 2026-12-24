@@ -185,7 +185,7 @@ export interface BloqueDeposito {
   /** A preparar que entran por primera vez en este corte */
   delDia: PedidoLocal[]
   /** En espera dentro del plazo */
-  seLiberanHoy: PedidoLocal[]
+  enPlazo: PedidoLocal[]
   esperaVencida: PedidoLocal[]
   preparados: PedidoLocal[]
   /** Preparados con DIAS_LISTAR_PREPARADO o más días con tracking */
@@ -210,7 +210,7 @@ function bloque(pedidos: PedidoLocal[], d: 'go' | 'genesio', fecha: string): Blo
   return {
     anteriores: aPreparar.filter(anterior),
     delDia: aPreparar.filter(p => !anterior(p)),
-    seLiberanHoy: espera.filter(p => !p.esperaVencida),
+    enPlazo: espera.filter(p => !p.esperaVencida).sort((x, y) => new Date(x.liberaAt!).getTime() - new Date(y.liberaAt!).getTime()),
     esperaVencida: espera.filter(p => p.esperaVencida),
     preparados,
     preparadosViejos: preparados.filter(p => p.diasEnEstado >= DIAS_LISTAR_PREPARADO),
@@ -225,7 +225,7 @@ export function armarCorte(pedidos: PedidoLocal[], fecha: string): CorteArmado {
   for (const [k, b] of [['go', go], ['genesio', genesio]] as const) {
     conteo[`${k}_anteriores`] = b.anteriores.length
     conteo[`${k}_del_dia`] = b.delDia.length
-    conteo[`${k}_espera`] = b.seLiberanHoy.length
+    conteo[`${k}_espera`] = b.enPlazo.length
     conteo[`${k}_espera_vencida`] = b.esperaVencida.length
     conteo[`${k}_preparados`] = b.preparados.length
   }
@@ -284,8 +284,12 @@ export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: strin
       '',
       ...seccion('GO', c.go, ''),
       ...seccion('GENESIO', c.genesio, ' (generá la etiqueta y mandásela a Genesio)'),
-      `Se liberan hoy: Go ${c.go.seLiberanHoy.length} · Genesio ${c.genesio.seLiberanHoy.length}`
-        + entre([...c.go.seLiberanHoy, ...c.genesio.seLiberanHoy], p => `${p.orderNumber} ${hora(p.liberaAt!)}`),
+      // Con día y hora: a las 0 hs parte de la espera vence recién al día siguiente
+      `En espera por arrepentimiento, todavía no preparar: Go ${c.go.enPlazo.length} · Genesio ${c.genesio.enPlazo.length}`
+        + entre(
+          [...c.go.enPlazo, ...c.genesio.enPlazo].sort((x, y) => new Date(x.liberaAt!).getTime() - new Date(y.liberaAt!).getTime()),
+          p => `${p.orderNumber} se libera ${diaMes(p.liberaAt!)} ${hora(p.liberaAt!)}`,
+        ),
       `Espera vencida sin liberar (revisar stock): Go ${c.go.esperaVencida.length} · Genesio ${c.genesio.esperaVencida.length}`
         + entre([...c.go.esperaVencida, ...c.genesio.esperaVencida], p => p.orderNumber),
       '',
