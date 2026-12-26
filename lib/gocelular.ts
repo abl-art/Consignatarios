@@ -1,6 +1,7 @@
 import type { PedidoLocalRaw } from '@/lib/despachos-locales'
 import { unstable_cache } from 'next/cache'
 import { getPool, getGocuotasPool } from './db-pool'
+import { conReintento } from './reintento-conexion'
 import type { VentaMensualDim, PuntoMensual } from './proyeccion-ventas'
 import { CLIENT_IDS_PROPIOS, CLIENT_ID_GOMARKET, SQL_IDS_TODOS, SQL_IDS_PROPIOS, SQL_IDS_NUESTROS, SQL_SIN_GOMARKET, esTercero as esTerceroClient, CLIENTES_TODOS, sqlCondicionClientes, type FiltroClientes } from './client-ids'
 import { sqlDiaAr, sqlMesAr, sqlDesdeUtc, sqlInicioMesAr, SQL_HOY_AR, hoyArgentina } from './fecha-ar'
@@ -26,7 +27,8 @@ function cachear<A extends unknown[], R>(
   clave: string,
   segundos: number,
 ): (...args: A) => Promise<R> {
-  return unstable_cache(fn, ['gocelular', clave], { revalidate: segundos })
+  // Con reintento: si la renovación falla, unstable_cache sigue sirviendo la copia vieja
+  return unstable_cache(conReintento(fn), ['gocelular', clave], { revalidate: segundos })
 }
 
 // ---------------------------------------------------------------------------
@@ -4261,6 +4263,14 @@ export const fetchStockPropio = cachear(fetchStockPropioLive, 'stock-propio', CI
 export const fetchAddonStock = cachear(fetchAddonStockLive, 'addon-stock', CINCO_MIN)
 export const fetchStockGomarket = cachear(fetchStockGomarketLive, 'stock-gomarket', CINCO_MIN)
 export const fetchPendientesGomarket = cachear(fetchPendientesGomarketLive, 'pendientes-gomarket', CINCO_MIN)
+
+// Sin copia guardada, para /inventario/stock: unstable_cache entrega primero la
+// copia vencida y renueva después, así que un ingreso recién registrado tardaba
+// una visita más en verse (y si la renovación fallaba, no se veía nunca).
+export const fetchStockPorWarehouseVivo = conReintento(fetchStockPorWarehouseLive)
+export const fetchPendientesPickingVivo = conReintento(fetchPendientesPickingLive)
+export const fetchStockGomarketVivo = conReintento(fetchStockGomarketLive)
+export const fetchPendientesGomarketVivo = conReintento(fetchPendientesGomarketLive)
 export const fetchAsns = cachear(fetchAsnsLive, 'asns', CINCO_MIN)
 export const fetchOrdenesPreparacion = cachear(fetchOrdenesPreparacionLive, 'ordenes-preparacion', CINCO_MIN)
 

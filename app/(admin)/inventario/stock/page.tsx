@@ -1,7 +1,10 @@
 export const dynamic = 'force-dynamic'
 
 import Link from 'next/link'
-import { fetchStockPorWarehouse, fetchStockGomarket, fetchPendientesPicking, fetchPendientesGomarket } from '@/lib/gocelular'
+import {
+  fetchStockPorWarehouseVivo as fetchStockPorWarehouse, fetchStockGomarketVivo as fetchStockGomarket,
+  fetchPendientesPickingVivo as fetchPendientesPicking, fetchPendientesGomarketVivo as fetchPendientesGomarket,
+} from '@/lib/gocelular'
 import { completarDisponibilidad } from '@/lib/disponibilidad'
 import { aplicarPedidos } from '@/lib/pedidos-pendientes'
 import { getPedidos, getProductos } from '@/lib/actions/compras'
