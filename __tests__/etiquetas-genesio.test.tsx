@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
-const h = vi.hoisted(() => ({ pedidos: [] as { paso: string; nombres: string[]; asignaciones: string | null }[], textos: {} as Record<string, string> }))
+const h = vi.hoisted(() => ({ pedidos: [] as { paso: string; nombres: string[]; asignaciones: string | null }[], textos: {} as Record<string, string>, nuevos: [] as { groupId: string; orderNumber: string; tracking: string; tieneEtiqueta: boolean }[] }))
 vi.mock('@/lib/actions/despacho-etiquetas', () => ({
   estadoEtiquetas: async () => ({
     desde: '2026-12-26T03:00:00Z', superAdmin: false, error: null,
@@ -9,6 +9,7 @@ vi.mock('@/lib/actions/despacho-etiquetas', () => ({
       { groupId: 'g1', orderNumber: 'GM-1', tracking: '360000000000001', tieneEtiqueta: false },
       { groupId: 'g2', orderNumber: 'GM-2', tracking: '360000000000002', tieneEtiqueta: false },
       { groupId: 'g3', orderNumber: 'GM-3', tracking: '360000000000003', tieneEtiqueta: true },
+      ...h.nuevos,
     ],
   }),
   guardarDesdeDespacho: async () => ({ ok: true }),
@@ -20,7 +21,7 @@ import EtiquetasGenesio from '@/app/(admin)/compras/envios/EtiquetasGenesio'
 const pdf = (nombre: string) => new File(['%PDF-1.4 x'], nombre, { type: 'application/pdf' })
 
 beforeEach(() => {
-  h.pedidos = []; h.textos = {}
+  h.pedidos = []; h.textos = {}; h.nuevos = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: { body: FormData }) => {
     const paso = new URL(url, 'http://x').searchParams.get('paso')!
     const nombres = (init.body.getAll('archivos') as File[]).map(f => f.name)
@@ -38,6 +39,14 @@ describe('Etiquetas de Genesio (carga de Yami)', () => {
     render(<EtiquetasGenesio />)
     expect(await screen.findByText('2 pedidos sin etiqueta cargada')).toBeTruthy()
     expect(screen.getByText(/GM-1 \(360000000000001\) · GM-2/)).toBeTruthy()
+  })
+  it('reconoce la etiqueta de un pedido cuya etiqueta se generó después de abrir la pantalla', async () => {
+    render(<EtiquetasGenesio />)
+    await screen.findByText('2 pedidos sin etiqueta cargada')
+    h.nuevos = [{ groupId: 'g9', orderNumber: 'GM-9', tracking: '360000000000009', tieneEtiqueta: false }]
+    h.textos = { 'n.pdf': 'Envío 360000000000009' }
+    fireEvent.change(screen.getByLabelText('Subir etiquetas'), { target: { files: [pdf('n.pdf')] } })
+    expect(await screen.findByText('1 reconocida de 1 archivo')).toBeTruthy()
   })
   it('asigna sola la etiqueta reconocida, deja elegir a mano la que no, y publica las dos', async () => {
     h.textos = { 'a.pdf': 'Envío 360000000000001', 'b.pdf': 'sin número' }
