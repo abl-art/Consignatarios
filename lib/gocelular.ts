@@ -26,9 +26,10 @@ function cachear<A extends unknown[], R>(
   fn: (...args: A) => Promise<R>,
   clave: string,
   segundos: number,
+  tags?: string[],
 ): (...args: A) => Promise<R> {
   // Con reintento: si la renovación falla, unstable_cache sigue sirviendo la copia vieja
-  return unstable_cache(conReintento(fn), ['gocelular', clave], { revalidate: segundos })
+  return unstable_cache(conReintento(fn), ['gocelular', clave], { revalidate: segundos, ...(tags && { tags }) })
 }
 
 // ---------------------------------------------------------------------------
@@ -3754,7 +3755,9 @@ export async function fetchPedidosLocalesRawVivo(): Promise<PedidoLocalRaw[]> {
 }
 
 /** La misma consulta, cacheada 5 min, para la pestaña Warehouses locales. */
-export const fetchPedidosLocalesRaw = cachear(fetchPedidosLocalesRawVivo, 'pedidos-locales', CINCO_MIN)
+/** Etiqueta de la copia guardada: quien cambia algo que la pestaña muestra la descarta con revalidateTag */
+export const TAG_PEDIDOS_LOCALES = 'pedidos-locales'
+export const fetchPedidosLocalesRaw = cachear(fetchPedidosLocalesRawVivo, 'pedidos-locales', CINCO_MIN, [TAG_PEDIDOS_LOCALES])
 
 /**
  * Precio y tachado publicados en GOmarket por SKU (commerce_listing_skus, EN

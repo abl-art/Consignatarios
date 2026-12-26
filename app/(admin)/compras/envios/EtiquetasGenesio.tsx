@@ -5,6 +5,7 @@
 // juntos, se asignan solos por el tracking y quedan a la vista de Genesio.
 // También: fecha de arranque del portal y cuentas de los operadores.
 
+import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useState } from 'react'
 import JSZip from 'jszip'
 import { asignarEtiquetas, type CandidatoEtiqueta, type EtiquetaAsignada } from '@/lib/despacho-genesio'
@@ -78,6 +79,7 @@ export default function EtiquetasGenesio() {
   const [usuarios, setUsuarios] = useState<UsuarioDespacho[] | null>(null)
   const [nuevo, setNuevo] = useState({ email: '', nombre: '' })
 
+  const router = useRouter()
   const cargar = useCallback(async () => {
     const e = await estadoEtiquetas()
     setEstado(e)
@@ -141,6 +143,8 @@ export default function EtiquetasGenesio() {
       setAnalisis(null)
       setMensaje({ tipo: rechazadas.length || sinApartar.length ? 'error' : 'ok', texto: `${guardadas} etiqueta${guardadas === 1 ? '' : 's'} publicada${guardadas === 1 ? '' : 's'} en el portal de Genesio.${rechazadas.length ? ` ${rechazadas.length} no se guardaron porque el pedido ya no espera etiqueta.` : ''}${sinApartar.length ? ` No se publicó la de ${sinApartar.join(', ')}: Genesio ya lo había preparado con la etiqueta anterior y todavía no confirmó que apartó ese paquete. Pediles que toquen «Ya lo aparté» y volvé a subirla.` : ''}` })
       await cargar()
+      // Vuelve a pedir la lista de abajo: los pedidos publicados pasan a «En preparación» sin recargar
+      router.refresh()
     } catch (e) {
       setMensaje({ tipo: 'error', texto: e instanceof Error ? e.message : 'No se pudieron guardar las etiquetas.' })
     } finally { setTrabajando(null) }

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { revalidateTag } from 'next/cache'
 import { getUsuarioActual, requierePermiso } from '@/lib/permisos-server'
 import { leerTextoPdf, esPdf } from '@/lib/pdf-texto'
 import { registrarEtiquetas } from '@/lib/actions/despacho-genesio'
@@ -44,7 +45,11 @@ export async function POST(request: Request) {
       .map(l => ({ groupId: asignaciones[l.nombre], pdf: Buffer.from(l.contenido) }))
     if (items.length === 0) return NextResponse.json({ error: 'Ningún PDF válido para guardar' }, { status: 400 })
     const r = await registrarEtiquetas(items, { id: usuario.userId, nombre: usuario.email })
-    return 'error' in r ? NextResponse.json({ error: r.error }, { status: 409 }) : NextResponse.json(r)
+    if ('error' in r) return NextResponse.json({ error: r.error }, { status: 409 })
+    // Warehouses locales guarda 5 min la lectura de GoMarket: se descarta para que el pedido pase ya a «En preparación»
+    // ('pedidos-locales' = TAG_PEDIDOS_LOCALES de lib/gocelular, que no se importa acá para no arrastrar el cliente de la réplica)
+    if (r.guardadas > 0) revalidateTag('pedidos-locales')
+    return NextResponse.json(r)
   }
 
   return NextResponse.json({ error: 'Paso desconocido' }, { status: 400 })
