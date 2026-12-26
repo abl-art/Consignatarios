@@ -11,7 +11,7 @@ import { guardarEtiqueta, obtenerEtiqueta, rutaEtiqueta } from '@/lib/etiqueta-l
 import type { PedidoLocal } from '@/lib/despachos-locales'
 import {
   MINUTOS_DESHACER, PROVEEDOR_GENESIO, armarPortal, cambiosDeSincronizacion, candidatosEtiqueta, diaHabilDe, tableroDeposito,
-  type CandidatoEtiqueta, type DatosPortal, type FilaPreparacion, type TableroDeposito,
+  type CandidatoEtiqueta, type DatosPortal, type FilaPreparacion, type TableroDeposito, claveProducto,
 } from '@/lib/despacho-genesio'
 
 type Admin = ReturnType<typeof createAdminClient>
@@ -217,11 +217,14 @@ export async function descargarEtiqueta(groupId: string, quien: Quien, ahora: Da
 }
 
 /** Las etiquetas de todo lo que está para preparar, con una sola lectura de GoMarket. Las marca como impresas. */
-export async function descargarPendientes(quien: Quien, ahora: Date = new Date()): Promise<{ etiquetas: { orderNumber: string; tracking: string; pdf: Buffer }[] } | { error: string }> {
+export async function descargarPendientes(quien: Quien, ahora: Date = new Date(), sku?: string): Promise<{ etiquetas: { orderNumber: string; tracking: string; pdf: Buffer }[] } | { error: string }> {
   const admin = createAdminClient()
   let pedidos: PedidoLocal[]
   try { pedidos = await getLocalesVivo(ahora) } catch { return { error: SIN_GOMARKET } }
-  const pendientes = (await leerFilas(admin)).filter(f => vigente(f, pedidos) && !f.preparado_at && !f.sin_stock_at)
+  // Con `sku`, solo los pedidos que llevan ese producto
+  const clave = sku?.trim().toUpperCase()
+  const lleva = (groupId: string) => !clave || Boolean(pedidos.find(p => p.groupId === groupId)?.items.some(i => claveProducto(i) === clave))
+  const pendientes = (await leerFilas(admin)).filter(f => vigente(f, pedidos) && !f.preparado_at && !f.sin_stock_at && lleva(f.group_id))
   const etiquetas: { orderNumber: string; tracking: string; pdf: Buffer }[] = []
   for (const f of pendientes) {
     const r = await obtenerEtiqueta(f.etiqueta_path)

@@ -35,6 +35,25 @@ beforeEach(() => { h.llamadas = []; h.respuesta = { ok: true }; h.refrescos = 0 
 afterEach(cleanup)
 
 describe('portal de Genesio: para preparar', () => {
+  it('filtra por producto para preparar juntos los pedidos del mismo SKU', () => {
+    const ven = [{ titulo: 'Ventilador', sku: 'VEN-1', cantidad: 1 }]
+    const pla = [{ titulo: 'Plancha', sku: 'PLA-1', cantidad: 2 }]
+    mostrar(datos({ paraPreparar: [pedido({ groupId: 'a', orderNumber: 'GM-A', items: ven }), pedido({ groupId: 'b', orderNumber: 'GM-B', items: pla, unidades: 2 }), pedido({ groupId: 'c', orderNumber: 'GM-C', items: ven })] }))
+    const filtro = screen.getByRole('group', { name: 'Filtrar por producto' })
+    expect(within(filtro).getByRole('button', { name: /Todos.*3 pedidos/ })).toBeTruthy()
+    const boton = within(filtro).getByRole('button', { name: /VEN-1.*Ventilador.*2 pedidos/ })
+    expect(within(filtro).getByRole('button', { name: /PLA-1.*Plancha.*1 pedido.*2 unidades/ })).toBeTruthy()
+    fireEvent.click(boton)
+    expect(screen.getAllByRole('article').map(a => a.textContent!.match(/GM-\w/)![0])).toEqual(['GM-A', 'GM-C'])
+    expect(screen.getByRole('link', { name: 'Descargar las 2 etiquetas de este producto' }).getAttribute('href')).toBe('/api/despacho/etiquetas?sku=VEN-1')
+    fireEvent.click(within(filtro).getByRole('button', { name: /Todos/ }))
+    expect(screen.getAllByRole('article')).toHaveLength(3)
+    expect(screen.getByRole('link', { name: 'Descargar todas las etiquetas' }).getAttribute('href')).toBe('/api/despacho/etiquetas')
+  })
+  it('con un solo producto no muestra el filtro', () => {
+    mostrar(datos({ paraPreparar: [pedido(), pedido({ groupId: 'g2', orderNumber: 'GM-2' })] }))
+    expect(screen.queryByRole('group', { name: 'Filtrar por producto' })).toBeNull()
+  })
   it('muestra el pedido con producto, cantidad, cliente y el link para imprimir la etiqueta', () => {
     mostrar(datos({ paraPreparar: [pedido()] }))
     const t = tarjeta('GM-1')

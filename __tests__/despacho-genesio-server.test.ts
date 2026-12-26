@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   replicaCaida: false,
   tareas: [] as { titulo: string; detalle: string; prioridad: string }[],
   tareaError: null as string | null,
+  genesio: ['GEN-1'] as string[],
 }))
 const PK: Record<string, string> = { despachos_preparacion: 'group_id', despachos_preparacion_eventos: 'id', flujo_config: 'key' }
 
@@ -62,7 +63,7 @@ vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => ({ from: (t: s
 vi.mock('@/lib/actions/despachos-locales', () => ({
   getLocalesVivo: async (ahora: Date) => {
     if (h.replicaCaida) throw new Error('réplica caída')
-    return armarLocales(h.rows as PedidoLocalRaw[], new Set(['GEN-1']), new Map(), ahora.toISOString())
+    return armarLocales(h.rows as PedidoLocalRaw[], new Set(h.genesio), new Map(), ahora.toISOString())
   },
 }))
 vi.mock('@/lib/backlog-server', () => ({
@@ -98,7 +99,7 @@ const listo = async () => { await cargar(); await descargarEtiqueta('g1', MARCOS
 
 beforeEach(() => {
   h.tablas = { despachos_preparacion: [], despachos_preparacion_eventos: [], flujo_config: [{ key: 'despacho_genesio_desde', value: '2026-12-26T03:00:00Z' }] }
-  h.archivos = {}; h.rows = [raw()]; h.replicaCaida = false; h.tareas = []; h.tareaError = null
+  h.archivos = {}; h.rows = [raw()]; h.replicaCaida = false; h.tareas = []; h.tareaError = null; h.genesio = ['GEN-1']
 })
 
 describe('etiquetas', () => {
@@ -148,6 +149,17 @@ describe('descargar todas las etiquetas', () => {
     const r = await descargarPendientes(MARCOS, AHORA)
     expect('etiquetas' in r && r.etiquetas.map(e => e.orderNumber)).toEqual(['GM-1'])
     expect(fila('g1').etiqueta_impresa_at).toBe(AHORA.toISOString())
+  })
+})
+
+describe('descargar las etiquetas de un producto', () => {
+  it('con un SKU trae solo los pedidos que lo llevan', async () => {
+    h.rows = [raw(), raw({ groupId: 'g2', orderNumber: 'GM-2', tracking: '360000000000002', items: [{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1 }, { sku: 'GEN-2', titulo: 'Plancha', cantidad: 1 }] })]
+    h.genesio = ['GEN-1', 'GEN-2']
+    await cargar(['g1', 'g2'])
+    const r = await descargarPendientes(MARCOS, AHORA, 'gen-2')
+    expect('etiquetas' in r && r.etiquetas.map(e => e.orderNumber)).toEqual(['GM-2'])
+    expect(fila('g1').etiqueta_impresa_at ?? null).toBeNull()
   })
 })
 

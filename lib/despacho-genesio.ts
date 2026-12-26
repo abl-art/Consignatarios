@@ -301,3 +301,25 @@ export function tableroDeposito(filas: FilaPreparacion[], ahoraISO: string): Tab
     medianaHorasSemana: mediana,
   }
 }
+
+// --- Productos --------------------------------------------------------------
+
+export interface ProductoPortal { clave: string; sku: string | null; titulo: string; pedidos: number; unidades: number; grupos: string[] }
+
+/** Clave de un producto para agruparlo: su SKU o, si no tiene, la descripción. */
+export const claveProducto = (i: { sku: string | null; titulo: string }) => (i.sku ?? i.titulo).trim().toUpperCase()
+
+/** Productos de una lista de pedidos, para preparar juntos los del mismo SKU. El de más pedidos primero. */
+export function productosPortal(pedidos: { groupId: string; items: { sku: string | null; titulo: string; cantidad: number }[] }[]): ProductoPortal[] {
+  const por = new Map<string, ProductoPortal>()
+  for (const p of pedidos) {
+    for (const i of p.items) {
+      const clave = claveProducto(i)
+      const x = por.get(clave) ?? { clave, sku: i.sku ? i.sku.trim().toUpperCase() : null, titulo: i.titulo, pedidos: 0, unidades: 0, grupos: [] }
+      x.unidades += i.cantidad
+      if (!x.grupos.includes(p.groupId)) { x.grupos.push(p.groupId); x.pedidos++ }
+      por.set(clave, x)
+    }
+  }
+  return Array.from(por.values()).sort((a, b) => b.pedidos - a.pedidos || a.titulo.localeCompare(b.titulo))
+}

@@ -8,7 +8,7 @@
 import { useEffect, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { accionAvisoVisto, accionDeshacer, accionPreparado, accionSinStock, accionYaLoTengo } from '@/lib/actions/despacho-portal'
-import type { DatosPortal, MotivoAnulado, PedidoPortal, TableroDeposito } from '@/lib/despacho-genesio'
+import { productosPortal, type DatosPortal, type MotivoAnulado, type PedidoPortal, type TableroDeposito } from '@/lib/despacho-genesio'
 
 type Pestana = 'preparar' | 'listos' | 'tablero'
 type Resultado = { ok: true } | { error: string }
@@ -56,6 +56,7 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
   const [confirmando, setConfirmando] = useState<string | null>(null)
   const [sinStock, setSinStock] = useState<{ id: string; motivo: string } | null>(null)
   const [busqueda, setBusqueda] = useState('')
+  const [producto, setProducto] = useState<string | null>(null)
 
   // La lista se pone al día sola: cada 3 minutos y al volver a la pestaña del navegador
   useEffect(() => {
@@ -88,6 +89,10 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
   )
 
   const d = datos
+  // Filtro por producto: para preparar juntos los pedidos del mismo SKU
+  const productos = productosPortal(d?.paraPreparar ?? [])
+  const elegido = productos.find(x => x.clave === producto) ?? null
+  const visibles = (d?.paraPreparar ?? []).filter(p => !elegido || elegido.grupos.includes(p.groupId))
   const coincide = (p: PedidoPortal) => {
     const q = busqueda.trim().toLowerCase()
     return !q || p.orderNumber.toLowerCase().includes(q) || p.tracking.includes(q)
@@ -151,17 +156,35 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
               <p className="text-sm text-gray-500 bg-white border border-gray-200 rounded-xl px-4 py-10 text-center">No hay pedidos para preparar en este momento.</p>
             ) : (
               <>
+                {productos.length > 1 && (
+                  <div role="group" aria-label="Filtrar por producto" className="mb-3 bg-white border border-gray-200 rounded-xl p-3">
+                    <p className="text-xs text-gray-500 mb-2">Elegí un producto para preparar juntos todos sus pedidos.</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" aria-pressed={!elegido} onClick={() => setProducto(null)}
+                        className={`px-3 py-2 text-sm rounded-lg border text-left ${!elegido ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'}`}>
+                        <span className="font-semibold">Todos</span> · {d.paraPreparar.length} pedidos
+                      </button>
+                      {productos.map(x => (
+                        <button key={x.clave} type="button" aria-pressed={elegido?.clave === x.clave} onClick={() => setProducto(x.clave)}
+                          className={`px-3 py-2 text-sm rounded-lg border text-left ${elegido?.clave === x.clave ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'}`}>
+                          {x.sku && <span className="font-mono font-semibold">{x.sku}</span>}{x.sku && ' · '}{x.titulo}
+                          <span className="block text-xs opacity-75">{x.pedidos} {x.pedidos === 1 ? 'pedido' : 'pedidos'}{x.unidades !== x.pedidos ? ` · ${x.unidades} unidades` : ''}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-center mb-3">
                   <p className="text-xs text-gray-500">El más viejo arriba. Imprimí la etiqueta, pegala en el paquete y recién ahí marcá «Preparado».</p>
-                  {!soloLectura && d.paraPreparar.length > 1 && (
-                    <a href="/api/despacho/etiquetas" onClick={() => setImpresas(new Set(d.paraPreparar.map(p => p.groupId)))}
+                  {!soloLectura && visibles.length > 1 && (
+                    <a href={elegido ? `/api/despacho/etiquetas?sku=${encodeURIComponent(elegido.clave)}` : '/api/despacho/etiquetas'} onClick={() => setImpresas(prev => new Set([...Array.from(prev), ...visibles.map(p => p.groupId)]))}
                       className="ml-auto shrink-0 px-3 py-2 text-sm font-medium rounded-lg border border-gray-300 text-gray-700 bg-white hover:bg-gray-50">
-                      Descargar todas las etiquetas
+                      {elegido ? `Descargar las ${visibles.length} etiquetas de este producto` : 'Descargar todas las etiquetas'}
                     </a>
                   )}
                 </div>
                 <div className="space-y-3">
-                  {d.paraPreparar.map(p => {
+                  {visibles.map(p => {
                     const impresa = p.impresa || impresas.has(p.groupId)
                     const trabajando = ocupado === p.groupId
                     return (
