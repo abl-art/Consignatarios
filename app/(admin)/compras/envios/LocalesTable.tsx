@@ -131,6 +131,9 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
                       : p.deposito === 'mixto' ? 'bg-purple-50 text-purple-700 border-purple-200'
                       : 'bg-blue-50 text-blue-700 border-blue-200'
                     }`}>{LABEL_DEPOSITO[p.deposito]}</span>
+                    {p.conflictoDeposito && (
+                      <span title="Un SKU de este pedido está informado en notas de los dos depósitos. No se le muestra a Genesio hasta corregir el depósito en la nota de pedido." className="ml-1 px-1.5 py-0.5 rounded-full border bg-red-50 text-red-700 border-red-200">Depósito en duda</span>
+                    )}
                   </td>
                   <td className="px-2 py-2 text-gray-700">{p.cliente}</td>
                   <td className="px-2 py-2 text-gray-600 max-w-md">

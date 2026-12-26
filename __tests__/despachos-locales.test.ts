@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   armarLocales, contarLocales, resumenLocales, enDeposito, filtrarLocales, skusGenesio, textoParaCopiar,
+  depositoLocalDe, skusEnConflicto, skusEnOtroDeposito,
   type NotaCompra, type PedidoLocalRaw,
 } from '@/lib/despachos-locales'
 
@@ -226,5 +227,52 @@ describe('GoMarket local: el pago queda «en espera» hasta que Yami genera la e
   })
   it('una orden que requiere atención no se muestra aunque haya cumplido las 15 hs', () => {
     expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-23T06:00:00Z' }).estado).toBe('no_listo')
+  })
+})
+
+describe('depósito elegido en la nota de pedido', () => {
+  const local = (over: Partial<NotaCompra> = {}) => nota({ destino: 'local', ...over })
+  it('por defecto es Genesio si el proveedor es Genesio y Go si es otro', () => {
+    expect(depositoLocalDe({ proveedorNombre: 'Genesio Hogar' })).toBe('genesio')
+    expect(depositoLocalDe({ proveedorNombre: 'Avenida Hogar' })).toBe('go')
+    expect(depositoLocalDe({ proveedorNombre: 'Genesio Hogar', depositoLocal: 'go' })).toBe('go')
+  })
+  it('una nota de otro proveedor asignada al depósito Genesio cuenta como de Genesio', () => {
+    expect([...skusGenesio([local({ proveedorNombre: 'Avenida Hogar', depositoLocal: 'genesio' })])]).toEqual(['PE-VP150'])
+  })
+  it('una nota de Genesio asignada al depósito de Go no cuenta', () => {
+    expect(skusGenesio([local({ depositoLocal: 'go' })]).size).toBe(0)
+  })
+  it('el depósito elegido solo vale si el destino es local; si no, sigue la regla del proveedor', () => {
+    expect(skusGenesio([nota({ destino: 'andreani_wh', depositoLocal: 'go' })]).has('PE-VP150')).toBe(true)
+    expect(skusGenesio([nota({ destino: 'andreani_wh', proveedorNombre: 'BGH', depositoLocal: 'genesio' })]).size).toBe(0)
+  })
+  it('hay conflicto cuando un SKU está informado con depósito explícito en los dos', () => {
+    const c = skusEnConflicto([local({ depositoLocal: 'genesio' }), local({ proveedorNombre: 'Avenida Hogar', depositoLocal: 'go' })])
+    expect([...c]).toEqual(['PE-VP150'])
+  })
+  it('una nota vieja sin el campo nunca genera conflicto', () => {
+    expect(skusEnConflicto([nota(), local({ proveedorNombre: 'Avenida Hogar', depositoLocal: 'go' })]).size).toBe(0)
+    expect(skusEnConflicto([nota({ proveedorNombre: 'Avenida Hogar' }), local({ depositoLocal: 'genesio' })]).size).toBe(0)
+  })
+  it('una nota sin informar no genera conflicto', () => {
+    expect(skusEnConflicto([local({ depositoLocal: 'genesio' }), local({ depositoLocal: 'go', gocelular: { estado: 'no_enviado' } })]).size).toBe(0)
+  })
+  it('avisa los SKU de una nota que ya están informados para el otro depósito, sin contarse a sí misma', () => {
+    const esta = local({ id: 'NP-2', depositoLocal: 'go', gocelular: { estado: 'no_enviado' }, items: [{ productoCodigo: 'pe-vp150' }, { productoCodigo: 'OTRO' }] })
+    const informada = local({ id: 'NP-1', depositoLocal: 'genesio' })
+    expect(skusEnOtroDeposito(esta, [informada, esta])).toEqual(['PE-VP150'])
+    expect(skusEnOtroDeposito({ ...esta, depositoLocal: 'genesio' }, [informada, esta])).toEqual([])
+    expect(skusEnOtroDeposito(informada, [informada])).toEqual([])
+  })
+  it('una nota que no es local de GoMarket no avisa nada', () => {
+    const informada = local({ id: 'NP-1', depositoLocal: 'genesio' })
+    expect(skusEnOtroDeposito(nota({ id: 'NP-3', destino: 'andreani_wh', depositoLocal: 'go' }), [informada])).toEqual([])
+  })
+  it('el pedido con un SKU en conflicto queda señalado; el de celulares no', () => {
+    const conf = new Set(['PE-VP150'])
+    expect(armarLocales([raw()], GEN, SIN, AHORA, conf)[0].conflictoDeposito).toBe(true)
+    expect(armarLocales([raw()], GEN, SIN, AHORA)[0].conflictoDeposito).toBe(false)
+    expect(armarLocales([raw({ origen: 'gocelular', orderStatus: 'paid' })], GEN, SIN, AHORA, conf)[0].conflictoDeposito).toBe(false)
   })
 })

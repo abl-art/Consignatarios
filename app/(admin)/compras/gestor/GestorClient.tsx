@@ -5,8 +5,10 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { formatearMoneda } from '@/lib/utils'
 import { guardarPedido, actualizarEstadoPedido, actualizarFechaPedido,
-  actualizarDestinoPedido, eliminarPedido, marcarEntregado, marcarIngresoStock, subirImeiPedido, modificarItemsPedido, subirFacturaPedido, eliminarFacturaPedido, getFacturaPedidoUrl, setCargaSimple, setItemCotejado } from '@/lib/actions/compras'
+  actualizarDestinoPedido, actualizarDepositoLocalPedido, eliminarPedido, marcarEntregado, marcarIngresoStock, subirImeiPedido, modificarItemsPedido, subirFacturaPedido, eliminarFacturaPedido, getFacturaPedidoUrl, setCargaSimple, setItemCotejado } from '@/lib/actions/compras'
 import { fechaAIso, isoAFecha, filtrarNotas } from '@/lib/notas-pedido-filtros'
+import { depositoLocalDe, skusEnOtroDeposito, type NotaCompra } from '@/lib/despachos-locales'
+import DepositoLocalSelect from './DepositoLocalSelect'
 import { enviarPedidoEmail } from '@/lib/actions/enviar-email'
 import { ingresoSinRespaldo } from '@/lib/ingreso-stock'
 import { proveedorVendeProducto, MARCAS_CELULARES } from '@/lib/compras-modelos-filtros'
@@ -31,6 +33,8 @@ interface Producto {
 
 type Destino = 'andreani_wh' | 'andreani_wh2' | 'local'
 type Plataforma = 'gocelular' | 'gomarket'
+
+type DepositoLocal = 'go' | 'genesio'
 
 const DESTINO_LABEL: Record<Destino, string> = {
   andreani_wh: 'Warehouse Andreani',
@@ -64,6 +68,7 @@ interface NotaPedido {
   fecha: string
   destino?: Destino
   plataforma?: Plataforma
+  depositoLocal?: DepositoLocal
 }
 
 type Tab = 'catalogo' | 'pedido' | 'notas' | 'confirmados'
@@ -90,6 +95,7 @@ interface PedidoGuardado {
   cotejados?: string[]
   destino?: Destino
   plataforma?: Plataforma
+  depositoLocal?: DepositoLocal
   gocelular?: {
     estado: 'no_enviado' | 'validacion_fallida' | 'error_reintentable' | 'rechazado' | 'informado'
     purchaseId?: string
@@ -149,8 +155,11 @@ export default function GestorClient({
       fecha: p.fecha,
       destino: p.destino,
       plataforma: p.plataforma,
+      depositoLocal: p.depositoLocal,
     }))
   )
+  // Depósito local cambiado en esta sesión en un pedido ya enviado
+  const [depositosEnviados, setDepositosEnviados] = useState<Record<string, DepositoLocal>>({})
   const [destinoSeleccionado, setDestinoSeleccionado] = useState<Destino>('andreani_wh')
   // cantidadesPorProv: { "prodId-provId": number }
   const [cantidadesPorProv, setCantidadesPorProv] = useState<Record<string, number>>({})
@@ -362,6 +371,8 @@ export default function GestorClient({
         fecha,
         destino: destinoSeleccionado,
         plataforma,
+        // Depósito local explícito desde que nace la nota (por defecto según el proveedor)
+        ...(plataforma === 'gomarket' && destinoSeleccionado === 'local' && { depositoLocal: depositoLocalDe({ proveedorNombre: items[0].proveedor.nombre }) }),
       }
     })
 
@@ -383,6 +394,7 @@ export default function GestorClient({
         fecha,
         destino: nota.destino,
         plataforma: nota.plataforma,
+        ...(nota.depositoLocal && { depositoLocal: nota.depositoLocal }),
       })
     }
 
@@ -644,13 +656,46 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
 
   async function cambiarDestinoNota(nota: NotaPedido, destino: Destino) {
     const anterior = nota.destino
-    setNotas(prev => prev.map(n => (n.id === nota.id ? { ...n, destino } : n)))
+    setNotas(prev => prev.map(n => (n.id === nota.id ? { ...n, destino, depositoLocal: destino === 'local' ? n.depositoLocal : undefined } : n)))
     const r = await actualizarDestinoPedido(nota.id, destino)
     if (r && 'error' in r && r.error) {
-      setNotas(prev => prev.map(n => (n.id === nota.id ? { ...n, destino: anterior } : n)))
+      setNotas(prev => prev.map(n => (n.id === nota.id ? { ...n, destino: anterior, depositoLocal: nota.depositoLocal } : n)))
       alert(r.error)
     }
   }
+
+  async function cambiarDepositoNota(nota: NotaPedido, deposito: DepositoLocal) {
+    const anterior = nota.depositoLocal
+    setNotas(prev => prev.map(n => (n.id === nota.id ? { ...n, depositoLocal: deposito } : n)))
+    const r = await actualizarDepositoLocalPedido(nota.id, deposito)
+    if (r && 'error' in r && r.error) {
+      setNotas(prev => prev.map(n => (n.id === nota.id ? { ...n, depositoLocal: anterior } : n)))
+      alert(r.error)
+    }
+  }
+
+  async function cambiarDepositoEnviado(p: PedidoGuardado, deposito: DepositoLocal) {
+    const anterior = depositosEnviados[p.id]
+    setDepositosEnviados(prev => ({ ...prev, [p.id]: deposito }))
+    const r = await actualizarDepositoLocalPedido(p.id, deposito)
+    if (r && 'error' in r && r.error) {
+      setDepositosEnviados(prev => { const s = { ...prev }; if (anterior) s[p.id] = anterior; else delete s[p.id]; return s })
+      alert(r.error)
+    }
+  }
+
+  // Todas las notas con su depósito actual, para avisar un SKU informado en los dos depósitos
+  const notasCompra: NotaCompra[] = pedidosGuardados.map(p => {
+    const viva = notas.find(n => n.id === p.id)
+    return {
+      id: p.id, proveedorNombre: p.proveedorNombre, plataforma: p.plataforma, gocelular: p.gocelular,
+      destino: viva ? viva.destino : p.destino,
+      depositoLocal: viva ? viva.depositoLocal : depositosEnviados[p.id] ?? p.depositoLocal,
+      items: p.items.map(i => ({ productoCodigo: i.productoCodigo, proveedorNombre: i.proveedorNombre })),
+    }
+  })
+  const enOtroDeposito = (n: { id: string; proveedorNombre: string; plataforma?: string; destino?: string; depositoLocal?: DepositoLocal; codigos: string[] }) =>
+    skusEnOtroDeposito({ ...n, items: n.codigos.map(productoCodigo => ({ productoCodigo })) }, notasCompra)
 
   const tabs = [
     { key: 'catalogo' as Tab, label: 'Catalogo' },
@@ -1074,6 +1119,12 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                           ) : (
                             nota.destino && <span>| Destino: {DESTINO_LABEL[nota.destino]}</span>
                           )}
+                          <DepositoLocalSelect
+                            plataforma={nota.plataforma} destino={nota.destino} depositoLocal={nota.depositoLocal}
+                            proveedorNombre={nota.proveedor.nombre}
+                            enOtroDeposito={enOtroDeposito({ id: nota.id, proveedorNombre: nota.proveedor.nombre, plataforma: nota.plataforma, destino: nota.destino, depositoLocal: nota.depositoLocal, codigos: nota.items.map(i => i.producto.codigo) })}
+                            onChange={d => cambiarDepositoNota(nota, d)}
+                          />
                         </p>
                       </div>
                       <div className="flex items-center gap-3">
@@ -1132,7 +1183,7 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                                         id: nota.id, proveedorId: nota.proveedor.id, proveedorNombre: nota.proveedor.nombre,
                                         proveedorWhatsapp: nota.proveedor.whatsapp, proveedorEmail: nota.proveedor.email,
                                         items: updated.items.map(i => ({ productoId: i.producto.id, productoNombre: i.producto.nombre, productoCodigo: i.producto.codigo, proveedorId: i.proveedor.id, proveedorNombre: i.proveedor.nombre, proveedorWhatsapp: i.proveedor.whatsapp, proveedorEmail: i.proveedor.email, precio: i.precio, plazo: i.plazo, cantidad: i.cantidad })),
-                                        estado: 'borrador', fecha: nota.fecha, destino: nota.destino, plataforma: nota.plataforma,
+                                        estado: 'borrador', fecha: nota.fecha, destino: nota.destino, plataforma: nota.plataforma, ...(nota.depositoLocal && { depositoLocal: nota.depositoLocal }),
                                       })
                                     }}
                                     className="w-16 px-2 py-1 border border-gray-300 rounded text-sm text-center"
@@ -1160,7 +1211,7 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                                         id: nota.id, proveedorId: nota.proveedor.id, proveedorNombre: nota.proveedor.nombre,
                                         proveedorWhatsapp: nota.proveedor.whatsapp, proveedorEmail: nota.proveedor.email,
                                         items: updated.map(i => ({ productoId: i.producto.id, productoNombre: i.producto.nombre, productoCodigo: i.producto.codigo, proveedorId: i.proveedor.id, proveedorNombre: i.proveedor.nombre, proveedorWhatsapp: i.proveedor.whatsapp, proveedorEmail: i.proveedor.email, precio: i.precio, plazo: i.plazo, cantidad: i.cantidad })),
-                                        estado: 'borrador', fecha: nota.fecha, destino: nota.destino, plataforma: nota.plataforma,
+                                        estado: 'borrador', fecha: nota.fecha, destino: nota.destino, plataforma: nota.plataforma, ...(nota.depositoLocal && { depositoLocal: nota.depositoLocal }),
                                       })
                                     }}
                                     className="text-xs text-red-400 hover:text-red-600"
@@ -1464,6 +1515,17 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                       {expandedPedido === p.id && (
                         <tr>
                           <td colSpan={11} className="px-6 py-4 bg-gray-50 border-b border-gray-200">
+                            {plataformaDePedidoGuardado(p) === 'gomarket' && p.destino === 'local' && (
+                              <p className="text-xs text-gray-500 flex items-center gap-1.5 flex-wrap mb-3">
+                                Destino: Local
+                                <DepositoLocalSelect
+                                  plataforma="gomarket" destino={p.destino} depositoLocal={depositosEnviados[p.id] ?? p.depositoLocal}
+                                  proveedorNombre={p.proveedorNombre}
+                                  enOtroDeposito={enOtroDeposito({ id: p.id, proveedorNombre: p.proveedorNombre, plataforma: 'gomarket', destino: p.destino, depositoLocal: depositosEnviados[p.id] ?? p.depositoLocal, codigos: p.items.map(i => i.productoCodigo) })}
+                                  onChange={d => cambiarDepositoEnviado(p, d)}
+                                />
+                              </p>
+                            )}
                             {editingPedidoId === p.id ? (
                               <>
                                 <table className="w-full text-xs">

@@ -105,6 +105,10 @@ describe('candidatos a recibir etiqueta', () => {
     const c = candidatosEtiqueta(ps, [fila()], '2026-12-26T03:00:00Z')
     expect(c).toEqual([{ groupId: 'g1', orderNumber: 'GM-1', tracking: '360000000000001', tieneEtiqueta: true }])
   })
+  it('un pedido con un SKU informado en los dos depósitos no entra al portal', () => {
+    const ps = armarLocales([raw()], GEN, new Map(), AHORA, new Set(['GEN-1']))
+    expect(candidatosEtiqueta(ps, [], '2026-12-26T03:00:00Z')).toEqual([])
+  })
   it('una etiqueta cargada para un tracking viejo no cuenta: hay que subir la nueva', () => {
     const c = candidatosEtiqueta(pedidos([raw({ tracking: '360000000000099' })]), [fila()], '2026-12-26T03:00:00Z')
     expect(c[0].tieneEtiqueta).toBe(false)

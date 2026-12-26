@@ -115,7 +115,7 @@ export function trackingsEnTexto(texto: string): string[] {
 
 /** ¿El pedido es de Genesio y tiene una etiqueta generada que todavía no retiró Andreani? */
 function esperaEnGenesio(p: PedidoLocal): p is PedidoLocal & { tracking: string } {
-  return p.origen === 'gomarket' && p.deposito === 'genesio' && p.estado === 'preparado' && !p.retirado && Boolean(p.tracking)
+  return p.origen === 'gomarket' && p.deposito === 'genesio' && !p.conflictoDeposito && p.estado === 'preparado' && !p.retirado && Boolean(p.tracking)
 }
 
 /**

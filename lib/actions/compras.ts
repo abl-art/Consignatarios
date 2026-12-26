@@ -256,6 +256,8 @@ export interface Pedido {
   cotejados?: string[]
   // andreani_wh2 = segundo depósito de Andreani para productos voluminosos (otro contrato)
   destino?: 'andreani_wh' | 'andreani_wh2' | 'local'   // default andreani_wh si falta (pedidos viejos)
+  /** Depósito local (solo GOmarket con destino local). Dato nuestro: NO viaja a GOmarket. */
+  depositoLocal?: 'go' | 'genesio'
   // A qué sistema se informa: 'gocelular' (default, pedidos viejos) o 'gomarket'
   plataforma?: 'gocelular' | 'gomarket'
   gocelular?: GocelularEstado
@@ -322,6 +324,24 @@ export async function actualizarDestinoPedido(pedidoId: string, destino: string)
   const pedido = JSON.parse(data.value) as Pedido
   if (pedido.gocelular?.estado === 'informado') return { error: 'El pedido ya fue informado: el destino no se puede cambiar' }
   pedido.destino = destino
+  // El depósito local solo tiene sentido con destino local
+  if (destino !== 'local') delete pedido.depositoLocal
+  return guardarPedido(pedido)
+}
+
+// Depósito local (Go o Genesio) de una nota local de GOmarket. Es un dato
+// nuestro: GOmarket recibe siempre destination 'local', así que se puede
+// corregir aunque la nota ya esté informada.
+export async function actualizarDepositoLocalPedido(pedidoId: string, deposito: string) {
+  if (deposito !== 'go' && deposito !== 'genesio') return { error: 'Depósito inválido' }
+  const supabase = createAdminClient()
+  const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()
+  if (!data) return { error: 'Pedido no encontrado' }
+  const pedido = JSON.parse(data.value) as Pedido
+  if (pedido.plataforma !== 'gomarket' || pedido.destino !== 'local') {
+    return { error: 'El depósito solo se elige en una nota local de GOmarket' }
+  }
+  pedido.depositoLocal = deposito
   return guardarPedido(pedido)
 }
 

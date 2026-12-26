@@ -65,6 +65,11 @@ function consulta(tabla: string) {
     not: (c: string, _op: string, v: null) => { filtros.push(f => (f[c] ?? null) !== v); return q },
     neq: (c: string, v: unknown) => { filtros.push(f => f[c] !== v); return q },
     like: () => q,
+    or: (expr: string) => {
+      const partes = expr.split(',').map(x => { const [c, , ...r] = x.split('.'); return { c, t: r.join('.').replace(/%/g, '').toLowerCase() } })
+      filtros.push(f => partes.some(({ c, t }) => String(f[c] ?? '').toLowerCase().includes(t)))
+      return q
+    },
     ilike: (c: string, patron: string) => { const t = patron.replace(/%/g, '').toLowerCase(); filtros.push(f => String(f[c] ?? '').toLowerCase().includes(t)); return q },
     order: (col: string, o?: { ascending?: boolean }) => { orden = { col, asc: o?.ascending ?? true }; return q },
     limit: (n: number) => { tope = n; return q },
@@ -91,7 +96,7 @@ vi.mock('@/lib/backlog-server', () => ({
   },
 }))
 
-import { ejecutarCorte, getHistorialLocales, getLocales, leerFijados, leerSkusGenesio } from '@/lib/actions/despachos-locales'
+import { ejecutarCorte, getHistorialLocales, getLocales, leerDepositosNotas, leerFijados, leerSkusGenesio } from '@/lib/actions/despachos-locales'
 
 const DIA1 = new Date('2026-12-24T03:00:00Z')   // 0 hs AR del 24/12
 const DIA2 = new Date('2026-12-25T03:00:00Z')
@@ -132,6 +137,16 @@ describe('lecturas', () => {
     h.tablas.arrepentimientos = [{ order_number: 'SO-ARREP', estado: 'confirmada' }]
     const r = await ejecutarCorte({ ahora: DIA1 })
     expect([r.aPreparar, h.tareas.length]).toEqual([0, 0])
+  })
+  it('leerDepositosNotas también lee las notas de otro proveedor con depósito elegido y detecta el conflicto', async () => {
+    const n = (id: string, proveedorNombre: string, depositoLocal: string) => ({
+      key: `pedido_NP-${id}`,
+      value: JSON.stringify({ id: `NP-${id}`, proveedorNombre, plataforma: 'gomarket', destino: 'local', depositoLocal, gocelular: { estado: 'informado' }, items: [{ productoCodigo: 'DOS-1' }] }),
+    })
+    h.tablas.flujo_config.push(n('a', 'Genesio Hogar', 'genesio'), n('b', 'Avenida Hogar', 'go'), { key: 'pedido_NP-c', value: JSON.stringify({ proveedorNombre: 'BGH', items: [] }) })
+    const d = await leerDepositosNotas()
+    expect([...d.genesio].sort()).toEqual(['DOS-1', 'GEN-1'])
+    expect([...d.conflicto]).toEqual(['DOS-1'])
   })
   it('leerSkusGenesio saca los SKU de las notas informadas e ignora una nota rota', async () => {
     h.tablas.flujo_config.push({ key: 'pedido_NP-rota', value: '{no es json' })

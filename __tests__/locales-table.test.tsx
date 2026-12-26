@@ -31,6 +31,14 @@ const mostrar = () => render(<LocalesTable pedidos={pedidos()} error={null} ahor
 afterEach(cleanup)
 
 describe('LocalesTable', () => {
+  it('señala el pedido cuyo SKU está informado en los dos depósitos', () => {
+    const ps = armarLocales([raw({ groupId: 'a', orderNumber: 'GM-GEN' }), raw({ groupId: 'b', orderNumber: 'GM-GO', items: [{ sku: 'GO-1', titulo: 'Parlante', cantidad: 1 }] })],
+      new Set(['GEN-1']), new Map(), AHORA, new Set(['GEN-1']))
+    render(<LocalesTable pedidos={ps} error={null} ahoraISO={AHORA} />)
+    const fila = (n: string) => screen.getAllByRole('row').find(f => f.textContent?.includes(n))!
+    expect(within(fila('GM-GEN')).getByText('Depósito en duda')).toBeTruthy()
+    expect(within(fila('GM-GO')).queryByText('Depósito en duda')).toBeNull()
+  })
   it('arranca mostrando lo que hay que preparar en los dos depósitos', () => {
     mostrar()
     expect(numeros().sort()).toEqual(['GM-GEN', 'GM-GO', 'GM-MIX'])

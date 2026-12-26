@@ -43,8 +43,12 @@ export interface PedidoLocalRaw {
 
 /** Lo que hace falta de una nota de pedido (flujo_config pedido_NP-…) */
 export interface NotaCompra {
+  id?: string
   proveedorNombre?: string
   plataforma?: string
+  destino?: string
+  /** Depósito local elegido en la nota (solo GoMarket con destino local). No viaja a GoMarket. */
+  depositoLocal?: 'go' | 'genesio'
   gocelular?: { estado?: string }
   items?: { productoCodigo?: string; proveedorNombre?: string }[]
 }
@@ -54,6 +58,8 @@ export interface ItemLocal { sku: string | null; titulo: string; cantidad: numbe
 export interface PedidoLocal {
   groupId: string; orderNumber: string
   deposito: DepositoLocal; estado: EstadoLocal
+  /** Algún SKU está informado en los dos depósitos: no se sabe de cuál sale (no entra al portal de Genesio) */
+  conflictoDeposito: boolean
   /** Negocio de origen; lo de GOcelular es siempre del depósito de Go */
   origen: OrigenLocal
   /** Preparado que Andreani ya retiró (o entregó): sale de la pestaña y queda solo en el historial */
@@ -73,20 +79,57 @@ const MS_DIA = 24 * 36e5
 const norm = (sku: string | null | undefined) => (sku ?? '').trim().toUpperCase()
 const esGenesio = (nombre: string | undefined) => /genesio/i.test(nombre ?? '')
 
+/** Depósito de una nota local: el elegido, o por defecto Genesio si el proveedor es Genesio. */
+export function depositoLocalDe(n: { depositoLocal?: 'go' | 'genesio'; proveedorNombre?: string }): 'go' | 'genesio' {
+  return n.depositoLocal ?? (esGenesio(n.proveedorNombre) ? 'genesio' : 'go')
+}
+
+const informadaGoMarket = (n: NotaCompra) => n.plataforma === 'gomarket' && n.gocelular?.estado === 'informado'
+/** Depósito elegido a mano en la nota; solo vale con destino local. */
+const explicito = (n: NotaCompra) => (n.destino === 'local' ? n.depositoLocal : undefined)
+const skusDe = (n: NotaCompra) => (n.items ?? []).map(i => norm(i.productoCodigo)).filter(Boolean)
+
 /**
- * SKU comprados a Genesio. Cuenta solo una nota ya informada a GoMarket: una
- * confirmada o enviada sin informar todavía no tiene stock del otro lado.
+ * SKU que salen del depósito de Genesio. Cuenta solo una nota ya informada a
+ * GoMarket: una confirmada o enviada sin informar todavía no tiene stock del
+ * otro lado. Manda el depósito elegido en la nota; una nota vieja sin ese dato
+ * sigue la regla del proveedor.
  */
 export function skusGenesio(notas: NotaCompra[]): Set<string> {
   const out = new Set<string>()
   for (const n of notas) {
-    if (n.plataforma !== 'gomarket' || n.gocelular?.estado !== 'informado') continue
+    if (!informadaGoMarket(n)) continue
+    const dep = explicito(n)
     for (const i of n.items ?? []) {
       const sku = norm(i.productoCodigo)
-      if (sku && esGenesio(i.proveedorNombre ?? n.proveedorNombre)) out.add(sku)
+      if (!sku) continue
+      if (dep ? dep === 'genesio' : esGenesio(i.proveedorNombre ?? n.proveedorNombre)) out.add(sku)
     }
   }
   return out
+}
+
+/**
+ * SKU informados con depósito explícito en los dos depósitos: el stock local de
+ * GoMarket es una sola bolsa por SKU, así que no se sabe de cuál sale una venta.
+ */
+export function skusEnConflicto(notas: NotaCompra[]): Set<string> {
+  const por = { go: new Set<string>(), genesio: new Set<string>() }
+  for (const n of notas) {
+    const dep = informadaGoMarket(n) ? explicito(n) : undefined
+    if (dep) for (const sku of skusDe(n)) por[dep].add(sku)
+  }
+  return new Set([...por.genesio].filter(s => por.go.has(s)))
+}
+
+/** SKU de una nota local de GoMarket que otra nota ya informó para el otro depósito. */
+export function skusEnOtroDeposito(nota: NotaCompra, notas: NotaCompra[]): string[] {
+  if (nota.plataforma !== 'gomarket' || nota.destino !== 'local') return []
+  const mio = depositoLocalDe(nota)
+  const otro = new Set(notas
+    .filter(n => n.id !== nota.id && informadaGoMarket(n) && explicito(n) && explicito(n) !== mio)
+    .flatMap(skusDe))
+  return Array.from(new Set(skusDe(nota).filter(s => otro.has(s))))
 }
 
 function estadoDe(r: PedidoLocalRaw, ahora: number): EstadoLocal {
@@ -112,6 +155,7 @@ function armar(
   genesio: Set<string>,
   fijado: { deposito: DepositoLocal; primerCorte: string | null } | undefined,
   ahoraISO: string,
+  conflicto: Set<string>,
 ): PedidoLocal {
   const origen: OrigenLocal = r.origen ?? 'gomarket'
   const celular = origen === 'gocelular'
@@ -137,7 +181,9 @@ function armar(
 
   return {
     groupId: r.groupId, orderNumber: r.orderNumber,
-    deposito: celular ? 'go' : fijado?.deposito ?? calculado, estado, retirado, entregado: retirado && (r.groupStatus === 'delivered' || Boolean(r.deliveredAt)), origen,
+    deposito: celular ? 'go' : fijado?.deposito ?? calculado,
+    conflictoDeposito: !celular && r.items.some(i => conflicto.has(norm(i.sku))),
+    estado, retirado, entregado: retirado && (r.groupStatus === 'delivered' || Boolean(r.deliveredAt)), origen,
     cliente: r.clienteNombre ?? '—',
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
     items,
@@ -158,9 +204,10 @@ export function armarLocales(
   genesio: Set<string>,
   fijados: Map<string, { deposito: DepositoLocal; primerCorte: string | null }>,
   ahoraISO: string,
+  conflicto: Set<string> = new Set(),
 ): PedidoLocal[] {
   return rows
-    .map(r => armar(r, genesio, fijados.get(r.groupId), ahoraISO))
+    .map(r => armar(r, genesio, fijados.get(r.groupId), ahoraISO, conflicto))
     .sort((a, b) => new Date(a.estadoDesde).getTime() - new Date(b.estadoDesde).getTime())
 }
 
