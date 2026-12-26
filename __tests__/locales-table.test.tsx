@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+vi.mock('@/app/(admin)/compras/envios/EtiquetasGenesio', () => ({ default: () => null }))
 import LocalesTable from '@/app/(admin)/compras/envios/LocalesTable'
 import { armarLocales, type PedidoLocalRaw } from '@/lib/despachos-locales'
 

@@ -6,6 +6,7 @@
 // (con etiqueta). Lo que todavía no se liberó no se muestra. Solo lectura.
 // Muestra el nombre del cliente: no loguear.
 
+import EtiquetasGenesio from './EtiquetasGenesio'
 import { useMemo, useState } from 'react'
 import { LABEL_ORIGEN,
   ESTADOS_VISIBLES, LABEL_DEPOSITO, LABEL_ESTADO, contarLocales, filtrarLocales, resumenLocales, textoParaCopiar,
@@ -62,6 +63,8 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
       <p className="text-sm text-gray-600 mb-4">
         Pedidos de GoMarket y órdenes de GOcelular que salen del depósito local. Va a <b>Genesio</b> todo producto comprado a Genesio Hogar en una nota ya informada a GoMarket; el resto sale del depósito de <b>Go</b>.
       </p>
+
+      <EtiquetasGenesio />
 
       <div role="group" aria-label="Resumen" className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
         {([
