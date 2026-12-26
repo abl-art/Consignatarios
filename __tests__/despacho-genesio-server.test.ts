@@ -69,7 +69,7 @@ vi.mock('@/lib/backlog-server', () => ({
 }))
 
 import {
-  deshacerPreparado, descargarEtiqueta, leerPortal, leerTablero, marcarAvisoVisto, marcarPreparado, marcarSinStock,
+  deshacerPreparado, descargarEtiqueta, descargarPendientes, leerPortal, leerTablero, marcarAvisoVisto, marcarPreparado, marcarSinStock,
   registrarEtiquetas, revertirSinStock, sincronizarPreparacion,
 } from '@/lib/actions/despacho-genesio'
 
@@ -135,6 +135,17 @@ describe('etiquetas', () => {
     await cargar()
     expect(fila()).toMatchObject({ tracking: '360000000000099', anulado_at: null, preparado_at: null, etiqueta_impresa_at: null })
     expect((await leerPortal(MARCOS, AHORA)).datos!.paraPreparar).toHaveLength(1)
+  })
+})
+
+describe('descargar todas las etiquetas', () => {
+  it('trae solo lo que está para preparar y lo deja habilitado para tildar', async () => {
+    h.rows = [raw(), raw({ groupId: 'g2', orderNumber: 'GM-2', tracking: '360000000000002' }), raw({ groupId: 'go', orderNumber: 'GM-GO', tracking: '360000000000003', items: [{ sku: 'GO-1', titulo: 'Parlante', cantidad: 1 }] })]
+    await cargar(['g1', 'g2'])
+    await descargarEtiqueta('g2', MARCOS, AHORA); await marcarPreparado('g2', MARCOS, AHORA)
+    const r = await descargarPendientes(MARCOS, AHORA)
+    expect('etiquetas' in r && r.etiquetas.map(e => e.orderNumber)).toEqual(['GM-1'])
+    expect(fila('g1').etiqueta_impresa_at).toBe(AHORA.toISOString())
   })
 })
 

@@ -208,6 +208,23 @@ export async function descargarEtiqueta(groupId: string, quien: Quien, ahora: Da
   return { pdf: r.pdf, orderNumber: t.fila.order_number }
 }
 
+/** Las etiquetas de todo lo que está para preparar, con una sola lectura de GoMarket. Las marca como impresas. */
+export async function descargarPendientes(quien: Quien, ahora: Date = new Date()): Promise<{ etiquetas: { orderNumber: string; tracking: string; pdf: Buffer }[] } | { error: string }> {
+  const admin = createAdminClient()
+  let pedidos: PedidoLocal[]
+  try { pedidos = await getLocalesVivo(ahora) } catch { return { error: SIN_GOMARKET } }
+  const pendientes = (await leerFilas(admin)).filter(f => vigente(f, pedidos) && !f.preparado_at && !f.sin_stock_at)
+  const etiquetas: { orderNumber: string; tracking: string; pdf: Buffer }[] = []
+  for (const f of pendientes) {
+    const r = await obtenerEtiqueta(f.etiqueta_path)
+    if (!r.ok) continue
+    etiquetas.push({ orderNumber: f.order_number, tracking: f.tracking, pdf: r.pdf })
+    if (!f.etiqueta_impresa_at) await admin.from('despachos_preparacion').update({ etiqueta_impresa_at: ahora.toISOString() }).eq('group_id', f.group_id).is('etiqueta_impresa_at', null)
+    await evento(admin, f.group_id, 'etiqueta_descargada', quien, { tracking: f.tracking, nota: 'todas' })
+  }
+  return etiquetas.length > 0 ? { etiquetas } : { error: 'No hay etiquetas para descargar.' }
+}
+
 // --- Acciones del operador --------------------------------------------------------
 
 export async function marcarPreparado(groupId: string, quien: Quien, ahora: Date = new Date()): Promise<Resultado> {
