@@ -1,22 +1,30 @@
 // Despachos del «Depósito local» de GoMarket, que hoy sale de dos lugares
 // físicos: el depósito de Go y el de Genesio Hogar (proveedor externo).
 // GoMarket no los distingue: acá se deduce el depósito por las compras.
-// A la vista hay solo dos estados: «a preparar» (liberado y sin etiqueta) y
-// «preparado» (ya tiene etiqueta). Lo que todavía no se liberó no se muestra.
+// El `estado` sale solo de GoMarket (a preparar = liberado y sin etiqueta;
+// preparado = ya tiene etiqueta) y es el que usan el corte diario y el
+// historial. La pestaña muestra la `etapa`, que para lo de Genesio suma su
+// portal: a preparar → en preparación (etiqueta publicada) → preparado (tilde
+// del operador) → despachado (lo ingresó Andreani). Lo sin liberar no se muestra.
 // Lógica pura: sin acceso a datos ni a "hoy".
 // Diseño: docs/superpowers/specs/2026-12-24-warehouses-locales-design.md
 
 export type DepositoLocal = 'go' | 'genesio' | 'mixto'
 /** `no_listo` (sin liberar, o con arrepentimiento sin resolver) y `cancelado` nunca se muestran */
 export type EstadoLocal = 'a_preparar' | 'preparado' | 'no_listo' | 'cancelado'
-export type EstadoVisible = 'a_preparar' | 'preparado'
+/** Lo que muestra la pestaña. `oculto`: sin liberar o cancelado */
+export type EtapaLocal = 'a_preparar' | 'en_preparacion' | 'preparado' | 'despachado' | 'entregado' | 'oculto'
+export type EstadoVisible = 'a_preparar' | 'en_preparacion' | 'preparado' | 'despachado'
+export const LABEL_ETAPA: Record<EstadoVisible, string> = {
+  a_preparar: 'A preparar', en_preparacion: 'En preparación', preparado: 'Preparado', despachado: 'Despachado',
+}
 export type FiltroDeposito = 'todos' | 'go' | 'genesio'
 
 export const LABEL_DEPOSITO: Record<DepositoLocal, string> = { go: 'Go', genesio: 'Genesio', mixto: 'Mixto' }
 export const LABEL_ESTADO: Record<EstadoLocal, string> = {
   a_preparar: 'A preparar', preparado: 'Preparado', no_listo: 'Sin liberar', cancelado: 'Cancelado',
 }
-export const ESTADOS_VISIBLES: EstadoVisible[] = ['a_preparar', 'preparado']
+export const ESTADOS_VISIBLES: EstadoVisible[] = ['a_preparar', 'en_preparacion', 'preparado', 'despachado']
 
 export interface ItemLocalRaw { sku: string | null; titulo: string; cantidad: number }
 
@@ -62,6 +70,17 @@ export interface PedidoLocal {
   conflictoDeposito: boolean
   /** Tilde del operador de Genesio en su portal (null si no lo marcó) */
   preparadoGenesioAt: string | null; preparadoGenesioPor: string | null
+  etapa: EtapaLocal
+  /** Genesio: la etiqueta ya se generó en GoMarket y falta publicarla en su portal */
+  faltaSubirEtiqueta: boolean
+  /** Genesio: cuándo se publicó la etiqueta en su portal y cuándo la bajó un operador */
+  etiquetaPortalAt: string | null; etiquetaImpresaAt: string | null
+  /** Genesio avisó que no tiene el producto (su motivo) */
+  sinStockMotivo: string | null
+  /** Genesio lo había preparado y quedó sin efecto: falta que confirmen que lo apartaron */
+  noEntregar: boolean
+  /** Andreani se lo llevó sin que Genesio lo tildara */
+  despachadoSinTildar: boolean
   /** Negocio de origen; lo de GOcelular es siempre del depósito de Go */
   origen: OrigenLocal
   /** Preparado que Andreani ya retiró (o entregó): sale de la pestaña y queda solo en el historial */
@@ -187,6 +206,8 @@ function armar(
     // Para un pedido ya registrado manda el depósito fijado
     conflictoDeposito: !celular && !fijado && r.items.some(i => conflicto.has(norm(i.sku))),
     preparadoGenesioAt: null, preparadoGenesioPor: null,
+    etapa: estado === 'a_preparar' ? 'a_preparar' : estado !== 'preparado' ? 'oculto' : !retirado ? 'preparado' : r.groupStatus === 'delivered' || r.deliveredAt ? 'entregado' : 'despachado',
+    faltaSubirEtiqueta: false, etiquetaPortalAt: null, etiquetaImpresaAt: null, sinStockMotivo: null, noEntregar: false, despachadoSinTildar: false,
     estado, retirado, entregado: retirado && (r.groupStatus === 'delivered' || Boolean(r.deliveredAt)), origen,
     cliente: r.clienteNombre ?? '—',
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
@@ -215,14 +236,43 @@ export function armarLocales(
     .sort((a, b) => new Date(a.estadoDesde).getTime() - new Date(b.estadoDesde).getTime())
 }
 
-export interface TildeGenesio { group_id: string; preparado_at: string | null; preparado_nombre: string | null }
+/** Fila del portal de Genesio (`despachos_preparacion`), con lo que necesita la pestaña. */
+export interface TildeGenesio {
+  group_id: string; preparado_at: string | null; preparado_nombre: string | null
+  tracking?: string | null; etiqueta_cargada_at?: string | null; etiqueta_impresa_at?: string | null
+  sin_stock_at?: string | null; sin_stock_motivo?: string | null; anulado_at?: string | null; aviso_visto_at?: string | null
+}
 
-/** Suma a cada pedido el tilde «preparado» que marcó el operador de Genesio en su portal. */
-export function conPreparacion(pedidos: PedidoLocal[], tildes: TildeGenesio[]): PedidoLocal[] {
-  const por = new Map(tildes.filter(t => t.preparado_at).map(t => [t.group_id, t]))
+/**
+ * Suma a cada pedido lo que pasó en el portal de Genesio. Con `desdeISO` (el
+ * arranque del portal) además calcula la etapa de lo de Genesio: sin la
+ * etiqueta publicada sigue «a preparar», publicada pasa a «en preparación» y
+ * con el tilde del operador a «preparado». Lo que tiene etiqueta anterior al
+ * arranque no pasó por el portal y queda como antes.
+ */
+export function conPreparacion(pedidos: PedidoLocal[], filas: TildeGenesio[], desdeISO: string | null = null): PedidoLocal[] {
+  const por = new Map(filas.map(f => [f.group_id, f]))
+  const desde = desdeISO ? new Date(desdeISO).getTime() : null
   return pedidos.map(p => {
-    const t = por.get(p.groupId)
-    return t ? { ...p, preparadoGenesioAt: t.preparado_at, preparadoGenesioPor: t.preparado_nombre } : p
+    const f = por.get(p.groupId)
+    // Vale la fila sin anular y de la etiqueta actual (si la fila trae tracking)
+    const vigente = f && !f.anulado_at && (f.tracking == null || f.tracking === p.tracking) ? f : null
+    const out: PedidoLocal = {
+      ...p,
+      preparadoGenesioAt: vigente?.preparado_at ?? null,
+      preparadoGenesioPor: vigente?.preparado_at ? vigente.preparado_nombre : null,
+      noEntregar: Boolean(f?.anulado_at && f.preparado_at && !f.aviso_visto_at),
+    }
+    const delPortal = desde !== null && p.origen === 'gomarket' && p.deposito === 'genesio' && p.estado === 'preparado'
+      && p.trackingAt !== null && new Date(p.trackingAt).getTime() >= desde
+    if (!delPortal) return out
+    out.etiquetaPortalAt = vigente?.etiqueta_cargada_at ?? null
+    out.etiquetaImpresaAt = vigente?.etiqueta_impresa_at ?? null
+    out.sinStockMotivo = vigente?.sin_stock_at ? vigente.sin_stock_motivo ?? 'sin motivo' : null
+    if (p.retirado) { out.despachadoSinTildar = !vigente?.preparado_at; return out }
+    out.faltaSubirEtiqueta = !vigente
+    out.etapa = !vigente ? 'a_preparar' : vigente.preparado_at ? 'preparado' : 'en_preparacion'
+    return out
   })
 }
 
@@ -231,11 +281,10 @@ export function enDeposito(p: PedidoLocal, d: 'go' | 'genesio'): boolean {
   return p.deposito === d || p.deposito === 'mixto'
 }
 
-/** Pedidos de la pestaña: a preparar, o preparados que siguen en el depósito (lo que Andreani ya retiró no se muestra). */
+/** Pedidos de la pestaña en una etapa (lo entregado solo se cuenta en las tarjetas). */
 export function filtrarLocales(pedidos: PedidoLocal[], f: { deposito: FiltroDeposito; estado: EstadoVisible }): PedidoLocal[] {
   return pedidos.filter(p =>
-    p.estado === f.estado
-    && !p.retirado
+    p.etapa === f.estado
     && (f.deposito === 'todos' || enDeposito(p, f.deposito)))
 }
 
@@ -248,18 +297,16 @@ export function contarLocales(pedidos: PedidoLocal[]): Record<FiltroDeposito, Re
 }
 
 export const DIAS_ENTREGADOS = 30
-export interface ResumenLocales { a_preparar: number; preparado: number; /** De los preparados, los que Genesio ya tildó */ preparado_genesio: number; en_viaje: number; entregado: number }
+export interface ResumenLocales { a_preparar: number; en_preparacion: number; preparado: number; despachado: number; entregado: number }
 
 /** Las tarjetas: lo pendiente hoy, lo que está en viaje y lo entregado en los últimos 30 días. */
 export function resumenLocales(pedidos: PedidoLocal[], deposito: FiltroDeposito, ahoraISO: string): ResumenLocales {
   const desde = new Date(ahoraISO).getTime() - DIAS_ENTREGADOS * MS_DIA
-  const r: ResumenLocales = { a_preparar: 0, preparado: 0, preparado_genesio: 0, en_viaje: 0, entregado: 0 }
+  const r: ResumenLocales = { a_preparar: 0, en_preparacion: 0, preparado: 0, despachado: 0, entregado: 0 }
   for (const p of pedidos) {
     if (deposito !== 'todos' && !enDeposito(p, deposito)) continue
-    if (p.estado === 'a_preparar') r.a_preparar++
-    else if (p.estado !== 'preparado') continue
-    else if (!p.retirado) { r.preparado++; if (p.preparadoGenesioAt) r.preparado_genesio++ }
-    else if (!p.entregado) r.en_viaje++
+    if (p.etapa === 'oculto') continue
+    if (p.etapa !== 'entregado') r[p.etapa]++
     else if (new Date(p.entregadoAt ?? p.estadoDesde).getTime() >= desde) r.entregado++
   }
   return r
