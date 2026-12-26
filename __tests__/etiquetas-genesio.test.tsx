@@ -14,6 +14,8 @@ vi.mock('@/lib/actions/despacho-etiquetas', () => ({
   }),
   guardarDesdeDespacho: async () => ({ ok: true }),
 }))
+const refrescar = vi.hoisted(() => vi.fn())
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refrescar }) }))
 vi.mock('@/lib/actions/despacho-usuarios', () => ({ listarUsuariosDespacho: async () => ({ usuarios: [] }), invitarUsuarioDespacho: async () => ({ ok: true }), bajaUsuarioDespacho: async () => ({ ok: true }) }))
 
 import EtiquetasGenesio from '@/app/(admin)/compras/envios/EtiquetasGenesio'
@@ -61,6 +63,8 @@ describe('Etiquetas de Genesio (carga de Yami)', () => {
     const guardado = h.pedidos.find(p => p.paso === 'guardar')!
     expect(JSON.parse(guardado.asignaciones!)).toEqual({ 'a.pdf': 'g1', 'b.pdf': 'g2' })
     expect(await screen.findByText(/2 etiquetas publicadas en el portal de Genesio/)).toBeTruthy()
+    // La lista de abajo se vuelve a pedir sola: los pedidos pasan a «En preparación» sin recargar
+    expect(refrescar).toHaveBeenCalled()
   })
   it('una etiqueta de un pedido que ya tenía PDF no se pisa salvo que se elija reemplazarla', async () => {
     h.textos = { 'c.pdf': '360000000000003' }
