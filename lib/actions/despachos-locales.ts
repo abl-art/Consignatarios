@@ -78,6 +78,14 @@ export async function getLocales(ahora: Date = new Date()): Promise<{ pedidos: P
   }
 }
 
+/** Pedidos locales leídos EN VIVO (sin caché). Lanza si GoMarket no responde: lo usa el portal de Genesio antes de escribir. */
+export async function getLocalesVivo(ahora: Date = new Date()): Promise<PedidoLocal[]> {
+  const admin = createAdminClient()
+  const rows = await sinArrepentidos(await fetchPedidosLocalesRawVivo(), admin)
+  const [genesio, fijados] = await Promise.all([leerSkusGenesio(admin), leerFijados(admin)])
+  return armarLocales(rows, genesio, fijados, ahora.toISOString())
+}
+
 export interface ResultadoCorte {
   fecha: string
   aPreparar: number
