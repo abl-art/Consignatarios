@@ -3690,6 +3690,7 @@ export async function fetchPedidosLocalesRawVivo(): Promise<PedidoLocalRaw[]> {
     const { rows } = await client.query<Omit<PedidoLocalRaw, 'items'> & { items: { sku: string | null; titulo: string; cantidad: number | string }[] | null }>(
       `SELECT g.id::text AS "groupId", o.order_number AS "orderNumber",
               o.status::text AS "orderStatus", o.attention_previous_status::text AS "attentionPreviousStatus",
+              o.attention_reason AS "attentionReason",
               g.status::text AS "groupStatus",
               o.customer_name AS "clienteNombre", o.delivery_type::text AS "deliveryType",
               o.paid_at::text AS "paidAt", o.hold_released_at::text AS "holdReleasedAt", o.hold_until::text AS "holdUntil",
