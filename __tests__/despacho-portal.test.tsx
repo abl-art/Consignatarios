@@ -35,24 +35,42 @@ beforeEach(() => { h.llamadas = []; h.respuesta = { ok: true }; h.refrescos = 0 
 afterEach(cleanup)
 
 describe('portal de Genesio: para preparar', () => {
-  it('filtra por producto para preparar juntos los pedidos del mismo SKU', () => {
+  it('filtra por producto con un desplegable que tiene buscador', () => {
     const ven = [{ titulo: 'Ventilador', sku: 'VEN-1', cantidad: 1 }]
     const pla = [{ titulo: 'Plancha', sku: 'PLA-1', cantidad: 2 }]
     mostrar(datos({ paraPreparar: [pedido({ groupId: 'a', orderNumber: 'GM-A', items: ven }), pedido({ groupId: 'b', orderNumber: 'GM-B', items: pla, unidades: 2 }), pedido({ groupId: 'c', orderNumber: 'GM-C', items: ven })] }))
-    const filtro = screen.getByRole('group', { name: 'Filtrar por producto' })
-    expect(within(filtro).getByRole('button', { name: /Todos.*3 pedidos/ })).toBeTruthy()
-    const boton = within(filtro).getByRole('button', { name: /VEN-1.*Ventilador.*2 pedidos/ })
-    expect(within(filtro).getByRole('button', { name: /PLA-1.*Plancha.*1 pedido.*2 unidades/ })).toBeTruthy()
-    fireEvent.click(boton)
+    const abrir = screen.getByRole('button', { name: /Producto.*Todos.*3 pedidos/ })
+    expect(screen.queryByRole('listbox')).toBeNull()   // cerrado: no ocupa lugar aunque haya cien productos
+    fireEvent.click(abrir)
+    const lista = screen.getByRole('listbox', { name: 'Productos' })
+    expect(within(lista).getAllByRole('option').map(o => o.textContent)).toEqual([
+      expect.stringMatching(/Todos.*3 pedidos/), expect.stringMatching(/VEN-1.*Ventilador.*2 pedidos/), expect.stringMatching(/PLA-1.*Plancha.*1 pedido.*2 unidades/),
+    ])
+    // El buscador acota por SKU o por descripción
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Buscar producto' }), { target: { value: 'planc' } })
+    expect(within(lista).getAllByRole('option').map(o => o.textContent)).toEqual([expect.stringMatching(/PLA-1/)])
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Buscar producto' }), { target: { value: 'ven-1' } })
+    fireEvent.click(within(lista).getByRole('option', { name: /VEN-1/ }))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(screen.getByRole('button', { name: /Producto.*VEN-1.*Ventilador/ })).toBeTruthy()
     expect(screen.getAllByRole('article').map(a => a.textContent!.match(/GM-\w/)![0])).toEqual(['GM-A', 'GM-C'])
     expect(screen.getByRole('link', { name: 'Descargar las 2 etiquetas de este producto' }).getAttribute('href')).toBe('/api/despacho/etiquetas?sku=VEN-1')
-    fireEvent.click(within(filtro).getByRole('button', { name: /Todos/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar el filtro de producto' }))
     expect(screen.getAllByRole('article')).toHaveLength(3)
     expect(screen.getByRole('link', { name: 'Descargar todas las etiquetas' }).getAttribute('href')).toBe('/api/despacho/etiquetas')
   })
+  it('si la búsqueda no encuentra nada lo dice, y Escape cierra el desplegable', () => {
+    mostrar(datos({ paraPreparar: [pedido({ groupId: 'a', items: [{ titulo: 'Ventilador', sku: 'VEN-1', cantidad: 1 }] }), pedido({ groupId: 'b', orderNumber: 'GM-B', items: [{ titulo: 'Plancha', sku: 'PLA-1', cantidad: 1 }] })] }))
+    fireEvent.click(screen.getByRole('button', { name: /Producto/ }))
+    const buscador = screen.getByRole('searchbox', { name: 'Buscar producto' })
+    fireEvent.change(buscador, { target: { value: 'heladera' } })
+    expect(screen.getByText('Ningún producto coincide con «heladera».')).toBeTruthy()
+    fireEvent.keyDown(buscador, { key: 'Escape' })
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
   it('con un solo producto no muestra el filtro', () => {
     mostrar(datos({ paraPreparar: [pedido(), pedido({ groupId: 'g2', orderNumber: 'GM-2' })] }))
-    expect(screen.queryByRole('group', { name: 'Filtrar por producto' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Producto/ })).toBeNull()
   })
   it('muestra el pedido con producto, cantidad, cliente y el link para imprimir la etiqueta', () => {
     mostrar(datos({ paraPreparar: [pedido()] }))
