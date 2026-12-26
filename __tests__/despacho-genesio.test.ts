@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  armarPortal, asignarEtiquetas, cambiosDeSincronizacion, candidatosEtiqueta, diaHabilDe, horasHabilesEntre,
+  armarPortal, asignarEtiquetas, productosPortal, cambiosDeSincronizacion, candidatosEtiqueta, diaHabilDe, horasHabilesEntre,
   tableroDeposito, trackingsEnTexto, type FilaPreparacion,
 } from '@/lib/despacho-genesio'
 import { armarLocales, type PedidoLocalRaw } from '@/lib/despachos-locales'
@@ -214,5 +214,23 @@ describe('tableroDeposito', () => {
   it('sin datos no divide por cero', () => {
     const v = tableroDeposito([], AHORA)
     expect([v.enElDia.semana.pct, v.medianaHorasSemana, v.hoy.recibidos]).toEqual([null, null, 0])
+  })
+})
+
+describe('productos para preparar juntos', () => {
+  const it1 = (sku: string | null, titulo: string, cantidad = 1) => ({ sku, titulo, cantidad })
+  const ped = (groupId: string, items: ReturnType<typeof it1>[]) => ({ groupId, items })
+  it('agrupa por SKU con su descripción, pedidos y unidades; el que más pedidos tiene va primero', () => {
+    const r = productosPortal([
+      ped('a', [it1('VEN-1', 'Ventilador')]), ped('b', [it1('ven-1 ', 'Ventilador', 2)]),
+      ped('c', [it1('PLA-1', 'Plancha')]), ped('d', [it1('VEN-1', 'Ventilador'), it1('PLA-1', 'Plancha')]),
+    ])
+    expect(r).toEqual([
+      { clave: 'VEN-1', sku: 'VEN-1', titulo: 'Ventilador', pedidos: 3, unidades: 4, grupos: ['a', 'b', 'd'] },
+      { clave: 'PLA-1', sku: 'PLA-1', titulo: 'Plancha', pedidos: 2, unidades: 2, grupos: ['c', 'd'] },
+    ])
+  })
+  it('un producto sin SKU se agrupa por su descripción', () => {
+    expect(productosPortal([ped('a', [it1(null, 'Reposera')])])[0]).toMatchObject({ clave: 'REPOSERA', sku: null, titulo: 'Reposera', pedidos: 1 })
   })
 })
