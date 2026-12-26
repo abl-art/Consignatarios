@@ -60,6 +60,8 @@ export interface PedidoLocal {
   deposito: DepositoLocal; estado: EstadoLocal
   /** Algún SKU está informado en los dos depósitos: no se sabe de cuál sale (no entra al portal de Genesio) */
   conflictoDeposito: boolean
+  /** Tilde del operador de Genesio en su portal (null si no lo marcó) */
+  preparadoGenesioAt: string | null; preparadoGenesioPor: string | null
   /** Negocio de origen; lo de GOcelular es siempre del depósito de Go */
   origen: OrigenLocal
   /** Preparado que Andreani ya retiró (o entregó): sale de la pestaña y queda solo en el historial */
@@ -183,6 +185,7 @@ function armar(
     groupId: r.groupId, orderNumber: r.orderNumber,
     deposito: celular ? 'go' : fijado?.deposito ?? calculado,
     conflictoDeposito: !celular && r.items.some(i => conflicto.has(norm(i.sku))),
+    preparadoGenesioAt: null, preparadoGenesioPor: null,
     estado, retirado, entregado: retirado && (r.groupStatus === 'delivered' || Boolean(r.deliveredAt)), origen,
     cliente: r.clienteNombre ?? '—',
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
@@ -211,6 +214,17 @@ export function armarLocales(
     .sort((a, b) => new Date(a.estadoDesde).getTime() - new Date(b.estadoDesde).getTime())
 }
 
+export interface TildeGenesio { group_id: string; preparado_at: string | null; preparado_nombre: string | null }
+
+/** Suma a cada pedido el tilde «preparado» que marcó el operador de Genesio en su portal. */
+export function conPreparacion(pedidos: PedidoLocal[], tildes: TildeGenesio[]): PedidoLocal[] {
+  const por = new Map(tildes.filter(t => t.preparado_at).map(t => [t.group_id, t]))
+  return pedidos.map(p => {
+    const t = por.get(p.groupId)
+    return t ? { ...p, preparadoGenesioAt: t.preparado_at, preparadoGenesioPor: t.preparado_nombre } : p
+  })
+}
+
 /** Un mixto pertenece a los dos depósitos */
 export function enDeposito(p: PedidoLocal, d: 'go' | 'genesio'): boolean {
   return p.deposito === d || p.deposito === 'mixto'
@@ -233,17 +247,17 @@ export function contarLocales(pedidos: PedidoLocal[]): Record<FiltroDeposito, Re
 }
 
 export const DIAS_ENTREGADOS = 30
-export interface ResumenLocales { a_preparar: number; preparado: number; en_viaje: number; entregado: number }
+export interface ResumenLocales { a_preparar: number; preparado: number; /** De los preparados, los que Genesio ya tildó */ preparado_genesio: number; en_viaje: number; entregado: number }
 
 /** Las tarjetas: lo pendiente hoy, lo que está en viaje y lo entregado en los últimos 30 días. */
 export function resumenLocales(pedidos: PedidoLocal[], deposito: FiltroDeposito, ahoraISO: string): ResumenLocales {
   const desde = new Date(ahoraISO).getTime() - DIAS_ENTREGADOS * MS_DIA
-  const r: ResumenLocales = { a_preparar: 0, preparado: 0, en_viaje: 0, entregado: 0 }
+  const r: ResumenLocales = { a_preparar: 0, preparado: 0, preparado_genesio: 0, en_viaje: 0, entregado: 0 }
   for (const p of pedidos) {
     if (deposito !== 'todos' && !enDeposito(p, deposito)) continue
     if (p.estado === 'a_preparar') r.a_preparar++
     else if (p.estado !== 'preparado') continue
-    else if (!p.retirado) r.preparado++
+    else if (!p.retirado) { r.preparado++; if (p.preparadoGenesioAt) r.preparado_genesio++ }
     else if (!p.entregado) r.en_viaje++
     else if (new Date(p.entregadoAt ?? p.estadoDesde).getTime() >= desde) r.entregado++
   }
@@ -335,7 +349,7 @@ export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: strin
       'Descartá los mails de despachos de días anteriores: todos los pedidos a preparar están en este.',
       '',
       ...seccion('GO', c.go, ''),
-      ...seccion('GENESIO', c.genesio, ' (generá la etiqueta y mandásela a Genesio)'),
+      ...seccion('GENESIO', c.genesio, ' (generá la etiqueta y subila en Etiquetas de Genesio)'),
     ].join('\n').trim(),
   }
 }

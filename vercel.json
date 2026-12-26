@@ -67,6 +67,10 @@
     {
       "path": "/api/cron/despachos-locales",
       "schedule": "0 3 * * *"
+    },
+    {
+      "path": "/api/cron/despacho-sync",
+      "schedule": "*/15 11-20 * * 1-5"
     }
   ]
 }

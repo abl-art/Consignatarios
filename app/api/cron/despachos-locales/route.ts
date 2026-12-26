@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { ejecutarCorte } from '@/lib/actions/despachos-locales'
+import { sincronizarPreparacion } from '@/lib/actions/despacho-genesio'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -15,6 +16,13 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const simular = new URL(request.url).searchParams.get('simular') === '1'
+  // Antes del corte se pone al día el portal de Genesio (retirados y anulados), para
+  // que el historial copie el dato fresco. Si falla, el corte sigue igual.
+  if (!simular) {
+    try { await sincronizarPreparacion() } catch (e) {
+      console.error('[despachos-locales] no se pudo sincronizar el portal de Genesio:', e instanceof Error ? e.message : 'error')
+    }
+  }
   try {
     const r = await ejecutarCorte({ simular })
     // La lista trae nombres de clientes: solo cantidades al log

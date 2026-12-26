@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   armarLocales, contarLocales, resumenLocales, enDeposito, filtrarLocales, skusGenesio, textoParaCopiar,
-  depositoLocalDe, skusEnConflicto, skusEnOtroDeposito,
+  depositoLocalDe, skusEnConflicto, skusEnOtroDeposito, conPreparacion,
   type NotaCompra, type PedidoLocalRaw,
 } from '@/lib/despachos-locales'
 
@@ -206,10 +206,10 @@ describe('resumenLocales: las tarjetas', () => {
   ]
   const pedidos = armarLocales(rows, new Set(['GEN-1']), new Map(), AHORA)
   it('cuenta a preparar, preparados, en viaje y entregados de los últimos 30 días', () => {
-    expect(resumenLocales(pedidos, 'todos', AHORA)).toEqual({ a_preparar: 1, preparado: 1, en_viaje: 3, entregado: 1 })
+    expect(resumenLocales(pedidos, 'todos', AHORA)).toEqual({ a_preparar: 1, preparado: 1, preparado_genesio: 0, en_viaje: 3, entregado: 1 })
   })
   it('respeta el depósito elegido', () => {
-    expect(resumenLocales(pedidos, 'genesio', AHORA)).toEqual({ a_preparar: 0, preparado: 0, en_viaje: 1, entregado: 0 })
+    expect(resumenLocales(pedidos, 'genesio', AHORA)).toEqual({ a_preparar: 0, preparado: 0, preparado_genesio: 0, en_viaje: 1, entregado: 0 })
   })
 })
 
@@ -274,5 +274,28 @@ describe('depósito elegido en la nota de pedido', () => {
     expect(armarLocales([raw()], GEN, SIN, AHORA, conf)[0].conflictoDeposito).toBe(true)
     expect(armarLocales([raw()], GEN, SIN, AHORA)[0].conflictoDeposito).toBe(false)
     expect(armarLocales([raw({ origen: 'gocelular', orderStatus: 'paid' })], GEN, SIN, AHORA, conf)[0].conflictoDeposito).toBe(false)
+  })
+})
+
+describe('preparado por Genesio', () => {
+  const prep = (over: Partial<PedidoLocalRaw> = {}) => raw({ groupStatus: 'accepted', tracking: '360001', acceptedAt: '2026-12-23T12:00:00Z', ...over })
+  const tilde = { group_id: 'g-1', preparado_at: '2026-12-24T11:00:00Z', preparado_nombre: 'Lucas' }
+  it('sin tilde el pedido no figura como preparado por Genesio', () => {
+    const p = uno(prep())
+    expect([p.preparadoGenesioAt, p.preparadoGenesioPor]).toEqual([null, null])
+  })
+  it('el tilde del operador se suma al pedido con quién y cuándo', () => {
+    const [p] = conPreparacion([uno(prep())], [tilde])
+    expect([p.preparadoGenesioAt, p.preparadoGenesioPor]).toEqual(['2026-12-24T11:00:00Z', 'Lucas'])
+  })
+  it('un tilde de otro pedido no lo toca', () => {
+    expect(conPreparacion([uno(prep())], [{ ...tilde, group_id: 'otro' }])[0].preparadoGenesioAt).toBeNull()
+  })
+  it('la tarjeta cuenta los preparados por Genesio que Andreani todavía no retiró', () => {
+    const ps = conPreparacion(
+      [uno(prep()), uno(prep({ groupId: 'g-2' })), uno(prep({ groupId: 'g-3', groupStatus: 'in_transit', admittedAt: '2026-12-24T10:00:00Z' }))],
+      [tilde, { ...tilde, group_id: 'g-3' }])
+    const r = resumenLocales(ps, 'todos', AHORA)
+    expect([r.preparado, r.preparado_genesio, r.en_viaje]).toEqual([2, 1, 1])
   })
 })

@@ -66,10 +66,11 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
 
       <EtiquetasGenesio />
 
-      <div role="group" aria-label="Resumen" className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+      <div role="group" aria-label="Resumen" className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
         {([
           ['A preparar', resumen.a_preparar, 'sin etiqueta', 'text-amber-700'],
           ['Preparados', resumen.preparado, 'esperan a Andreani', 'text-blue-700'],
+          ['Preparados por Genesio', resumen.preparado_genesio, 'ya tildados en su portal', 'text-teal-700'],
           ['En viaje', resumen.en_viaje, 'retirados, sin entregar', 'text-purple-700'],
           ['Entregados', resumen.entregado, 'últimos 30 días', 'text-green-700'],
         ] as const).map(([titulo, n, nota, color]) => (
@@ -149,6 +150,9 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
                   </td>
                   <td className="px-2 py-2 text-gray-600 whitespace-nowrap">
                     {detalleEstado(p)}
+                    {p.estado === 'preparado' && p.preparadoGenesioAt && (
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded-full border bg-teal-50 text-teal-700 border-teal-200">Preparado por Genesio · {p.preparadoGenesioPor ?? 'operador'} · {fecha(p.preparadoGenesioAt)}</span>
+                    )}
                     {p.estado === 'a_preparar' && p.primerCorte && <span className="text-gray-400"> · en la lista desde {p.primerCorte.slice(8, 10)}/{p.primerCorte.slice(5, 7)}</span>}
                   </td>
                 </tr>

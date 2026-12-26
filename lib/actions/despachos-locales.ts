@@ -9,8 +9,8 @@ import { fetchPedidosLocalesRaw, fetchPedidosLocalesRawVivo } from '@/lib/gocelu
 import { crearTareaYAvisar } from '@/lib/backlog-server'
 import { hoyArgentina } from '@/lib/fecha-ar'
 import {
-  armarCorte, armarLocales, skusEnConflicto, skusGenesio, tareaDespachos,
-  type DepositoLocal, type ItemLocal, type NotaCompra, type PedidoLocal, type PedidoLocalRaw,
+  armarCorte, armarLocales, conPreparacion, skusEnConflicto, skusGenesio, tareaDespachos,
+  type DepositoLocal, type ItemLocal, type NotaCompra, type PedidoLocal, type PedidoLocalRaw, type TildeGenesio,
 } from '@/lib/despachos-locales'
 
 type Admin = ReturnType<typeof createAdminClient>
@@ -76,12 +76,23 @@ export async function leerFijados(admin: Admin = createAdminClient()): Promise<F
   return (await leerFijadosEstricto(admin)).fijados
 }
 
+/**
+ * Tildes «preparado» vigentes del portal de Genesio. `hay` es false si la tabla
+ * todavía no existe (o falla): la pestaña y el corte siguen sin ese dato.
+ */
+export async function leerTildesGenesio(admin: Admin = createAdminClient()): Promise<{ tildes: TildeGenesio[]; hay: boolean }> {
+  const { data, error } = await admin.from('despachos_preparacion').select('group_id, preparado_at, preparado_nombre')
+    .not('preparado_at', 'is', null).is('anulado_at', null)
+  if (error) return { tildes: [], hay: false }
+  return { tildes: (data ?? []) as TildeGenesio[], hay: true }
+}
+
 /** Pedidos locales para la pestaña (réplica cacheada 5 min). Nunca lanza: si GoMarket no responde lo dice. */
 export async function getLocales(ahora: Date = new Date()): Promise<{ pedidos: PedidoLocal[]; error: string | null }> {
   try {
     const admin = createAdminClient()
-    const [rows, dep, fijados] = await Promise.all([fetchPedidosLocalesRaw().then(r => sinArrepentidos(r, admin)), leerDepositosNotas(admin), leerFijados(admin)])
-    return { pedidos: armarLocales(rows, dep.genesio, fijados, ahora.toISOString(), dep.conflicto), error: null }
+    const [rows, dep, fijados, { tildes }] = await Promise.all([fetchPedidosLocalesRaw().then(r => sinArrepentidos(r, admin)), leerDepositosNotas(admin), leerFijados(admin), leerTildesGenesio(admin)])
+    return { pedidos: conPreparacion(armarLocales(rows, dep.genesio, fijados, ahora.toISOString(), dep.conflicto), tildes), error: null }
   } catch (e) {
     console.error('[despachos-locales] getLocales:', e instanceof Error ? e.message : 'error')
     return { pedidos: [], error: 'No se pudieron leer los pedidos locales de GoMarket. Probá de nuevo en unos minutos.' }
@@ -138,7 +149,8 @@ export async function ejecutarCorte(opts: { simular?: boolean; ahora?: Date } = 
   const { fijados, error: errorFijados } = await leerFijadosEstricto(admin)
   if (errorFijados && !opts.simular) throw new Error(`${AVISO_SIN_TABLAS} (${errorFijados}): no se crea la tarea`)
 
-  const pedidos = armarLocales(rows, dep.genesio, fijados, ahora.toISOString(), dep.conflicto)
+  const { tildes, hay: hayPortal } = await leerTildesGenesio(admin)
+  const pedidos = conPreparacion(armarLocales(rows, dep.genesio, fijados, ahora.toISOString(), dep.conflicto), tildes)
   const corte = armarCorte(pedidos, fecha)
   const tarea = tareaDespachos(corte)
   const base: ResultadoCorte = {
@@ -153,7 +165,8 @@ export async function ejecutarCorte(opts: { simular?: boolean; ahora?: Date } = 
   const filas = pedidos.map(p => {
     const previo = fijados.get(p.groupId)
     const primerCorte = previo?.primerCorte ?? (p.estado === 'a_preparar' ? fecha : null)
-    const comun = { group_id: p.groupId, order_number: p.orderNumber, deposito: p.deposito, primer_corte: primerCorte, ...recorrido(p) }
+    // La columna del tilde de Genesio solo se escribe si el portal ya está instalado (misma migración)
+    const comun = { group_id: p.groupId, order_number: p.orderNumber, deposito: p.deposito, primer_corte: primerCorte, ...recorrido(p), ...(hayPortal && { preparado_genesio_at: p.preparadoGenesioAt }) }
     return previo ? comun : { ...comun, items: p.items as ItemLocal[], cliente: p.cliente, entrega: p.entrega, pagado_at: p.pagadoAt }
   })
   // Lotes separados: en un mismo upsert todas las filas deben traer las mismas columnas

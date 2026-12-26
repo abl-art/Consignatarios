@@ -124,6 +124,30 @@ beforeEach(() => {
 })
 
 describe('lecturas', () => {
+  const preparado = () => raw({ groupStatus: 'accepted', tracking: '360001', acceptedAt: '2026-12-23T12:00:00Z' })
+  const tildes = (over: Record<string, unknown> = {}) => [{ group_id: 'g1', preparado_at: '2026-12-23T14:00:00Z', preparado_nombre: 'Lucas', anulado_at: null, ...over }]
+  it('la pestaña trae el tilde de Genesio de cada pedido', async () => {
+    h.rows = [preparado()]; h.tablas.despachos_preparacion = tildes()
+    const [p] = (await getLocales()).pedidos
+    expect([p.preparadoGenesioAt, p.preparadoGenesioPor]).toEqual(['2026-12-23T14:00:00Z', 'Lucas'])
+  })
+  it('un tilde anulado no cuenta, y sin la tabla del portal la pestaña sigue andando', async () => {
+    h.rows = [preparado()]; h.tablas.despachos_preparacion = tildes({ anulado_at: '2026-12-23T15:00:00Z' })
+    expect((await getLocales()).pedidos[0].preparadoGenesioAt).toBeNull()
+    h.faltan.add('despachos_preparacion')
+    const r = await getLocales()
+    expect([r.error, r.pedidos[0].preparadoGenesioAt]).toEqual([null, null])
+  })
+  it('el corte copia al historial cuándo lo preparó Genesio', async () => {
+    h.rows = [preparado()]; h.tablas.despachos_preparacion = tildes()
+    await ejecutarCorte({ ahora: DIA1 })
+    expect(fila('g1').preparado_genesio_at).toBe('2026-12-23T14:00:00Z')
+  })
+  it('sin la tabla del portal el corte no escribe la columna nueva (la migración puede no estar aplicada)', async () => {
+    h.faltan.add('despachos_preparacion')
+    await ejecutarCorte({ ahora: DIA1 })
+    expect('preparado_genesio_at' in fila('g1')).toBe(false)
+  })
   it('una orden de GOcelular con arrepentimiento registrado no se lista; si el arrepentimiento se descartó, sí', async () => {
     const cel = (n: string) => raw({ groupId: `cel-${n}`, orderNumber: n, origen: 'gocelular', orderStatus: 'paid', items: [{ sku: null, titulo: 'Moto G15', cantidad: 1 }] })
     h.rows = [cel('SO-ARREP'), cel('SO-DESC'), cel('SO-OK'), raw({ groupId: 'gm', orderNumber: 'SO-ARREP' })]
