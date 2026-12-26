@@ -22,7 +22,7 @@ const DEPOSITOS: { id: FiltroDeposito; label: string }[] = [
   { id: 'genesio', label: 'Genesio' },
 ]
 const AYUDA: Record<EstadoVisible, string> = {
-  a_preparar: 'Pedidos liberados y sin etiqueta: hay que generarla. Los de Genesio siguen acá hasta que la etiqueta esté subida en «Etiquetas de Genesio». El depósito de Go incluye las órdenes de GOcelular que se despachan desde ahí (columna Origen).',
+  a_preparar: 'Lo que falta hacer de nuestro lado. «Sin etiqueta»: hay que generarla en GoMarket. «Pendiente de enviar a Genesio» (reloj amarillo): la etiqueta ya está generada y falta subir el PDF en «Etiquetas de Genesio». El depósito de Go incluye las órdenes de GOcelular que se despachan desde ahí (columna Origen).',
   en_preparacion: 'Pedidos de Genesio con la etiqueta publicada en su portal, que el operador todavía no tildó como preparados.',
   preparado: 'Pedidos listos que todavía están en el depósito: los de Go con la etiqueta generada y los de Genesio tildados por el operador. Cuando Andreani los ingresa pasan a Despachado.',
   despachado: 'Pedidos que Andreani ya ingresó y todavía no entregó.',
@@ -49,7 +49,7 @@ function detalleEstado(p: PedidoLocal): string {
   if (p.etapa === 'en_preparacion') {
     return `En preparación · publicada el ${p.etiquetaPortalAt ? fecha(p.etiquetaPortalAt) : '—'} · ${p.etiquetaImpresaAt ? `etiqueta bajada el ${fecha(p.etiquetaImpresaAt)}` : 'todavía no la bajaron'}`
   }
-  if (p.faltaSubirEtiqueta) return `Etiqueta generada el ${fecha(p.estadoDesde)} · falta subirla al portal de Genesio`
+  if (p.faltaSubirEtiqueta) return `Etiqueta generada el ${fecha(p.estadoDesde)}`
   return `A preparar · ${hace(p.diasEnEstado)}`
 }
 
@@ -169,6 +169,14 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
                     ) : <span className="text-gray-400">—</span>}
                   </td>
                   <td className="px-2 py-2 text-gray-600 whitespace-nowrap">
+                    {p.etapa === 'a_preparar' && (p.faltaSubirEtiqueta ? (
+                      <span className="mr-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border bg-amber-50 text-amber-800 border-amber-300 font-medium" title="La etiqueta ya está generada. Falta subir el PDF en «Etiquetas de Genesio» para que Genesio la vea.">
+                        <svg aria-hidden="true" className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path strokeLinecap="round" d="M12 7v5l3 2" /></svg>
+                        Pendiente de enviar a Genesio
+                      </span>
+                    ) : (
+                      <span className="mr-1.5 px-1.5 py-0.5 rounded-full border bg-gray-50 text-gray-600 border-gray-200" title="Todavía no se generó la etiqueta en GoMarket.">Sin etiqueta</span>
+                    ))}
                     {detalleEstado(p)}
                     {p.etapa === 'a_preparar' && !p.faltaSubirEtiqueta && p.primerCorte && <span className="text-gray-400"> · en la lista desde {p.primerCorte.slice(8, 10)}/{p.primerCorte.slice(5, 7)}</span>}
                     {p.noEntregar && <span className={marcaRoja} title="Genesio lo había preparado y quedó sin efecto. Falta que confirmen en su portal que apartaron el paquete.">NO ENTREGAR · sin confirmar</span>}
