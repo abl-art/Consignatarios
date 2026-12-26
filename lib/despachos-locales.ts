@@ -43,8 +43,12 @@ export interface PedidoLocalRaw {
 
 /** Lo que hace falta de una nota de pedido (flujo_config pedido_NP-…) */
 export interface NotaCompra {
+  id?: string
   proveedorNombre?: string
   plataforma?: string
+  destino?: string
+  /** Depósito local elegido en la nota (solo GoMarket con destino local). No viaja a GoMarket. */
+  depositoLocal?: 'go' | 'genesio'
   gocelular?: { estado?: string }
   items?: { productoCodigo?: string; proveedorNombre?: string }[]
 }
@@ -54,6 +58,10 @@ export interface ItemLocal { sku: string | null; titulo: string; cantidad: numbe
 export interface PedidoLocal {
   groupId: string; orderNumber: string
   deposito: DepositoLocal; estado: EstadoLocal
+  /** Algún SKU está informado en los dos depósitos: no se sabe de cuál sale (no entra al portal de Genesio) */
+  conflictoDeposito: boolean
+  /** Tilde del operador de Genesio en su portal (null si no lo marcó) */
+  preparadoGenesioAt: string | null; preparadoGenesioPor: string | null
   /** Negocio de origen; lo de GOcelular es siempre del depósito de Go */
   origen: OrigenLocal
   /** Preparado que Andreani ya retiró (o entregó): sale de la pestaña y queda solo en el historial */
@@ -73,20 +81,57 @@ const MS_DIA = 24 * 36e5
 const norm = (sku: string | null | undefined) => (sku ?? '').trim().toUpperCase()
 const esGenesio = (nombre: string | undefined) => /genesio/i.test(nombre ?? '')
 
+/** Depósito de una nota local: el elegido, o por defecto Genesio si el proveedor es Genesio. */
+export function depositoLocalDe(n: { depositoLocal?: 'go' | 'genesio'; proveedorNombre?: string }): 'go' | 'genesio' {
+  return n.depositoLocal ?? (esGenesio(n.proveedorNombre) ? 'genesio' : 'go')
+}
+
+const informadaGoMarket = (n: NotaCompra) => n.plataforma === 'gomarket' && n.gocelular?.estado === 'informado'
+/** Depósito elegido a mano en la nota; solo vale con destino local. */
+const explicito = (n: NotaCompra) => (n.destino === 'local' ? n.depositoLocal : undefined)
+const skusDe = (n: NotaCompra) => (n.items ?? []).map(i => norm(i.productoCodigo)).filter(Boolean)
+
 /**
- * SKU comprados a Genesio. Cuenta solo una nota ya informada a GoMarket: una
- * confirmada o enviada sin informar todavía no tiene stock del otro lado.
+ * SKU que salen del depósito de Genesio. Cuenta solo una nota ya informada a
+ * GoMarket: una confirmada o enviada sin informar todavía no tiene stock del
+ * otro lado. Manda el depósito elegido en la nota; una nota vieja sin ese dato
+ * sigue la regla del proveedor.
  */
 export function skusGenesio(notas: NotaCompra[]): Set<string> {
   const out = new Set<string>()
   for (const n of notas) {
-    if (n.plataforma !== 'gomarket' || n.gocelular?.estado !== 'informado') continue
+    if (!informadaGoMarket(n)) continue
+    const dep = explicito(n)
     for (const i of n.items ?? []) {
       const sku = norm(i.productoCodigo)
-      if (sku && esGenesio(i.proveedorNombre ?? n.proveedorNombre)) out.add(sku)
+      if (!sku) continue
+      if (dep ? dep === 'genesio' : esGenesio(i.proveedorNombre ?? n.proveedorNombre)) out.add(sku)
     }
   }
   return out
+}
+
+/**
+ * SKU informados con depósito explícito en los dos depósitos: el stock local de
+ * GoMarket es una sola bolsa por SKU, así que no se sabe de cuál sale una venta.
+ */
+export function skusEnConflicto(notas: NotaCompra[]): Set<string> {
+  const por = { go: new Set<string>(), genesio: new Set<string>() }
+  for (const n of notas) {
+    const dep = informadaGoMarket(n) ? explicito(n) : undefined
+    if (dep) for (const sku of skusDe(n)) por[dep].add(sku)
+  }
+  return new Set([...por.genesio].filter(s => por.go.has(s)))
+}
+
+/** SKU de una nota local de GoMarket que otra nota ya informó para el otro depósito. */
+export function skusEnOtroDeposito(nota: NotaCompra, notas: NotaCompra[]): string[] {
+  if (nota.plataforma !== 'gomarket' || nota.destino !== 'local') return []
+  const mio = depositoLocalDe(nota)
+  const otro = new Set(notas
+    .filter(n => n.id !== nota.id && informadaGoMarket(n) && explicito(n) && explicito(n) !== mio)
+    .flatMap(skusDe))
+  return Array.from(new Set(skusDe(nota).filter(s => otro.has(s))))
 }
 
 function estadoDe(r: PedidoLocalRaw, ahora: number): EstadoLocal {
@@ -112,6 +157,7 @@ function armar(
   genesio: Set<string>,
   fijado: { deposito: DepositoLocal; primerCorte: string | null } | undefined,
   ahoraISO: string,
+  conflicto: Set<string>,
 ): PedidoLocal {
   const origen: OrigenLocal = r.origen ?? 'gomarket'
   const celular = origen === 'gocelular'
@@ -137,7 +183,11 @@ function armar(
 
   return {
     groupId: r.groupId, orderNumber: r.orderNumber,
-    deposito: celular ? 'go' : fijado?.deposito ?? calculado, estado, retirado, entregado: retirado && (r.groupStatus === 'delivered' || Boolean(r.deliveredAt)), origen,
+    deposito: celular ? 'go' : fijado?.deposito ?? calculado,
+    // Para un pedido ya registrado manda el depósito fijado
+    conflictoDeposito: !celular && !fijado && r.items.some(i => conflicto.has(norm(i.sku))),
+    preparadoGenesioAt: null, preparadoGenesioPor: null,
+    estado, retirado, entregado: retirado && (r.groupStatus === 'delivered' || Boolean(r.deliveredAt)), origen,
     cliente: r.clienteNombre ?? '—',
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',
     items,
@@ -158,10 +208,22 @@ export function armarLocales(
   genesio: Set<string>,
   fijados: Map<string, { deposito: DepositoLocal; primerCorte: string | null }>,
   ahoraISO: string,
+  conflicto: Set<string> = new Set(),
 ): PedidoLocal[] {
   return rows
-    .map(r => armar(r, genesio, fijados.get(r.groupId), ahoraISO))
+    .map(r => armar(r, genesio, fijados.get(r.groupId), ahoraISO, conflicto))
     .sort((a, b) => new Date(a.estadoDesde).getTime() - new Date(b.estadoDesde).getTime())
+}
+
+export interface TildeGenesio { group_id: string; preparado_at: string | null; preparado_nombre: string | null }
+
+/** Suma a cada pedido el tilde «preparado» que marcó el operador de Genesio en su portal. */
+export function conPreparacion(pedidos: PedidoLocal[], tildes: TildeGenesio[]): PedidoLocal[] {
+  const por = new Map(tildes.filter(t => t.preparado_at).map(t => [t.group_id, t]))
+  return pedidos.map(p => {
+    const t = por.get(p.groupId)
+    return t ? { ...p, preparadoGenesioAt: t.preparado_at, preparadoGenesioPor: t.preparado_nombre } : p
+  })
 }
 
 /** Un mixto pertenece a los dos depósitos */
@@ -186,17 +248,17 @@ export function contarLocales(pedidos: PedidoLocal[]): Record<FiltroDeposito, Re
 }
 
 export const DIAS_ENTREGADOS = 30
-export interface ResumenLocales { a_preparar: number; preparado: number; en_viaje: number; entregado: number }
+export interface ResumenLocales { a_preparar: number; preparado: number; /** De los preparados, los que Genesio ya tildó */ preparado_genesio: number; en_viaje: number; entregado: number }
 
 /** Las tarjetas: lo pendiente hoy, lo que está en viaje y lo entregado en los últimos 30 días. */
 export function resumenLocales(pedidos: PedidoLocal[], deposito: FiltroDeposito, ahoraISO: string): ResumenLocales {
   const desde = new Date(ahoraISO).getTime() - DIAS_ENTREGADOS * MS_DIA
-  const r: ResumenLocales = { a_preparar: 0, preparado: 0, en_viaje: 0, entregado: 0 }
+  const r: ResumenLocales = { a_preparar: 0, preparado: 0, preparado_genesio: 0, en_viaje: 0, entregado: 0 }
   for (const p of pedidos) {
     if (deposito !== 'todos' && !enDeposito(p, deposito)) continue
     if (p.estado === 'a_preparar') r.a_preparar++
     else if (p.estado !== 'preparado') continue
-    else if (!p.retirado) r.preparado++
+    else if (!p.retirado) { r.preparado++; if (p.preparadoGenesioAt) r.preparado_genesio++ }
     else if (!p.entregado) r.en_viaje++
     else if (new Date(p.entregadoAt ?? p.estadoDesde).getTime() >= desde) r.entregado++
   }
@@ -288,7 +350,7 @@ export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: strin
       'Descartá los mails de despachos de días anteriores: todos los pedidos a preparar están en este.',
       '',
       ...seccion('GO', c.go, ''),
-      ...seccion('GENESIO', c.genesio, ' (generá la etiqueta y mandásela a Genesio)'),
+      ...seccion('GENESIO', c.genesio, ' (generá la etiqueta y subila en Etiquetas de Genesio)'),
     ].join('\n').trim(),
   }
 }

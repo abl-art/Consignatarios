@@ -6,6 +6,7 @@
 // (con etiqueta). Lo que todavía no se liberó no se muestra. Solo lectura.
 // Muestra el nombre del cliente: no loguear.
 
+import EtiquetasGenesio from './EtiquetasGenesio'
 import { useMemo, useState } from 'react'
 import { LABEL_ORIGEN,
   ESTADOS_VISIBLES, LABEL_DEPOSITO, LABEL_ESTADO, contarLocales, filtrarLocales, resumenLocales, textoParaCopiar,
@@ -63,10 +64,13 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
         Pedidos de GoMarket y órdenes de GOcelular que salen del depósito local. Va a <b>Genesio</b> todo producto comprado a Genesio Hogar en una nota ya informada a GoMarket; el resto sale del depósito de <b>Go</b>.
       </p>
 
-      <div role="group" aria-label="Resumen" className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+      <EtiquetasGenesio />
+
+      <div role="group" aria-label="Resumen" className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
         {([
           ['A preparar', resumen.a_preparar, 'sin etiqueta', 'text-amber-700'],
           ['Preparados', resumen.preparado, 'esperan a Andreani', 'text-blue-700'],
+          ['Preparados por Genesio', resumen.preparado_genesio, 'ya tildados en su portal', 'text-teal-700'],
           ['En viaje', resumen.en_viaje, 'retirados, sin entregar', 'text-purple-700'],
           ['Entregados', resumen.entregado, 'últimos 30 días', 'text-green-700'],
         ] as const).map(([titulo, n, nota, color]) => (
@@ -128,6 +132,9 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
                       : p.deposito === 'mixto' ? 'bg-purple-50 text-purple-700 border-purple-200'
                       : 'bg-blue-50 text-blue-700 border-blue-200'
                     }`}>{LABEL_DEPOSITO[p.deposito]}</span>
+                    {p.conflictoDeposito && (
+                      <span title="Un SKU de este pedido está informado en notas de los dos depósitos. No se le muestra a Genesio hasta corregir el depósito en la nota de pedido." className="ml-1 px-1.5 py-0.5 rounded-full border bg-red-50 text-red-700 border-red-200">Depósito en duda</span>
+                    )}
                   </td>
                   <td className="px-2 py-2 text-gray-700">{p.cliente}</td>
                   <td className="px-2 py-2 text-gray-600 max-w-md">
@@ -143,6 +150,9 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
                   </td>
                   <td className="px-2 py-2 text-gray-600 whitespace-nowrap">
                     {detalleEstado(p)}
+                    {p.estado === 'preparado' && p.preparadoGenesioAt && (
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded-full border bg-teal-50 text-teal-700 border-teal-200">Preparado por Genesio · {p.preparadoGenesioPor ?? 'operador'} · {fecha(p.preparadoGenesioAt)}</span>
+                    )}
                     {p.estado === 'a_preparar' && p.primerCorte && <span className="text-gray-400"> · en la lista desde {p.primerCorte.slice(8, 10)}/{p.primerCorte.slice(5, 7)}</span>}
                   </td>
                 </tr>

@@ -51,6 +51,7 @@ function consulta(tabla: string) {
     if (orden) { const { col, asc } = orden; out.sort((a, b) => String(a[col]).localeCompare(String(b[col])) * (asc ? 1 : -1)) }
     if (rango) out = out.slice(rango[0], rango[1] + 1)
     if (tope !== null) out = out.slice(0, tope)
+    if (!rango && tope === null) out = out.slice(0, 1000)   // tope por defecto de PostgREST
     return { data: out, error: null }
   }
   const q = {
@@ -65,6 +66,11 @@ function consulta(tabla: string) {
     not: (c: string, _op: string, v: null) => { filtros.push(f => (f[c] ?? null) !== v); return q },
     neq: (c: string, v: unknown) => { filtros.push(f => f[c] !== v); return q },
     like: () => q,
+    or: (expr: string) => {
+      const partes = expr.split(',').map(x => { const [c, , ...r] = x.split('.'); return { c, t: r.join('.').replace(/%/g, '').toLowerCase() } })
+      filtros.push(f => partes.some(({ c, t }) => String(f[c] ?? '').toLowerCase().includes(t)))
+      return q
+    },
     ilike: (c: string, patron: string) => { const t = patron.replace(/%/g, '').toLowerCase(); filtros.push(f => String(f[c] ?? '').toLowerCase().includes(t)); return q },
     order: (col: string, o?: { ascending?: boolean }) => { orden = { col, asc: o?.ascending ?? true }; return q },
     limit: (n: number) => { tope = n; return q },
@@ -91,7 +97,7 @@ vi.mock('@/lib/backlog-server', () => ({
   },
 }))
 
-import { ejecutarCorte, getHistorialLocales, getLocales, leerFijados, leerSkusGenesio } from '@/lib/actions/despachos-locales'
+import { ejecutarCorte, getHistorialLocales, getLocales, leerDepositosNotas, leerFijados, leerSkusGenesio } from '@/lib/actions/despachos-locales'
 
 const DIA1 = new Date('2026-12-24T03:00:00Z')   // 0 hs AR del 24/12
 const DIA2 = new Date('2026-12-25T03:00:00Z')
@@ -119,6 +125,36 @@ beforeEach(() => {
 })
 
 describe('lecturas', () => {
+  const preparado = () => raw({ groupStatus: 'accepted', tracking: '360001', acceptedAt: '2026-12-23T12:00:00Z' })
+  const tildes = (over: Record<string, unknown> = {}) => [{ group_id: 'g1', preparado_at: '2026-12-23T14:00:00Z', preparado_nombre: 'Lucas', anulado_at: null, ...over }]
+  it('la pestaña trae el tilde de Genesio de cada pedido', async () => {
+    h.rows = [preparado()]; h.tablas.despachos_preparacion = tildes()
+    const [p] = (await getLocales()).pedidos
+    expect([p.preparadoGenesioAt, p.preparadoGenesioPor]).toEqual(['2026-12-23T14:00:00Z', 'Lucas'])
+  })
+  it('con más de mil tildes los lee todos (PostgREST corta en mil por consulta)', async () => {
+    h.rows = [preparado()]
+    h.tablas.despachos_preparacion = [...Array.from({ length: 1000 }, (_, i) => tildes({ group_id: `v${String(i).padStart(4, '0')}` })[0]), ...tildes({ group_id: 'g1' })]
+    await ejecutarCorte({ ahora: DIA1 })
+    expect(fila('g1').preparado_genesio_at).toBe('2026-12-23T14:00:00Z')
+  })
+  it('un tilde anulado no cuenta, y sin la tabla del portal la pestaña sigue andando', async () => {
+    h.rows = [preparado()]; h.tablas.despachos_preparacion = tildes({ anulado_at: '2026-12-23T15:00:00Z' })
+    expect((await getLocales()).pedidos[0].preparadoGenesioAt).toBeNull()
+    h.faltan.add('despachos_preparacion')
+    const r = await getLocales()
+    expect([r.error, r.pedidos[0].preparadoGenesioAt]).toEqual([null, null])
+  })
+  it('el corte copia al historial cuándo lo preparó Genesio', async () => {
+    h.rows = [preparado()]; h.tablas.despachos_preparacion = tildes()
+    await ejecutarCorte({ ahora: DIA1 })
+    expect(fila('g1').preparado_genesio_at).toBe('2026-12-23T14:00:00Z')
+  })
+  it('sin la tabla del portal el corte no escribe la columna nueva (la migración puede no estar aplicada)', async () => {
+    h.faltan.add('despachos_preparacion')
+    await ejecutarCorte({ ahora: DIA1 })
+    expect('preparado_genesio_at' in fila('g1')).toBe(false)
+  })
   it('una orden de GOcelular con arrepentimiento registrado no se lista; si el arrepentimiento se descartó, sí', async () => {
     const cel = (n: string) => raw({ groupId: `cel-${n}`, orderNumber: n, origen: 'gocelular', orderStatus: 'paid', items: [{ sku: null, titulo: 'Moto G15', cantidad: 1 }] })
     h.rows = [cel('SO-ARREP'), cel('SO-DESC'), cel('SO-OK'), raw({ groupId: 'gm', orderNumber: 'SO-ARREP' })]
@@ -132,6 +168,16 @@ describe('lecturas', () => {
     h.tablas.arrepentimientos = [{ order_number: 'SO-ARREP', estado: 'confirmada' }]
     const r = await ejecutarCorte({ ahora: DIA1 })
     expect([r.aPreparar, h.tareas.length]).toEqual([0, 0])
+  })
+  it('leerDepositosNotas también lee las notas de otro proveedor con depósito elegido y detecta el conflicto', async () => {
+    const n = (id: string, proveedorNombre: string, depositoLocal: string) => ({
+      key: `pedido_NP-${id}`,
+      value: JSON.stringify({ id: `NP-${id}`, proveedorNombre, plataforma: 'gomarket', destino: 'local', depositoLocal, gocelular: { estado: 'informado' }, items: [{ productoCodigo: 'DOS-1' }] }),
+    })
+    h.tablas.flujo_config.push(n('a', 'Genesio Hogar', 'genesio'), n('b', 'Avenida Hogar', 'go'), { key: 'pedido_NP-c', value: JSON.stringify({ proveedorNombre: 'BGH', items: [] }) })
+    const d = await leerDepositosNotas()
+    expect([...d.genesio].sort()).toEqual(['DOS-1', 'GEN-1'])
+    expect([...d.conflicto]).toEqual(['DOS-1'])
   })
   it('leerSkusGenesio saca los SKU de las notas informadas e ignora una nota rota', async () => {
     h.tablas.flujo_config.push({ key: 'pedido_NP-rota', value: '{no es json' })

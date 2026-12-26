@@ -78,7 +78,7 @@ describe('tareaDespachos', () => {
   it('separa por depósito, con Go primero y la instrucción para Genesio', () => {
     const d = tareaDespachos(completo())!.detalle
     expect(d).toContain('DEPÓSITO GO — 1 a preparar')
-    expect(d).toContain('DEPÓSITO GENESIO — 2 a preparar (generá la etiqueta y mandásela a Genesio)')
+    expect(d).toContain('DEPÓSITO GENESIO — 2 a preparar (generá la etiqueta y subila en Etiquetas de Genesio)')
     expect(d.indexOf('DEPÓSITO GO')).toBeLessThan(d.indexOf('DEPÓSITO GENESIO'))
   })
   it('en cada depósito van los pendientes anteriores y aparte la preparación del día', () => {

@@ -9,8 +9,8 @@ import { fetchPedidosLocalesRaw, fetchPedidosLocalesRawVivo } from '@/lib/gocelu
 import { crearTareaYAvisar } from '@/lib/backlog-server'
 import { hoyArgentina } from '@/lib/fecha-ar'
 import {
-  armarCorte, armarLocales, skusGenesio, tareaDespachos,
-  type DepositoLocal, type ItemLocal, type NotaCompra, type PedidoLocal, type PedidoLocalRaw,
+  armarCorte, armarLocales, conPreparacion, skusEnConflicto, skusGenesio, tareaDespachos,
+  type DepositoLocal, type ItemLocal, type NotaCompra, type PedidoLocal, type PedidoLocalRaw, type TildeGenesio,
 } from '@/lib/despachos-locales'
 
 type Admin = ReturnType<typeof createAdminClient>
@@ -20,14 +20,24 @@ const PAGINA = 1000
 const LOTE = 500
 export const AVISO_SIN_TABLAS = 'Faltan crear las tablas del historial'
 
-/** SKU comprados a Genesio según las notas de pedido ya informadas a GoMarket. */
-export async function leerSkusGenesio(admin: Admin = createAdminClient()): Promise<Set<string>> {
-  const { data, error } = await admin.from('flujo_config').select('value').like('key', 'pedido_NP-%').ilike('value', '%genesio%')
+/**
+ * Depósito de cada SKU según las notas de pedido ya informadas a GoMarket:
+ * los de Genesio y los que quedaron informados en los dos depósitos.
+ */
+export async function leerDepositosNotas(admin: Admin = createAdminClient()): Promise<{ genesio: Set<string>; conflicto: Set<string> }> {
+  // Notas de Genesio (por proveedor o por depósito elegido) y cualquiera con depósito elegido a mano
+  const { data, error } = await admin.from('flujo_config').select('value').like('key', 'pedido_NP-%')
+    .or('value.ilike.%genesio%,value.ilike.%depositoLocal%')
   if (error) throw new Error(`No se pudieron leer las notas de pedido: ${error.message}`)
   const notas = ((data ?? []) as { value: string }[]).flatMap(f => {
     try { return [JSON.parse(f.value) as NotaCompra] } catch { return [] }
   })
-  return skusGenesio(notas)
+  return { genesio: skusGenesio(notas), conflicto: skusEnConflicto(notas) }
+}
+
+/** SKU comprados a Genesio según las notas de pedido ya informadas a GoMarket. */
+export async function leerSkusGenesio(admin: Admin = createAdminClient()): Promise<Set<string>> {
+  return (await leerDepositosNotas(admin)).genesio
 }
 
 /**
@@ -66,16 +76,40 @@ export async function leerFijados(admin: Admin = createAdminClient()): Promise<F
   return (await leerFijadosEstricto(admin)).fijados
 }
 
+/**
+ * Tildes «preparado» vigentes del portal de Genesio. `hay` es false si la tabla
+ * todavía no existe (o falla): la pestaña y el corte siguen sin ese dato.
+ */
+export async function leerTildesGenesio(admin: Admin = createAdminClient()): Promise<{ tildes: TildeGenesio[]; hay: boolean }> {
+  const tildes: TildeGenesio[] = []
+  for (let desde = 0; ; desde += PAGINA) {
+    const { data, error } = await admin.from('despachos_preparacion').select('group_id, preparado_at, preparado_nombre')
+      .not('preparado_at', 'is', null).is('anulado_at', null).order('group_id').range(desde, desde + PAGINA - 1)
+    if (error) return { tildes: [], hay: false }
+    const filas = (data ?? []) as TildeGenesio[]
+    tildes.push(...filas)
+    if (filas.length < PAGINA) return { tildes, hay: true }
+  }
+}
+
 /** Pedidos locales para la pestaña (réplica cacheada 5 min). Nunca lanza: si GoMarket no responde lo dice. */
 export async function getLocales(ahora: Date = new Date()): Promise<{ pedidos: PedidoLocal[]; error: string | null }> {
   try {
     const admin = createAdminClient()
-    const [rows, genesio, fijados] = await Promise.all([fetchPedidosLocalesRaw().then(r => sinArrepentidos(r, admin)), leerSkusGenesio(admin), leerFijados(admin)])
-    return { pedidos: armarLocales(rows, genesio, fijados, ahora.toISOString()), error: null }
+    const [rows, dep, fijados, { tildes }] = await Promise.all([fetchPedidosLocalesRaw().then(r => sinArrepentidos(r, admin)), leerDepositosNotas(admin), leerFijados(admin), leerTildesGenesio(admin)])
+    return { pedidos: conPreparacion(armarLocales(rows, dep.genesio, fijados, ahora.toISOString(), dep.conflicto), tildes), error: null }
   } catch (e) {
     console.error('[despachos-locales] getLocales:', e instanceof Error ? e.message : 'error')
     return { pedidos: [], error: 'No se pudieron leer los pedidos locales de GoMarket. Probá de nuevo en unos minutos.' }
   }
+}
+
+/** Pedidos locales leídos EN VIVO (sin caché). Lanza si GoMarket no responde: lo usa el portal de Genesio antes de escribir. */
+export async function getLocalesVivo(ahora: Date = new Date()): Promise<PedidoLocal[]> {
+  const admin = createAdminClient()
+  const rows = await sinArrepentidos(await fetchPedidosLocalesRawVivo(), admin)
+  const [dep, fijados] = await Promise.all([leerDepositosNotas(admin), leerFijados(admin)])
+  return armarLocales(rows, dep.genesio, fijados, ahora.toISOString(), dep.conflicto)
 }
 
 export interface ResultadoCorte {
@@ -116,11 +150,12 @@ export async function ejecutarCorte(opts: { simular?: boolean; ahora?: Date } = 
   const admin = createAdminClient()
 
   const rows = await sinArrepentidos(await fetchPedidosLocalesRawVivo(), admin)
-  const genesio = await leerSkusGenesio(admin)
+  const dep = await leerDepositosNotas(admin)
   const { fijados, error: errorFijados } = await leerFijadosEstricto(admin)
   if (errorFijados && !opts.simular) throw new Error(`${AVISO_SIN_TABLAS} (${errorFijados}): no se crea la tarea`)
 
-  const pedidos = armarLocales(rows, genesio, fijados, ahora.toISOString())
+  const { tildes, hay: hayPortal } = await leerTildesGenesio(admin)
+  const pedidos = conPreparacion(armarLocales(rows, dep.genesio, fijados, ahora.toISOString(), dep.conflicto), tildes)
   const corte = armarCorte(pedidos, fecha)
   const tarea = tareaDespachos(corte)
   const base: ResultadoCorte = {
@@ -135,7 +170,8 @@ export async function ejecutarCorte(opts: { simular?: boolean; ahora?: Date } = 
   const filas = pedidos.map(p => {
     const previo = fijados.get(p.groupId)
     const primerCorte = previo?.primerCorte ?? (p.estado === 'a_preparar' ? fecha : null)
-    const comun = { group_id: p.groupId, order_number: p.orderNumber, deposito: p.deposito, primer_corte: primerCorte, ...recorrido(p) }
+    // La columna del tilde de Genesio solo se escribe si el portal ya está instalado (misma migración)
+    const comun = { group_id: p.groupId, order_number: p.orderNumber, deposito: p.deposito, primer_corte: primerCorte, ...recorrido(p), ...(hayPortal && { preparado_genesio_at: p.preparadoGenesioAt }) }
     return previo ? comun : { ...comun, items: p.items as ItemLocal[], cliente: p.cliente, entrega: p.entrega, pagado_at: p.pagadoAt }
   })
   // Lotes separados: en un mismo upsert todas las filas deben traer las mismas columnas

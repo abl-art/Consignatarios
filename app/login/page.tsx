@@ -1,4 +1,5 @@
 'use client'
+import { inicioDeRol } from '@/lib/despacho-acceso'
 
 import { Suspense, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -57,7 +58,7 @@ function LoginForm() {
     }
 
     const rol = data.user?.app_metadata?.rol
-    router.push(rol === 'admin' || rol === 'restringido' ? '/dashboard' : '/mi-dashboard')
+    router.push(inicioDeRol(rol))
   }
 
   return (

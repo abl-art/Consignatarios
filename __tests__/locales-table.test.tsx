@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+vi.mock('@/app/(admin)/compras/envios/EtiquetasGenesio', () => ({ default: () => null }))
 import LocalesTable from '@/app/(admin)/compras/envios/LocalesTable'
-import { armarLocales, type PedidoLocalRaw } from '@/lib/despachos-locales'
+import { armarLocales, conPreparacion, type PedidoLocalRaw } from '@/lib/despachos-locales'
 
 const AHORA = '2026-12-24T12:00:00Z'
 
@@ -30,6 +31,22 @@ const mostrar = () => render(<LocalesTable pedidos={pedidos()} error={null} ahor
 afterEach(cleanup)
 
 describe('LocalesTable', () => {
+  it('muestra quién de Genesio preparó el pedido y lo cuenta en su tarjeta', () => {
+    const ps = conPreparacion(pedidos(), [{ group_id: 'p', preparado_at: '2026-12-23T14:00:00Z', preparado_nombre: 'Lucas' }])
+    render(<LocalesTable pedidos={ps} error={null} ahoraISO={AHORA} />)
+    const tarjeta = within(screen.getByRole('group', { name: 'Resumen' })).getByText('Preparados por Genesio').parentElement!
+    expect(tarjeta.textContent).toContain('1')
+    fireEvent.click(screen.getByRole('button', { name: /Preparado 1/ }))
+    expect(screen.getByText(/Preparado por Genesio · Lucas/)).toBeTruthy()
+  })
+  it('señala el pedido cuyo SKU está informado en los dos depósitos', () => {
+    const ps = armarLocales([raw({ groupId: 'a', orderNumber: 'GM-GEN' }), raw({ groupId: 'b', orderNumber: 'GM-GO', items: [{ sku: 'GO-1', titulo: 'Parlante', cantidad: 1 }] })],
+      new Set(['GEN-1']), new Map(), AHORA, new Set(['GEN-1']))
+    render(<LocalesTable pedidos={ps} error={null} ahoraISO={AHORA} />)
+    const fila = (n: string) => screen.getAllByRole('row').find(f => f.textContent?.includes(n))!
+    expect(within(fila('GM-GEN')).getByText('Depósito en duda')).toBeTruthy()
+    expect(within(fila('GM-GO')).queryByText('Depósito en duda')).toBeNull()
+  })
   it('arranca mostrando lo que hay que preparar en los dos depósitos', () => {
     mostrar()
     expect(numeros().sort()).toEqual(['GM-GEN', 'GM-GO', 'GM-MIX'])

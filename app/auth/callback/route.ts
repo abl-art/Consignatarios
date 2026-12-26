@@ -1,3 +1,4 @@
+import { inicioDeRol } from '@/lib/despacho-acceso'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -36,6 +37,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(new URL(`/login?error=${acceso}`, origin))
   }
 
-  const destino = rol === 'admin' || rol === 'restringido' ? '/dashboard' : '/mi-dashboard'
+  const destino = inicioDeRol(rol)
   return NextResponse.redirect(new URL(destino, origin))
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   armarLocales, contarLocales, resumenLocales, enDeposito, filtrarLocales, skusGenesio, textoParaCopiar,
+  depositoLocalDe, skusEnConflicto, skusEnOtroDeposito, conPreparacion,
   type NotaCompra, type PedidoLocalRaw,
 } from '@/lib/despachos-locales'
 
@@ -205,10 +206,10 @@ describe('resumenLocales: las tarjetas', () => {
   ]
   const pedidos = armarLocales(rows, new Set(['GEN-1']), new Map(), AHORA)
   it('cuenta a preparar, preparados, en viaje y entregados de los últimos 30 días', () => {
-    expect(resumenLocales(pedidos, 'todos', AHORA)).toEqual({ a_preparar: 1, preparado: 1, en_viaje: 3, entregado: 1 })
+    expect(resumenLocales(pedidos, 'todos', AHORA)).toEqual({ a_preparar: 1, preparado: 1, preparado_genesio: 0, en_viaje: 3, entregado: 1 })
   })
   it('respeta el depósito elegido', () => {
-    expect(resumenLocales(pedidos, 'genesio', AHORA)).toEqual({ a_preparar: 0, preparado: 0, en_viaje: 1, entregado: 0 })
+    expect(resumenLocales(pedidos, 'genesio', AHORA)).toEqual({ a_preparar: 0, preparado: 0, preparado_genesio: 0, en_viaje: 1, entregado: 0 })
   })
 })
 
@@ -226,5 +227,77 @@ describe('GoMarket local: el pago queda «en espera» hasta que Yami genera la e
   })
   it('una orden que requiere atención no se muestra aunque haya cumplido las 15 hs', () => {
     expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-23T06:00:00Z' }).estado).toBe('no_listo')
+  })
+})
+
+describe('depósito elegido en la nota de pedido', () => {
+  const local = (over: Partial<NotaCompra> = {}) => nota({ destino: 'local', ...over })
+  it('por defecto es Genesio si el proveedor es Genesio y Go si es otro', () => {
+    expect(depositoLocalDe({ proveedorNombre: 'Genesio Hogar' })).toBe('genesio')
+    expect(depositoLocalDe({ proveedorNombre: 'Avenida Hogar' })).toBe('go')
+    expect(depositoLocalDe({ proveedorNombre: 'Genesio Hogar', depositoLocal: 'go' })).toBe('go')
+  })
+  it('una nota de otro proveedor asignada al depósito Genesio cuenta como de Genesio', () => {
+    expect([...skusGenesio([local({ proveedorNombre: 'Avenida Hogar', depositoLocal: 'genesio' })])]).toEqual(['PE-VP150'])
+  })
+  it('una nota de Genesio asignada al depósito de Go no cuenta', () => {
+    expect(skusGenesio([local({ depositoLocal: 'go' })]).size).toBe(0)
+  })
+  it('el depósito elegido solo vale si el destino es local; si no, sigue la regla del proveedor', () => {
+    expect(skusGenesio([nota({ destino: 'andreani_wh', depositoLocal: 'go' })]).has('PE-VP150')).toBe(true)
+    expect(skusGenesio([nota({ destino: 'andreani_wh', proveedorNombre: 'BGH', depositoLocal: 'genesio' })]).size).toBe(0)
+  })
+  it('hay conflicto cuando un SKU está informado con depósito explícito en los dos', () => {
+    const c = skusEnConflicto([local({ depositoLocal: 'genesio' }), local({ proveedorNombre: 'Avenida Hogar', depositoLocal: 'go' })])
+    expect([...c]).toEqual(['PE-VP150'])
+  })
+  it('una nota vieja sin el campo nunca genera conflicto', () => {
+    expect(skusEnConflicto([nota(), local({ proveedorNombre: 'Avenida Hogar', depositoLocal: 'go' })]).size).toBe(0)
+    expect(skusEnConflicto([nota({ proveedorNombre: 'Avenida Hogar' }), local({ depositoLocal: 'genesio' })]).size).toBe(0)
+  })
+  it('una nota sin informar no genera conflicto', () => {
+    expect(skusEnConflicto([local({ depositoLocal: 'genesio' }), local({ depositoLocal: 'go', gocelular: { estado: 'no_enviado' } })]).size).toBe(0)
+  })
+  it('avisa los SKU de una nota que ya están informados para el otro depósito, sin contarse a sí misma', () => {
+    const esta = local({ id: 'NP-2', depositoLocal: 'go', gocelular: { estado: 'no_enviado' }, items: [{ productoCodigo: 'pe-vp150' }, { productoCodigo: 'OTRO' }] })
+    const informada = local({ id: 'NP-1', depositoLocal: 'genesio' })
+    expect(skusEnOtroDeposito(esta, [informada, esta])).toEqual(['PE-VP150'])
+    expect(skusEnOtroDeposito({ ...esta, depositoLocal: 'genesio' }, [informada, esta])).toEqual([])
+    expect(skusEnOtroDeposito(informada, [informada])).toEqual([])
+  })
+  it('una nota que no es local de GoMarket no avisa nada', () => {
+    const informada = local({ id: 'NP-1', depositoLocal: 'genesio' })
+    expect(skusEnOtroDeposito(nota({ id: 'NP-3', destino: 'andreani_wh', depositoLocal: 'go' }), [informada])).toEqual([])
+  })
+  it('el pedido con un SKU en conflicto queda señalado; el de celulares no', () => {
+    const conf = new Set(['PE-VP150'])
+    expect(armarLocales([raw()], GEN, SIN, AHORA, conf)[0].conflictoDeposito).toBe(true)
+    expect(armarLocales([raw()], GEN, SIN, AHORA)[0].conflictoDeposito).toBe(false)
+    // Para un pedido ya registrado manda el depósito fijado: no queda en duda
+    expect(armarLocales([raw()], GEN, new Map([['g-1', { deposito: 'genesio' as const, primerCorte: null }]]), AHORA, conf)[0].conflictoDeposito).toBe(false)
+    expect(armarLocales([raw({ origen: 'gocelular', orderStatus: 'paid' })], GEN, SIN, AHORA, conf)[0].conflictoDeposito).toBe(false)
+  })
+})
+
+describe('preparado por Genesio', () => {
+  const prep = (over: Partial<PedidoLocalRaw> = {}) => raw({ groupStatus: 'accepted', tracking: '360001', acceptedAt: '2026-12-23T12:00:00Z', ...over })
+  const tilde = { group_id: 'g-1', preparado_at: '2026-12-24T11:00:00Z', preparado_nombre: 'Lucas' }
+  it('sin tilde el pedido no figura como preparado por Genesio', () => {
+    const p = uno(prep())
+    expect([p.preparadoGenesioAt, p.preparadoGenesioPor]).toEqual([null, null])
+  })
+  it('el tilde del operador se suma al pedido con quién y cuándo', () => {
+    const [p] = conPreparacion([uno(prep())], [tilde])
+    expect([p.preparadoGenesioAt, p.preparadoGenesioPor]).toEqual(['2026-12-24T11:00:00Z', 'Lucas'])
+  })
+  it('un tilde de otro pedido no lo toca', () => {
+    expect(conPreparacion([uno(prep())], [{ ...tilde, group_id: 'otro' }])[0].preparadoGenesioAt).toBeNull()
+  })
+  it('la tarjeta cuenta los preparados por Genesio que Andreani todavía no retiró', () => {
+    const ps = conPreparacion(
+      [uno(prep()), uno(prep({ groupId: 'g-2' })), uno(prep({ groupId: 'g-3', groupStatus: 'in_transit', admittedAt: '2026-12-24T10:00:00Z' }))],
+      [tilde, { ...tilde, group_id: 'g-3' }])
+    const r = resumenLocales(ps, 'todos', AHORA)
+    expect([r.preparado, r.preparado_genesio, r.en_viaje]).toEqual([2, 1, 1])
   })
 })

@@ -1,3 +1,4 @@
+import { esOperadorExterno } from '@/lib/despacho-acceso'
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { getCertificados, getCierreFilas } from '@/lib/actions/seguros'
@@ -28,6 +29,7 @@ export async function GET(request: Request) {
     const supabaseAuth = createClient()
     const { data: { user } } = await supabaseAuth.auth.getUser()
     if (!user) return NextResponse.json({ error: 'No autenticado' }, { status: 401 })
+    if (esOperadorExterno(user)) return NextResponse.json({ error: 'Sin permiso' }, { status: 403 })
 
     const cierre = new URL(request.url).searchParams.get('cierre')
     if (cierre) {

@@ -2,6 +2,7 @@ import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 import { rutaPermitida, primeraRutaPermitida } from '@/lib/permisos'
 import type { Permisos } from '@/lib/permisos-catalogo'
+import { inicioDeRol, redireccionDespacho } from '@/lib/despacho-acceso'
 
 export async function middleware(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request })
@@ -51,7 +52,7 @@ export async function middleware(request: NextRequest) {
   if (pathname === '/login') {
     if (user) {
       const rol = user.app_metadata?.rol
-      return NextResponse.redirect(new URL(rol === 'admin' || rol === 'restringido' ? '/dashboard' : '/mi-dashboard', request.url))
+      return NextResponse.redirect(new URL(inicioDeRol(rol), request.url))
     }
     return supabaseResponse
   }
@@ -61,13 +62,19 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL('/login', request.url))
   }
 
+  const rol = user.app_metadata?.rol
+
+  // Portal de despacho (proveedores externos): el rol `despacho` no sale de
+  // /despacho — va ANTES de cualquier allowlist — y nadie más entra, salvo admin.
+  const aDespacho = redireccionDespacho(rol, pathname)
+  if (aDespacho) return NextResponse.redirect(new URL(aDespacho, request.url))
+  if (rol === 'despacho') return supabaseResponse
+
   // Allowlist: páginas que cualquier usuario logueado puede ver, sin pasar
   // por el chequeo de permisos (evita loops de redirect).
   if (pathname === '/sin-acceso') {
     return supabaseResponse
   }
-
-  const rol = user.app_metadata?.rol
 
   // Restringido: default deny TOTAL — rutaPermitida se chequea contra
   // CUALQUIER pathname que haya pasado los allowlists de arriba (no solo
