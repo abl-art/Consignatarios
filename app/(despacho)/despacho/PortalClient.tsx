@@ -7,6 +7,7 @@
 
 import { useEffect, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
+import FiltroProducto from './FiltroProducto'
 import { accionAvisoVisto, accionDeshacer, accionPreparado, accionSinStock, accionYaLoTengo } from '@/lib/actions/despacho-portal'
 import { productosPortal, type DatosPortal, type MotivoAnulado, type PedidoPortal, type TableroDeposito } from '@/lib/despacho-genesio'
 
@@ -157,22 +158,7 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
             ) : (
               <>
                 {productos.length > 1 && (
-                  <div role="group" aria-label="Filtrar por producto" className="mb-3 bg-white border border-gray-200 rounded-xl p-3">
-                    <p className="text-xs text-gray-500 mb-2">Elegí un producto para preparar juntos todos sus pedidos.</p>
-                    <div className="flex flex-wrap gap-2">
-                      <button type="button" aria-pressed={!elegido} onClick={() => setProducto(null)}
-                        className={`px-3 py-2 text-sm rounded-lg border text-left ${!elegido ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'}`}>
-                        <span className="font-semibold">Todos</span> · {d.paraPreparar.length} pedidos
-                      </button>
-                      {productos.map(x => (
-                        <button key={x.clave} type="button" aria-pressed={elegido?.clave === x.clave} onClick={() => setProducto(x.clave)}
-                          className={`px-3 py-2 text-sm rounded-lg border text-left ${elegido?.clave === x.clave ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'}`}>
-                          {x.sku && <span className="font-mono font-semibold">{x.sku}</span>}{x.sku && ' · '}{x.titulo}
-                          <span className="block text-xs opacity-75">{x.pedidos} {x.pedidos === 1 ? 'pedido' : 'pedidos'}{x.unidades !== x.pedidos ? ` · ${x.unidades} unidades` : ''}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  <FiltroProducto productos={productos} total={d.paraPreparar.length} elegido={elegido} onElegir={setProducto} />
                 )}
                 <div className="flex items-center mb-3">
                   <p className="text-xs text-gray-500">El más viejo arriba. Imprimí la etiqueta, pegala en el paquete y recién ahí marcá «Preparado».</p>
