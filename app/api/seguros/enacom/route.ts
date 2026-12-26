@@ -1,3 +1,4 @@
+import { esOperadorExterno } from '@/lib/despacho-acceso'
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { consultarImeiEnacom } from '@/lib/enacom'
@@ -19,6 +20,7 @@ export async function GET(request: NextRequest) {
   const supabaseAuth = createClient()
   const { data: { user } } = await supabaseAuth.auth.getUser()
   if (!user) return NextResponse.json({ error: 'No autenticado' }, { status: 401 })
+  if (esOperadorExterno(user)) return NextResponse.json({ error: 'Sin permiso' }, { status: 403 })
 
   const imei = request.nextUrl.searchParams.get('imei') ?? ''
   if (!/^\d{14,16}$/.test(imei)) {

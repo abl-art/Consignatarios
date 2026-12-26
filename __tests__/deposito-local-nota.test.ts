@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const h = vi.hoisted(() => ({ fila: null as { value: string } | null, guardado: null as Record<string, unknown> | null }))
+const h = vi.hoisted(() => ({ fila: null as { value: string } | null, guardado: null as Record<string, unknown> | null, permiso: true, pedido: [] as string[] }))
 
 vi.mock('@/lib/supabase/admin', () => ({
   createAdminClient: () => ({
@@ -11,6 +11,9 @@ vi.mock('@/lib/supabase/admin', () => ({
   }),
 }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/lib/permisos-server', () => ({
+  requierePermiso: async (...a: string[]) => { h.pedido = a; if (!h.permiso) throw new Error('Sin permiso para esta acción') },
+}))
 
 import { actualizarDepositoLocalPedido, actualizarDestinoPedido } from '@/lib/actions/compras'
 
@@ -18,7 +21,7 @@ const pedido = (over: Record<string, unknown> = {}) => {
   h.fila = { value: JSON.stringify({ id: 'NP-1', plataforma: 'gomarket', destino: 'local', items: [], ...over }) }
 }
 
-beforeEach(() => { h.fila = null; h.guardado = null })
+beforeEach(() => { h.fila = null; h.guardado = null; h.permiso = true; h.pedido = [] })
 
 describe('actualizarDepositoLocalPedido', () => {
   it('guarda el depósito en una nota local de GoMarket', async () => {
@@ -30,6 +33,12 @@ describe('actualizarDepositoLocalPedido', () => {
     pedido({ gocelular: { estado: 'informado' }, depositoLocal: 'genesio' })
     expect(await actualizarDepositoLocalPedido('NP-1', 'go')).toEqual({ ok: true })
     expect(h.guardado?.depositoLocal).toBe('go')
+  })
+  it('exige permiso para operar el Gestor de Pedidos: sin él no toca la nota', async () => {
+    pedido(); h.permiso = false
+    expect(await actualizarDepositoLocalPedido('NP-1', 'genesio')).toEqual({ error: 'Sin permiso para esta acción' })
+    expect(h.pedido).toEqual(['compras', 'gestor', 'operar'])
+    expect(h.guardado).toBeNull()
   })
   it('rechaza un depósito que no existe', async () => {
     pedido()

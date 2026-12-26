@@ -51,6 +51,7 @@ function consulta(tabla: string) {
     if (orden) { const { col, asc } = orden; out.sort((a, b) => String(a[col]).localeCompare(String(b[col])) * (asc ? 1 : -1)) }
     if (rango) out = out.slice(rango[0], rango[1] + 1)
     if (tope !== null) out = out.slice(0, tope)
+    if (!rango && tope === null) out = out.slice(0, 1000)   // tope por defecto de PostgREST
     return { data: out, error: null }
   }
   const q = {
@@ -130,6 +131,12 @@ describe('lecturas', () => {
     h.rows = [preparado()]; h.tablas.despachos_preparacion = tildes()
     const [p] = (await getLocales()).pedidos
     expect([p.preparadoGenesioAt, p.preparadoGenesioPor]).toEqual(['2026-12-23T14:00:00Z', 'Lucas'])
+  })
+  it('con más de mil tildes los lee todos (PostgREST corta en mil por consulta)', async () => {
+    h.rows = [preparado()]
+    h.tablas.despachos_preparacion = [...Array.from({ length: 1000 }, (_, i) => tildes({ group_id: `v${String(i).padStart(4, '0')}` })[0]), ...tildes({ group_id: 'g1' })]
+    await ejecutarCorte({ ahora: DIA1 })
+    expect(fila('g1').preparado_genesio_at).toBe('2026-12-23T14:00:00Z')
   })
   it('un tilde anulado no cuenta, y sin la tabla del portal la pestaña sigue andando', async () => {
     h.rows = [preparado()]; h.tablas.despachos_preparacion = tildes({ anulado_at: '2026-12-23T15:00:00Z' })

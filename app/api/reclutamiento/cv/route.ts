@@ -1,3 +1,4 @@
+import { esOperadorExterno } from '@/lib/despacho-acceso'
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
 import { createClient } from '@/lib/supabase/server'
@@ -14,6 +15,7 @@ export async function POST(request: NextRequest) {
     const supabaseAuth = createClient()
     const { data: { user } } = await supabaseAuth.auth.getUser()
     if (!user) return NextResponse.json({ error: 'No autenticado' }, { status: 401 })
+    if (esOperadorExterno(user)) return NextResponse.json({ error: 'Sin permiso' }, { status: 403 })
 
     const formData = await request.formData()
     const file = formData.get('cv') as File | null

@@ -6,6 +6,7 @@ import { revalidatePath } from 'next/cache'
 import { elegirCosto, type CostoProveedor } from '@/lib/lista-precios'
 import { normalizarMarca } from '@/lib/marca'
 import { listaFacturas, agregarFactura, quitarFactura } from '@/lib/facturas-pedido'
+import { requierePermiso } from '@/lib/permisos-server'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -333,6 +334,8 @@ export async function actualizarDestinoPedido(pedidoId: string, destino: string)
 // nuestro: GOmarket recibe siempre destination 'local', así que se puede
 // corregir aunque la nota ya esté informada.
 export async function actualizarDepositoLocalPedido(pedidoId: string, deposito: string) {
+  // Las server actions se pueden invocar desde cualquier página: el permiso se valida acá
+  try { await requierePermiso('compras', 'gestor', 'operar') } catch { return { error: 'Sin permiso para esta acción' } }
   if (deposito !== 'go' && deposito !== 'genesio') return { error: 'Depósito inválido' }
   const supabase = createAdminClient()
   const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()

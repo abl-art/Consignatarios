@@ -81,10 +81,15 @@ export async function leerFijados(admin: Admin = createAdminClient()): Promise<F
  * todavía no existe (o falla): la pestaña y el corte siguen sin ese dato.
  */
 export async function leerTildesGenesio(admin: Admin = createAdminClient()): Promise<{ tildes: TildeGenesio[]; hay: boolean }> {
-  const { data, error } = await admin.from('despachos_preparacion').select('group_id, preparado_at, preparado_nombre')
-    .not('preparado_at', 'is', null).is('anulado_at', null)
-  if (error) return { tildes: [], hay: false }
-  return { tildes: (data ?? []) as TildeGenesio[], hay: true }
+  const tildes: TildeGenesio[] = []
+  for (let desde = 0; ; desde += PAGINA) {
+    const { data, error } = await admin.from('despachos_preparacion').select('group_id, preparado_at, preparado_nombre')
+      .not('preparado_at', 'is', null).is('anulado_at', null).order('group_id').range(desde, desde + PAGINA - 1)
+    if (error) return { tildes: [], hay: false }
+    const filas = (data ?? []) as TildeGenesio[]
+    tildes.push(...filas)
+    if (filas.length < PAGINA) return { tildes, hay: true }
+  }
 }
 
 /** Pedidos locales para la pestaña (réplica cacheada 5 min). Nunca lanza: si GoMarket no responde lo dice. */

@@ -13,8 +13,9 @@ export interface SesionDespacho {
   soloLectura: boolean
 }
 
-const nombreDe = (u: { email?: string | null; user_metadata?: Record<string, unknown> | null }) => {
-  const n = typeof u.user_metadata?.nombre === 'string' ? u.user_metadata.nombre.trim() : ''
+// El nombre queda registrado en cada tilde: sale de app_metadata, que el usuario no puede editar
+const nombreDe = (u: { email?: string | null; app_metadata?: Record<string, unknown> | null }) => {
+  const n = typeof u.app_metadata?.nombre === 'string' ? u.app_metadata.nombre.trim() : ''
   return n || (u.email ?? '').split('@')[0] || 'Operador'
 }
 

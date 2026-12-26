@@ -129,12 +129,13 @@ export default function EtiquetasGenesio() {
     try {
       let guardadas = 0
       const rechazadas: string[] = []
+      const sinApartar: string[] = []
       for (const t of tandas(aSubir)) {
-        const r = await enviar('guardar', t, Object.fromEntries(t.map(a => [a.nombre, mapa[a.nombre]]))) as { guardadas: number; rechazadas: string[] }
-        guardadas += r.guardadas; rechazadas.push(...r.rechazadas)
+        const r = await enviar('guardar', t, Object.fromEntries(t.map(a => [a.nombre, mapa[a.nombre]]))) as { guardadas: number; rechazadas: string[]; sinApartar?: string[] }
+        guardadas += r.guardadas; rechazadas.push(...r.rechazadas); sinApartar.push(...(r.sinApartar ?? []))
       }
       setAnalisis(null)
-      setMensaje({ tipo: rechazadas.length ? 'error' : 'ok', texto: `${guardadas} etiqueta${guardadas === 1 ? '' : 's'} publicada${guardadas === 1 ? '' : 's'} en el portal de Genesio.${rechazadas.length ? ` ${rechazadas.length} no se guardaron porque el pedido ya no espera etiqueta.` : ''}` })
+      setMensaje({ tipo: rechazadas.length || sinApartar.length ? 'error' : 'ok', texto: `${guardadas} etiqueta${guardadas === 1 ? '' : 's'} publicada${guardadas === 1 ? '' : 's'} en el portal de Genesio.${rechazadas.length ? ` ${rechazadas.length} no se guardaron porque el pedido ya no espera etiqueta.` : ''}${sinApartar.length ? ` No se publicó la de ${sinApartar.join(', ')}: Genesio ya lo había preparado con la etiqueta anterior y todavía no confirmó que apartó ese paquete. Pediles que toquen «Ya lo aparté» y volvé a subirla.` : ''}` })
       await cargar()
     } catch (e) {
       setMensaje({ tipo: 'error', texto: e instanceof Error ? e.message : 'No se pudieron guardar las etiquetas.' })

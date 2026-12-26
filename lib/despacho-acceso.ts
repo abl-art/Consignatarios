@@ -4,6 +4,14 @@
 export const ROL_DESPACHO = 'despacho'
 export const RUTA_DESPACHO = '/despacho'
 
+/**
+ * ¿Es un operador externo? El middleware no cubre /api: los route handlers
+ * que solo piden «estar logueado» lo usan para dejarlo afuera.
+ */
+export function esOperadorExterno(user: { app_metadata?: Record<string, unknown> | null } | null | undefined): boolean {
+  return user?.app_metadata?.rol === ROL_DESPACHO
+}
+
 const esDelPortal = (pathname: string) => pathname === RUTA_DESPACHO || pathname.startsWith(`${RUTA_DESPACHO}/`)
 
 /** A dónde va cada rol después de iniciar sesión. */

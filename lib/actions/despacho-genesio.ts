@@ -88,19 +88,21 @@ export async function sincronizarPreparacion(ahora: Date = new Date(), pedidosLe
   for (const a of cambios.anular) {
     const { data } = await admin.from('despachos_preparacion')
       .update({ anulado_at: iso, anulado_motivo: a.motivo, actualizado_at: iso })
-      .eq('group_id', a.groupId).is('anulado_at', null).is('retirado_at', null).select('group_id, order_number, productos, tracking')
-    const f = (data ?? [])[0] as { order_number: string; productos: string | null; tracking: string } | undefined
+      .eq('group_id', a.groupId).is('anulado_at', null).is('retirado_at', null).select('group_id, order_number, productos, tracking, preparado_at')
+    const f = (data ?? [])[0] as { order_number: string; productos: string | null; tracking: string; preparado_at: string | null } | undefined
     if (!f) continue
     res.anulados++
     await evento(admin, a.groupId, 'anulado', null, { tracking: f.tracking, nota: a.motivo })
-    if (!a.estabaTildado) continue
-    res.noEntregar++
+    // Se decide con la fila recién anulada: un tilde pudo entrar después de la lectura
+    if (!f.preparado_at) continue
     const porque = a.motivo === 'cancelado' ? 'el pedido se canceló' : a.motivo === 'arrepentimiento' ? 'el cliente se arrepintió' : 'la etiqueta cambió y hay que reimprimirla'
-    await crearTareaYAvisar(
+    const aviso = await crearTareaYAvisar(
       `NO ENTREGAR en Genesio: ${f.order_number}`,
       `Genesio ya había marcado como preparado el pedido ${f.order_number} (${f.productos ?? 'sin detalle'}, tracking ${f.tracking}) y ${porque}.\n\nEn el portal de Genesio aparece en rojo como «NO ENTREGAR» hasta que confirmen que lo apartaron. Conviene avisarles también por otro medio para que Andreani no se lo lleve.`,
       'urgente',
     )
+    if ('error' in aviso && aviso.error) console.error(`[despacho] no se pudo crear la tarea NO ENTREGAR de ${f.order_number}: ${aviso.error}`)
+    else res.noEntregar++
   }
   for (const r of cambios.retirados) {
     const { data } = await admin.from('despachos_preparacion')
@@ -156,20 +158,26 @@ export async function leerCandidatos(ahora: Date = new Date()): Promise<{ candid
 /** Guarda los PDF ya asignados a su pedido. Rechaza lo que no sea un pedido de Genesio esperando etiqueta. */
 export async function registrarEtiquetas(
   items: { groupId: string; pdf: Buffer }[], quien: Quien, ahora: Date = new Date(),
-): Promise<{ ok: true; guardadas: number; rechazadas: string[] } | { error: string }> {
+): Promise<{ ok: true; guardadas: number; rechazadas: string[]; sinApartar: string[] } | { error: string }> {
   const admin = createAdminClient()
   const desde = await leerDesde(admin)
   if (!desde) return { error: 'Falta definir la fecha de arranque del portal de Genesio.' }
   let pedidos: PedidoLocal[]
   try { pedidos = await getLocalesVivo(ahora) } catch { return { error: SIN_GOMARKET } }
-  const candidatos = new Map(candidatosEtiqueta(pedidos, await leerFilas(admin), desde).map(c => [c.groupId, c]))
+  const filas = await leerFilas(admin)
+  const candidatos = new Map(candidatosEtiqueta(pedidos, filas, desde).map(c => [c.groupId, c]))
+  // Paquetes ya preparados con la etiqueta vieja que Genesio todavía no confirmó haber apartado
+  const sinConfirmar = new Set(filas.filter(f => f.anulado_at && f.preparado_at && !f.aviso_visto_at).map(f => f.group_id))
   const iso = ahora.toISOString()
   const rechazadas: string[] = []
+  const sinApartar: string[] = []
   let guardadas = 0
 
   for (const item of items) {
     const c = candidatos.get(item.groupId)
     if (!c) { rechazadas.push(item.groupId); continue }
+    // Publicar la etiqueta nueva borraría el «NO ENTREGAR»: primero tienen que apartar el paquete viejo
+    if (sinConfirmar.has(c.groupId)) { sinApartar.push(c.orderNumber); continue }
     const path = rutaEtiqueta(PROVEEDOR_GENESIO, c.groupId, c.tracking)
     const subida = await guardarEtiqueta(path, item.pdf)
     if (!subida.ok) { rechazadas.push(item.groupId); continue }
@@ -192,7 +200,7 @@ export async function registrarEtiquetas(
     await evento(admin, c.groupId, 'etiqueta_cargada', quien, { tracking: c.tracking })
     guardadas++
   }
-  return { ok: true, guardadas, rechazadas }
+  return { ok: true, guardadas, rechazadas, sinApartar }
 }
 
 /** El PDF para el operador. La primera descarga habilita el tilde de «preparado». */
@@ -268,12 +276,20 @@ export async function marcarSinStock(groupId: string, motivo: string, quien: Qui
     .update({ sin_stock_at: iso, sin_stock_por: quien.id, sin_stock_motivo: nota, actualizado_at: iso })
     .eq('group_id', groupId).is('sin_stock_at', null).is('preparado_at', null).is('anulado_at', null).is('retirado_at', null).select('group_id')
   if ((data ?? []).length === 0) return { error: YA_NO_ESTA }
-  await evento(t.admin, groupId, 'sin_stock', quien, { nota })
-  await crearTareaYAvisar(
+  const aviso = await crearTareaYAvisar(
     `Genesio no tiene el producto: ${t.fila.order_number}`,
     `${quien.nombre} (Genesio) avisó que no puede preparar el pedido ${t.fila.order_number} (${t.fila.productos ?? 'sin detalle'}, tracking ${t.fila.tracking}).\n\nMotivo: ${nota}\n\nEl pedido salió de su lista «para preparar». Si consiguen el producto pueden tocar «Ya lo tengo» y vuelve solo.`,
     'urgente',
   )
+  if ('error' in aviso && aviso.error) {
+    // Sin aviso nadie se entera: se deshace la marca para que lo vuelva a intentar
+    await t.admin.from('despachos_preparacion')
+      .update({ sin_stock_at: null, sin_stock_por: null, sin_stock_motivo: null, actualizado_at: iso })
+      .eq('group_id', groupId).eq('sin_stock_por', quien.id).is('anulado_at', null).is('retirado_at', null)
+    console.error(`[despacho] no se pudo crear la tarea de «no lo tengo» de ${t.fila.order_number}: ${aviso.error}`)
+    return { error: 'No pudimos avisar a GOcelular. Probá de nuevo en un momento.' }
+  }
+  await evento(t.admin, groupId, 'sin_stock', quien, { nota })
   return { ok: true }
 }
 

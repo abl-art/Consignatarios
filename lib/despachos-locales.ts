@@ -184,7 +184,8 @@ function armar(
   return {
     groupId: r.groupId, orderNumber: r.orderNumber,
     deposito: celular ? 'go' : fijado?.deposito ?? calculado,
-    conflictoDeposito: !celular && r.items.some(i => conflicto.has(norm(i.sku))),
+    // Para un pedido ya registrado manda el depósito fijado
+    conflictoDeposito: !celular && !fijado && r.items.some(i => conflicto.has(norm(i.sku))),
     preparadoGenesioAt: null, preparadoGenesioPor: null,
     estado, retirado, entregado: retirado && (r.groupStatus === 'delivered' || Boolean(r.deliveredAt)), origen,
     cliente: r.clienteNombre ?? '—',

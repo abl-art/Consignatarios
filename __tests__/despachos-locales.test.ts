@@ -273,6 +273,8 @@ describe('depósito elegido en la nota de pedido', () => {
     const conf = new Set(['PE-VP150'])
     expect(armarLocales([raw()], GEN, SIN, AHORA, conf)[0].conflictoDeposito).toBe(true)
     expect(armarLocales([raw()], GEN, SIN, AHORA)[0].conflictoDeposito).toBe(false)
+    // Para un pedido ya registrado manda el depósito fijado: no queda en duda
+    expect(armarLocales([raw()], GEN, new Map([['g-1', { deposito: 'genesio' as const, primerCorte: null }]]), AHORA, conf)[0].conflictoDeposito).toBe(false)
     expect(armarLocales([raw({ origen: 'gocelular', orderStatus: 'paid' })], GEN, SIN, AHORA, conf)[0].conflictoDeposito).toBe(false)
   })
 })

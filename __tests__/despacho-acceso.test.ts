@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { inicioDeRol, redireccionDespacho } from '@/lib/despacho-acceso'
+import { esOperadorExterno, inicioDeRol, redireccionDespacho } from '@/lib/despacho-acceso'
 
 describe('acceso del rol despacho', () => {
   it('el operador de un proveedor solo entra a su portal', () => {
@@ -22,5 +22,11 @@ describe('acceso del rol despacho', () => {
   it('cada rol tiene su inicio', () => {
     expect([inicioDeRol('admin'), inicioDeRol('restringido'), inicioDeRol('despacho'), inicioDeRol('consignatario'), inicioDeRol(undefined)])
       .toEqual(['/dashboard', '/dashboard', '/despacho', '/mi-dashboard', '/mi-dashboard'])
+  })
+  it('reconoce al operador externo para cerrarle las rutas de /api, que el middleware no cubre', () => {
+    expect(esOperadorExterno({ app_metadata: { rol: 'despacho' } })).toBe(true)
+    expect(esOperadorExterno({ app_metadata: { rol: 'admin' } })).toBe(false)
+    expect(esOperadorExterno({ app_metadata: {} })).toBe(false)
+    expect(esOperadorExterno({ user_metadata: { rol: 'despacho' } } as never)).toBe(false)
   })
 })

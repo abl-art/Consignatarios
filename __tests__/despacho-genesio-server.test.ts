@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   rows: [] as unknown[],
   replicaCaida: false,
   tareas: [] as { titulo: string; detalle: string; prioridad: string }[],
+  tareaError: null as string | null,
 }))
 const PK: Record<string, string> = { despachos_preparacion: 'group_id', despachos_preparacion_eventos: 'id', flujo_config: 'key' }
 
@@ -65,7 +66,7 @@ vi.mock('@/lib/actions/despachos-locales', () => ({
   },
 }))
 vi.mock('@/lib/backlog-server', () => ({
-  crearTareaYAvisar: async (titulo: string, detalle: string, prioridad: string) => { h.tareas.push({ titulo, detalle, prioridad }); return { ok: true, id: `t-${h.tareas.length}` } },
+  crearTareaYAvisar: async (titulo: string, detalle: string, prioridad: string) => { if (h.tareaError) return { error: h.tareaError }; h.tareas.push({ titulo, detalle, prioridad }); return { ok: true, id: `t-${h.tareas.length}` } },
 }))
 
 import {
@@ -97,19 +98,19 @@ const listo = async () => { await cargar(); await descargarEtiqueta('g1', MARCOS
 
 beforeEach(() => {
   h.tablas = { despachos_preparacion: [], despachos_preparacion_eventos: [], flujo_config: [{ key: 'despacho_genesio_desde', value: '2026-12-26T03:00:00Z' }] }
-  h.archivos = {}; h.rows = [raw()]; h.replicaCaida = false; h.tareas = []
+  h.archivos = {}; h.rows = [raw()]; h.replicaCaida = false; h.tareas = []; h.tareaError = null
 })
 
 describe('etiquetas', () => {
   it('cargar la etiqueta deja el pedido en el portal, en el día hábil que corresponde', async () => {
-    expect(await cargar()).toEqual({ ok: true, guardadas: 1, rechazadas: [] })
+    expect(await cargar()).toEqual({ ok: true, guardadas: 1, rechazadas: [], sinApartar: [] })
     expect(fila()).toMatchObject({ proveedor: 'genesio', order_number: 'GM-1', tracking: '360000000000001', corte: '2026-12-28', etiqueta_cargada_por: 'y' })
     const r = await leerPortal(MARCOS, AHORA)
     expect(r.datos!.paraPreparar.map(p => p.orderNumber)).toEqual(['GM-1'])
   })
   it('no acepta una etiqueta para un pedido que no es de Genesio o no espera etiqueta', async () => {
     h.rows = [raw(), raw({ groupId: 'go', orderNumber: 'GM-GO', tracking: '360000000000002', items: [{ sku: 'GO-1', titulo: 'Parlante', cantidad: 1 }] })]
-    expect(await cargar(['go', 'g1', 'no-existe'])).toEqual({ ok: true, guardadas: 1, rechazadas: ['go', 'no-existe'] })
+    expect(await cargar(['go', 'g1', 'no-existe'])).toEqual({ ok: true, guardadas: 1, rechazadas: ['go', 'no-existe'], sinApartar: [] })
     expect(h.tablas.despachos_preparacion.map(f => f.group_id)).toEqual(['g1'])
   })
   it('sin fecha de arranque configurada no se carga nada', async () => {
@@ -132,6 +133,7 @@ describe('etiquetas', () => {
     h.rows = [raw({ tracking: '360000000000099' })]
     await sincronizarPreparacion(AHORA)
     expect(fila().anulado_motivo).toBe('etiqueta_regenerada')
+    await marcarAvisoVisto('g1', LUCIA, AHORA)   // apartaron el paquete con la etiqueta vieja
     await cargar()
     expect(fila()).toMatchObject({ tracking: '360000000000099', anulado_at: null, preparado_at: null, etiqueta_impresa_at: null })
     expect((await leerPortal(MARCOS, AHORA)).datos!.paraPreparar).toHaveLength(1)
@@ -205,6 +207,12 @@ describe('no lo tengo', () => {
     p = (await leerPortal(MARCOS, AHORA)).datos!
     expect([p.paraPreparar.length, p.sinStock.length]).toEqual([1, 0])
   })
+  it('si no pudimos avisarnos, el pedido sigue en su lista y se lo dice para que reintente', async () => {
+    await listo(); h.tareaError = 'timeout'
+    expect(await marcarSinStock('g1', 'vino roto', MARCOS, AHORA)).toMatchObject({ error: expect.stringMatching(/avisar/i) })
+    const p = (await leerPortal(MARCOS, AHORA)).datos!
+    expect([p.paraPreparar.length, p.sinStock.length]).toEqual([1, 0])
+  })
   it('pide un motivo', async () => {
     await listo()
     expect(await marcarSinStock('g1', '  ', MARCOS, AHORA)).toMatchObject({ error: expect.any(String) })
@@ -224,6 +232,22 @@ describe('sincronización', () => {
     expect(p.noEntregar.map(x => x.motivo)).toEqual(['cancelado'])
     expect(await marcarAvisoVisto('g1', LUCIA, AHORA)).toEqual({ ok: true })
     expect((await leerPortal(MARCOS, AHORA)).datos!.noEntregar).toEqual([])
+  })
+  it('cargar la etiqueta nueva no borra un NO ENTREGAR que Genesio todavía no confirmó', async () => {
+    await listo(); await marcarPreparado('g1', MARCOS, AHORA)
+    h.rows = [raw({ tracking: '360000000000002' })]
+    await sincronizarPreparacion(AHORA)
+    expect(await cargar()).toEqual({ ok: true, guardadas: 0, rechazadas: [], sinApartar: ['GM-1'] })
+    expect((await leerPortal(MARCOS, AHORA)).datos!.noEntregar).toHaveLength(1)
+    await marcarAvisoVisto('g1', LUCIA, AHORA)
+    expect(await cargar()).toEqual({ ok: true, guardadas: 1, rechazadas: [], sinApartar: [] })
+    const p = (await leerPortal(MARCOS, AHORA)).datos!
+    expect([p.noEntregar.length, p.paraPreparar.length]).toEqual([0, 1])
+  })
+  it('si la tarea de NO ENTREGAR no se pudo crear, no la cuenta como avisada', async () => {
+    await listo(); await marcarPreparado('g1', MARCOS, AHORA)
+    h.rows = [raw({ orderStatus: 'cancelled' })]; h.tareaError = 'timeout'
+    expect(await sincronizarPreparacion(AHORA)).toEqual({ anulados: 1, noEntregar: 0, retirados: 0 })
   })
   it('cancelado sin haber sido tildado se anula sin tarea', async () => {
     await cargar()

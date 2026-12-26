@@ -50,8 +50,7 @@ export async function invitarUsuarioDespacho(email: string, nombre: string): Pro
   if (error || !data?.user) return { ok: false, error: error?.message ?? 'No se pudo invitar' }
 
   const { error: metaError } = await admin.auth.admin.updateUserById(data.user.id, {
-    app_metadata: { rol: ROL_DESPACHO, proveedor: PROVEEDOR_GENESIO },
-    user_metadata: { nombre: quien },
+    app_metadata: { rol: ROL_DESPACHO, proveedor: PROVEEDOR_GENESIO, nombre: quien },
   })
   if (metaError) {
     // Sin rol la cuenta no sirve y bloquearía reinvitar: se borra
