@@ -1,15 +1,17 @@
 'use client'
 
 // Pestaña Warehouses locales: pedidos de GoMarket que salen del «Depósito
-// local», separados por depósito físico (Go o Genesio). Dos estados, que
-// salen solos de GoMarket: a preparar (liberado, sin etiqueta) y preparado
-// (con etiqueta). Lo que todavía no se liberó no se muestra. Solo lectura.
+// local», separados por depósito físico (Go o Genesio). Etapas: a preparar
+// (liberado, sin etiqueta), en preparación (solo Genesio: etiqueta publicada
+// en su portal), preparado (Go: con etiqueta; Genesio: tildado por el
+// operador) y despachado (lo ingresó Andreani). Lo que todavía no se liberó
+// no se muestra. Solo lectura.
 // Muestra el nombre del cliente: no loguear.
 
 import EtiquetasGenesio from './EtiquetasGenesio'
 import { useMemo, useState } from 'react'
 import { LABEL_ORIGEN,
-  ESTADOS_VISIBLES, LABEL_DEPOSITO, LABEL_ESTADO, contarLocales, filtrarLocales, resumenLocales, textoParaCopiar,
+  ESTADOS_VISIBLES, LABEL_DEPOSITO, LABEL_ETAPA, contarLocales, filtrarLocales, resumenLocales, textoParaCopiar,
   type EstadoVisible, type FiltroDeposito, type PedidoLocal,
 } from '@/lib/despachos-locales'
 
@@ -20,8 +22,14 @@ const DEPOSITOS: { id: FiltroDeposito; label: string }[] = [
   { id: 'genesio', label: 'Genesio' },
 ]
 const AYUDA: Record<EstadoVisible, string> = {
-  a_preparar: 'Pedidos liberados y sin etiqueta: hay que generarla. Los de Genesio, mandársela a Genesio. El depósito de Go incluye las órdenes de GOcelular que se despachan desde ahí (columna Origen).',
-  preparado: 'Pedidos con la etiqueta generada que todavía están en el depósito. Cuando Andreani los retira salen de esta lista y quedan en el historial.',
+  a_preparar: 'Pedidos liberados y sin etiqueta: hay que generarla. Los de Genesio siguen acá hasta que la etiqueta esté subida en «Etiquetas de Genesio». El depósito de Go incluye las órdenes de GOcelular que se despachan desde ahí (columna Origen).',
+  en_preparacion: 'Pedidos de Genesio con la etiqueta publicada en su portal, que el operador todavía no tildó como preparados.',
+  preparado: 'Pedidos listos que todavía están en el depósito: los de Go con la etiqueta generada y los de Genesio tildados por el operador. Cuando Andreani los ingresa pasan a Despachado.',
+  despachado: 'Pedidos que Andreani ya ingresó y todavía no entregó.',
+}
+const VACIO: Record<EstadoVisible, string> = {
+  a_preparar: 'No hay pedidos para preparar', en_preparacion: 'Genesio no tiene pedidos en preparación',
+  preparado: 'Sin pedidos preparados', despachado: 'Sin pedidos en viaje',
 }
 
 const fecha = (iso: string) => new Date(iso).toLocaleDateString('es-AR', { timeZone: AR, day: '2-digit', month: '2-digit' })
@@ -32,8 +40,20 @@ function chip(activo: boolean): string {
 }
 
 function detalleEstado(p: PedidoLocal): string {
-  return p.estado === 'preparado' ? `Pedido preparado · etiqueta del ${fecha(p.estadoDesde)}` : `A preparar · ${hace(p.diasEnEstado)}`
+  if (p.etapa === 'despachado') return `Despachado el ${fecha(p.despachadoAt ?? p.estadoDesde)}`
+  if (p.etapa === 'preparado') {
+    return p.preparadoGenesioAt
+      ? `Preparado por Genesio · ${p.preparadoGenesioPor ?? 'operador'} · ${fecha(p.preparadoGenesioAt)}`
+      : `Preparado · etiqueta del ${fecha(p.estadoDesde)}`
+  }
+  if (p.etapa === 'en_preparacion') {
+    return `En preparación · publicada el ${p.etiquetaPortalAt ? fecha(p.etiquetaPortalAt) : '—'} · ${p.etiquetaImpresaAt ? `etiqueta bajada el ${fecha(p.etiquetaImpresaAt)}` : 'todavía no la bajaron'}`
+  }
+  if (p.faltaSubirEtiqueta) return `Etiqueta generada el ${fecha(p.estadoDesde)} · falta subirla al portal de Genesio`
+  return `A preparar · ${hace(p.diasEnEstado)}`
 }
+
+const marcaRoja = 'ml-1.5 px-1.5 py-0.5 rounded-full border bg-red-50 text-red-700 border-red-200'
 
 export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: PedidoLocal[]; error: string | null; ahoraISO: string }) {
   const [deposito, setDeposito] = useState<FiltroDeposito>('todos')
@@ -68,10 +88,10 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
 
       <div role="group" aria-label="Resumen" className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
         {([
-          ['A preparar', resumen.a_preparar, 'sin etiqueta', 'text-amber-700'],
+          ['A preparar', resumen.a_preparar, 'sin etiqueta, o sin subir a Genesio', 'text-amber-700'],
+          ['En preparación', resumen.en_preparacion, 'publicados en el portal de Genesio', 'text-sky-700'],
           ['Preparados', resumen.preparado, 'esperan a Andreani', 'text-blue-700'],
-          ['Preparados por Genesio', resumen.preparado_genesio, 'ya tildados en su portal', 'text-teal-700'],
-          ['En viaje', resumen.en_viaje, 'retirados, sin entregar', 'text-purple-700'],
+          ['Despachados', resumen.despachado, 'ingresados a Andreani, sin entregar', 'text-purple-700'],
           ['Entregados', resumen.entregado, 'últimos 30 días', 'text-green-700'],
         ] as const).map(([titulo, n, nota, color]) => (
           <div key={titulo} className="border border-gray-200 rounded-xl px-4 py-3">
@@ -94,7 +114,7 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
         <span className="text-xs text-gray-500 w-16">Estado</span>
         {ESTADOS_VISIBLES.map(e => (
           <button key={e} type="button" aria-pressed={estado === e} onClick={() => setEstado(e)} className={chip(estado === e)}>
-            {LABEL_ESTADO[e]} <span className="tabular-nums font-semibold">{conteo[deposito][e]}</span>
+            {LABEL_ETAPA[e]} <span className="tabular-nums font-semibold">{conteo[deposito][e]}</span>
           </button>
         ))}
         <button
@@ -109,7 +129,7 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
       <p className="text-xs text-gray-500 mb-4">{AYUDA[estado]}</p>
 
       {filas.length === 0 ? (
-        <p className="text-sm text-gray-400 py-6 text-center">{estado === 'a_preparar' ? 'No hay pedidos para preparar' : 'Sin pedidos preparados'}</p>
+        <p className="text-sm text-gray-400 py-6 text-center">{VACIO[estado]}</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
@@ -150,10 +170,10 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
                   </td>
                   <td className="px-2 py-2 text-gray-600 whitespace-nowrap">
                     {detalleEstado(p)}
-                    {p.estado === 'preparado' && p.preparadoGenesioAt && (
-                      <span className="ml-1.5 px-1.5 py-0.5 rounded-full border bg-teal-50 text-teal-700 border-teal-200">Preparado por Genesio · {p.preparadoGenesioPor ?? 'operador'} · {fecha(p.preparadoGenesioAt)}</span>
-                    )}
-                    {p.estado === 'a_preparar' && p.primerCorte && <span className="text-gray-400"> · en la lista desde {p.primerCorte.slice(8, 10)}/{p.primerCorte.slice(5, 7)}</span>}
+                    {p.etapa === 'a_preparar' && !p.faltaSubirEtiqueta && p.primerCorte && <span className="text-gray-400"> · en la lista desde {p.primerCorte.slice(8, 10)}/{p.primerCorte.slice(5, 7)}</span>}
+                    {p.noEntregar && <span className={marcaRoja} title="Genesio lo había preparado y quedó sin efecto. Falta que confirmen en su portal que apartaron el paquete.">NO ENTREGAR · sin confirmar</span>}
+                    {p.sinStockMotivo && <span className={marcaRoja}>Genesio no lo tiene: {p.sinStockMotivo}</span>}
+                    {p.despachadoSinTildar && <span className="ml-1.5 px-1.5 py-0.5 rounded-full border bg-amber-50 text-amber-800 border-amber-200" title="Andreani se lo llevó sin que el operador de Genesio lo marcara como preparado.">Sin tildar</span>}
                   </td>
                 </tr>
               ))}

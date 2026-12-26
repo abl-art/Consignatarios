@@ -77,18 +77,21 @@ export async function leerFijados(admin: Admin = createAdminClient()): Promise<F
 }
 
 /**
- * Tildes «preparado» vigentes del portal de Genesio. `hay` es false si la tabla
- * todavía no existe (o falla): la pestaña y el corte siguen sin ese dato.
+ * Filas del portal de Genesio y su fecha de arranque. `hay` es false si la
+ * tabla todavía no existe (o falla): la pestaña y el corte siguen sin ese dato.
  */
-export async function leerTildesGenesio(admin: Admin = createAdminClient()): Promise<{ tildes: TildeGenesio[]; hay: boolean }> {
+export async function leerTildesGenesio(admin: Admin = createAdminClient()): Promise<{ tildes: TildeGenesio[]; hay: boolean; desde: string | null }> {
+  const { data: arranque } = await admin.from('flujo_config').select('value').eq('key', 'despacho_genesio_desde').maybeSingle()
+  const desdePortal = typeof arranque?.value === 'string' && arranque.value ? arranque.value : null
   const tildes: TildeGenesio[] = []
   for (let desde = 0; ; desde += PAGINA) {
-    const { data, error } = await admin.from('despachos_preparacion').select('group_id, preparado_at, preparado_nombre')
-      .not('preparado_at', 'is', null).is('anulado_at', null).order('group_id').range(desde, desde + PAGINA - 1)
-    if (error) return { tildes: [], hay: false }
+    const { data, error } = await admin.from('despachos_preparacion')
+      .select('group_id, tracking, etiqueta_cargada_at, etiqueta_impresa_at, preparado_at, preparado_nombre, sin_stock_at, sin_stock_motivo, anulado_at, aviso_visto_at')
+      .order('group_id').range(desde, desde + PAGINA - 1)
+    if (error) return { tildes: [], hay: false, desde: null }
     const filas = (data ?? []) as TildeGenesio[]
     tildes.push(...filas)
-    if (filas.length < PAGINA) return { tildes, hay: true }
+    if (filas.length < PAGINA) return { tildes, hay: true, desde: desdePortal }
   }
 }
 
@@ -96,8 +99,8 @@ export async function leerTildesGenesio(admin: Admin = createAdminClient()): Pro
 export async function getLocales(ahora: Date = new Date()): Promise<{ pedidos: PedidoLocal[]; error: string | null }> {
   try {
     const admin = createAdminClient()
-    const [rows, dep, fijados, { tildes }] = await Promise.all([fetchPedidosLocalesRaw().then(r => sinArrepentidos(r, admin)), leerDepositosNotas(admin), leerFijados(admin), leerTildesGenesio(admin)])
-    return { pedidos: conPreparacion(armarLocales(rows, dep.genesio, fijados, ahora.toISOString(), dep.conflicto), tildes), error: null }
+    const [rows, dep, fijados, { tildes, desde }] = await Promise.all([fetchPedidosLocalesRaw().then(r => sinArrepentidos(r, admin)), leerDepositosNotas(admin), leerFijados(admin), leerTildesGenesio(admin)])
+    return { pedidos: conPreparacion(armarLocales(rows, dep.genesio, fijados, ahora.toISOString(), dep.conflicto), tildes, desde), error: null }
   } catch (e) {
     console.error('[despachos-locales] getLocales:', e instanceof Error ? e.message : 'error')
     return { pedidos: [], error: 'No se pudieron leer los pedidos locales de GoMarket. Probá de nuevo en unos minutos.' }

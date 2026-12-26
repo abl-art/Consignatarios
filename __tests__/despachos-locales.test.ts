@@ -141,10 +141,10 @@ describe('armado y filtros', () => {
     expect(ps.map(p => [p.orderNumber, p.retirado])).toEqual([['GM-ESPERA', false], ['GM-RETIRADO', true], ['GM-VIAJE', true], ['GM-ENTREGADO', true]])
     expect(filtrarLocales(ps, { deposito: 'todos', estado: 'preparado' }).map(p => p.orderNumber)).toEqual(['GM-ESPERA'])
   })
-  it('hay solo dos estados a la vista y las cantidades coinciden con el filtro', () => {
+  it('hay cuatro etapas a la vista y las cantidades coinciden con el filtro', () => {
     const c = contarLocales(lista())
-    expect(Object.keys(c.todos)).toEqual(['a_preparar', 'preparado'])
-    expect(c.todos).toEqual({ a_preparar: 3, preparado: 1 })
+    expect(Object.keys(c.todos)).toEqual(['a_preparar', 'en_preparacion', 'preparado', 'despachado'])
+    expect(c.todos).toMatchObject({ a_preparar: 3, en_preparacion: 0, preparado: 1 })
     expect(c.go.a_preparar).toBe(2)
     expect(c.genesio.a_preparar).toBe(2)
   })
@@ -205,11 +205,11 @@ describe('resumenLocales: las tarjetas', () => {
     raw({ groupId: 'i', ...trk, groupStatus: 'in_transit', items: [{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1 }] }),
   ]
   const pedidos = armarLocales(rows, new Set(['GEN-1']), new Map(), AHORA)
-  it('cuenta a preparar, preparados, en viaje y entregados de los últimos 30 días', () => {
-    expect(resumenLocales(pedidos, 'todos', AHORA)).toEqual({ a_preparar: 1, preparado: 1, preparado_genesio: 0, en_viaje: 3, entregado: 1 })
+  it('cuenta a preparar, preparados, despachados y entregados de los últimos 30 días', () => {
+    expect(resumenLocales(pedidos, 'todos', AHORA)).toEqual({ a_preparar: 1, en_preparacion: 0, preparado: 1, despachado: 3, entregado: 1 })
   })
   it('respeta el depósito elegido', () => {
-    expect(resumenLocales(pedidos, 'genesio', AHORA)).toEqual({ a_preparar: 0, preparado: 0, preparado_genesio: 0, en_viaje: 1, entregado: 0 })
+    expect(resumenLocales(pedidos, 'genesio', AHORA)).toEqual({ a_preparar: 0, en_preparacion: 0, preparado: 0, despachado: 1, entregado: 0 })
   })
 })
 
@@ -293,11 +293,68 @@ describe('preparado por Genesio', () => {
   it('un tilde de otro pedido no lo toca', () => {
     expect(conPreparacion([uno(prep())], [{ ...tilde, group_id: 'otro' }])[0].preparadoGenesioAt).toBeNull()
   })
-  it('la tarjeta cuenta los preparados por Genesio que Andreani todavía no retiró', () => {
-    const ps = conPreparacion(
-      [uno(prep()), uno(prep({ groupId: 'g-2' })), uno(prep({ groupId: 'g-3', groupStatus: 'in_transit', admittedAt: '2026-12-24T10:00:00Z' }))],
-      [tilde, { ...tilde, group_id: 'g-3' }])
-    const r = resumenLocales(ps, 'todos', AHORA)
-    expect([r.preparado, r.preparado_genesio, r.en_viaje]).toEqual([2, 1, 1])
+})
+
+describe('etapas del pedido en Warehouses locales', () => {
+  const DESDE = '2026-12-22T03:00:00Z'
+  const conEtiqueta = (over: Partial<PedidoLocalRaw> = {}) => raw({ groupStatus: 'accepted', tracking: '360001', acceptedAt: '2026-12-23T12:00:00Z', ...over })
+  const filaPortal = (over: Record<string, unknown> = {}) => ({
+    group_id: 'g-1', tracking: '360001', etiqueta_cargada_at: '2026-12-23T13:00:00Z', etiqueta_impresa_at: null,
+    preparado_at: null, preparado_nombre: null, sin_stock_at: null, sin_stock_motivo: null, anulado_at: null, aviso_visto_at: null, ...over,
+  })
+  const ver = (r: PedidoLocalRaw, filas: ReturnType<typeof filaPortal>[] = [], gen = GEN) => conPreparacion([uno(r, gen)], filas, DESDE)[0]
+
+  it('sin etiqueta está a preparar; el de Go con etiqueta está preparado', () => {
+    expect(ver(raw()).etapa).toBe('a_preparar')
+    expect(ver(conEtiqueta(), [], new Set()).etapa).toBe('preparado')
+  })
+  it('el de Genesio con etiqueta generada y sin subir sigue a preparar, marcado', () => {
+    const p = ver(conEtiqueta())
+    expect([p.etapa, p.faltaSubirEtiqueta]).toEqual(['a_preparar', true])
+  })
+  it('con la etiqueta publicada en el portal pasa a en preparación, y se sabe si la bajaron', () => {
+    const p = ver(conEtiqueta(), [filaPortal({ etiqueta_impresa_at: '2026-12-23T14:00:00Z' })])
+    expect([p.etapa, p.faltaSubirEtiqueta, p.etiquetaPortalAt, p.etiquetaImpresaAt]).toEqual(['en_preparacion', false, '2026-12-23T13:00:00Z', '2026-12-23T14:00:00Z'])
+  })
+  it('con el tilde del operador pasa a preparado', () => {
+    const p = ver(conEtiqueta(), [filaPortal({ preparado_at: '2026-12-23T15:00:00Z', preparado_nombre: 'Lucas' })])
+    expect([p.etapa, p.preparadoGenesioPor]).toEqual(['preparado', 'Lucas'])
+  })
+  it('una etiqueta publicada para un tracking viejo no cuenta: hay que subir la nueva', () => {
+    const p = ver(conEtiqueta(), [filaPortal({ tracking: '359999', preparado_at: '2026-12-23T15:00:00Z' })])
+    expect([p.etapa, p.faltaSubirEtiqueta, p.preparadoGenesioAt]).toEqual(['a_preparar', true, null])
+  })
+  it('lo de Genesio con etiqueta anterior al arranque del portal queda como preparado, igual que antes', () => {
+    const p = ver(conEtiqueta({ acceptedAt: '2026-12-21T12:00:00Z' }))
+    expect([p.etapa, p.faltaSubirEtiqueta]).toEqual(['preparado', false])
+  })
+  it('cuando Andreani lo ingresa pasa a despachado; si nadie lo tildó, lo dice', () => {
+    const retirado = conEtiqueta({ groupStatus: 'in_transit', admittedAt: '2026-12-24T10:00:00Z' })
+    const sin = ver(retirado, [filaPortal()])
+    const con = ver(retirado, [filaPortal({ preparado_at: '2026-12-23T15:00:00Z' })])
+    expect([sin.etapa, sin.despachadoSinTildar, con.etapa, con.despachadoSinTildar]).toEqual(['despachado', true, 'despachado', false])
+    expect(ver(conEtiqueta({ groupStatus: 'delivered', deliveredAt: '2026-12-24T11:00:00Z' })).etapa).toBe('entregado')
+  })
+  it('lo de Go despachado nunca figura como sin tildar', () => {
+    expect(ver(conEtiqueta({ groupStatus: 'in_transit', admittedAt: '2026-12-24T10:00:00Z' }), [], new Set()).despachadoSinTildar).toBe(false)
+  })
+  it('«no lo tengo» y «no entregar» quedan marcados en el pedido', () => {
+    expect(ver(conEtiqueta(), [filaPortal({ sin_stock_at: '2026-12-23T15:00:00Z', sin_stock_motivo: 'roto' })])).toMatchObject({ etapa: 'en_preparacion', sinStockMotivo: 'roto' })
+    expect(ver(conEtiqueta({ tracking: '360002' }), [filaPortal({ preparado_at: '2026-12-23T15:00:00Z', anulado_at: '2026-12-23T16:00:00Z' })]).noEntregar).toBe(true)
+    expect(ver(conEtiqueta({ tracking: '360002' }), [filaPortal({ preparado_at: '2026-12-23T15:00:00Z', anulado_at: '2026-12-23T16:00:00Z', aviso_visto_at: '2026-12-23T17:00:00Z' })]).noEntregar).toBe(false)
+  })
+  it('los filtros, los chips y las tarjetas van por etapa', () => {
+    const ps = conPreparacion([
+      uno(raw({ groupId: 'a' })),
+      uno(conEtiqueta({ groupId: 'b' })),
+      uno(conEtiqueta({ groupId: 'c' })),
+      uno(conEtiqueta({ groupId: 'd' })),
+      uno(conEtiqueta({ groupId: 'e', groupStatus: 'in_transit', admittedAt: '2026-12-24T10:00:00Z' })),
+      uno(conEtiqueta({ groupId: 'f', groupStatus: 'delivered', deliveredAt: '2026-12-24T11:00:00Z' })),
+    ], [filaPortal({ group_id: 'c' }), filaPortal({ group_id: 'd', preparado_at: '2026-12-23T15:00:00Z' })], DESDE)
+    const ids = (estado: 'a_preparar' | 'en_preparacion' | 'preparado' | 'despachado') => filtrarLocales(ps, { deposito: 'todos', estado }).map(p => p.groupId).sort()
+    expect([ids('a_preparar'), ids('en_preparacion'), ids('preparado'), ids('despachado')]).toEqual([['a', 'b'], ['c'], ['d'], ['e']])
+    expect(contarLocales(ps).genesio).toEqual({ a_preparar: 2, en_preparacion: 1, preparado: 1, despachado: 1 })
+    expect(resumenLocales(ps, 'todos', AHORA)).toEqual({ a_preparar: 2, en_preparacion: 1, preparado: 1, despachado: 1, entregado: 1 })
   })
 })

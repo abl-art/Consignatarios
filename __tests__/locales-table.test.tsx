@@ -31,13 +31,39 @@ const mostrar = () => render(<LocalesTable pedidos={pedidos()} error={null} ahor
 afterEach(cleanup)
 
 describe('LocalesTable', () => {
-  it('muestra quién de Genesio preparó el pedido y lo cuenta en su tarjeta', () => {
-    const ps = conPreparacion(pedidos(), [{ group_id: 'p', preparado_at: '2026-12-23T14:00:00Z', preparado_nombre: 'Lucas' }])
+  it('lo de Genesio recorre a preparar → en preparación → preparado → despachado según su portal', () => {
+    const DESDE = '2026-12-22T00:00:00Z'
+    const et = (id: string, n: string, over: Partial<PedidoLocalRaw> = {}) => raw({ groupId: id, orderNumber: n, groupStatus: 'accepted', tracking: `36000${id}`, acceptedAt: '2026-12-23T12:00:00Z', ...over })
+    const fila = (id: string, over: Record<string, unknown> = {}) => ({ group_id: id, tracking: `36000${id}`, etiqueta_cargada_at: '2026-12-23T13:00:00Z', etiqueta_impresa_at: null, preparado_at: null, preparado_nombre: null, ...over })
+    const ps = conPreparacion(armarLocales([
+      et('1', 'GM-SUBIR'), et('2', 'GM-PUBLI'), et('3', 'GM-TILDE'), et('4', 'GM-VIAJE', { groupStatus: 'in_transit', admittedAt: '2026-12-24T10:00:00Z' }),
+    ], new Set(['GEN-1']), new Map(), AHORA), [fila('2'), fila('3', { preparado_at: '2026-12-23T15:00:00Z', preparado_nombre: 'Lucas' }), fila('4')], DESDE)
     render(<LocalesTable pedidos={ps} error={null} ahoraISO={AHORA} />)
-    const tarjeta = within(screen.getByRole('group', { name: 'Resumen' })).getByText('Preparados por Genesio').parentElement!
-    expect(tarjeta.textContent).toContain('1')
+    expect(numeros()).toEqual(['GM-SUBIR'])
+    expect(screen.getByText(/falta subirla al portal de Genesio/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /En preparación 1/ }))
+    expect(numeros()).toEqual(['GM-PUBLI'])
+    expect(screen.getByText(/En preparación · publicada el 23\/12 · todavía no la bajaron/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Preparado 1/ }))
-    expect(screen.getByText(/Preparado por Genesio · Lucas/)).toBeTruthy()
+    expect(numeros()).toEqual(['GM-TILDE'])
+    expect(screen.getByText(/Preparado por Genesio · Lucas · 23\/12/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Despachado 1/ }))
+    expect(numeros()).toEqual(['GM-VIAJE'])
+    expect(screen.getByText(/Despachado el 24\/12/)).toBeTruthy()
+    expect(screen.getByText('Sin tildar')).toBeTruthy()
+    const tarjeta = (n: string) => within(screen.getByRole('group', { name: 'Resumen' })).getByText(n).parentElement!.textContent!.match(/\d+/)![0]
+    expect([tarjeta('A preparar'), tarjeta('En preparación'), tarjeta('Preparados'), tarjeta('Despachados'), tarjeta('Entregados')]).toEqual(['1', '1', '1', '1', '0'])
+  })
+  it('marca en rojo el pedido que Genesio no tiene y el que no hay que entregar', () => {
+    const p = (id: string, n: string) => raw({ groupId: id, orderNumber: n, groupStatus: 'accepted', tracking: `36000${id}`, acceptedAt: '2026-12-23T12:00:00Z' })
+    const ps = conPreparacion(armarLocales([p('1', 'GM-FALTA'), p('2', 'GM-NOENT')], new Set(['GEN-1']), new Map(), AHORA), [
+      { group_id: '1', tracking: '360001', etiqueta_cargada_at: '2026-12-23T13:00:00Z', preparado_at: null, preparado_nombre: null, sin_stock_at: '2026-12-23T14:00:00Z', sin_stock_motivo: 'vino roto' },
+      { group_id: '2', tracking: '359999', etiqueta_cargada_at: '2026-12-23T13:00:00Z', preparado_at: '2026-12-23T14:00:00Z', preparado_nombre: 'Lucas', anulado_at: '2026-12-23T15:00:00Z' },
+    ], '2026-12-22T00:00:00Z')
+    render(<LocalesTable pedidos={ps} error={null} ahoraISO={AHORA} />)
+    expect(screen.getByText(/NO ENTREGAR/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /En preparación 1/ }))
+    expect(screen.getByText(/Genesio no lo tiene: vino roto/)).toBeTruthy()
   })
   it('señala el pedido cuyo SKU está informado en los dos depósitos', () => {
     const ps = armarLocales([raw({ groupId: 'a', orderNumber: 'GM-GEN' }), raw({ groupId: 'b', orderNumber: 'GM-GO', items: [{ sku: 'GO-1', titulo: 'Parlante', cantidad: 1 }] })],
@@ -65,16 +91,16 @@ describe('LocalesTable', () => {
     expect(numeros().sort()).toEqual(['GM-GO', 'GM-MIX'])
     expect(screen.getByText('Mixto')).toBeTruthy()
   })
-  it('Preparado muestra «Pedido preparado» con la fecha de la etiqueta y el tracking con enlace a Andreani', () => {
+  it('Preparado muestra «Preparado» con la fecha de la etiqueta y el tracking con enlace a Andreani', () => {
     mostrar()
     fireEvent.click(screen.getByRole('button', { name: /Preparado 1/ }))
     expect(numeros()).toEqual(['GM-PREP'])
     expect(screen.getByRole('link', { name: '360001' }).getAttribute('href')).toBe('https://www.andreani.com/envio/360001')
-    expect(screen.getByText('Pedido preparado · etiqueta del 20/12')).toBeTruthy()
+    expect(screen.getByText('Preparado · etiqueta del 20/12')).toBeTruthy()
   })
-  it('hay solo dos estados y un pedido sin liberar no aparece en ninguno', () => {
+  it('un pedido sin liberar no aparece en ninguna etapa', () => {
     mostrar()
-    expect(screen.queryByRole('button', { name: /En espera|Despachado/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /En espera|Sin liberar/ })).toBeNull()
     expect(numeros()).not.toContain('GM-ESP')
     fireEvent.click(screen.getByRole('button', { name: /Preparado 1/ }))
     expect(numeros()).not.toContain('GM-ESP')
@@ -104,7 +130,7 @@ describe('LocalesTable', () => {
     expect(within(fila('SO-1')).getByText('GOcelular')).toBeTruthy()
     expect(within(fila('GM-GO')).getByText('GoMarket')).toBeTruthy()
   })
-  it('arriba hay tarjetas con cuántos hay a preparar, preparados, en viaje y entregados', () => {
+  it('arriba hay tarjetas con cuántos hay a preparar, preparados, despachados y entregados', () => {
     render(<LocalesTable pedidos={armarLocales([
       raw({ groupId: 'a' }),
       raw({ groupId: 'c', tracking: '360002', acceptedAt: '2026-12-22T12:00:00Z', groupStatus: 'in_transit' }),
@@ -112,6 +138,6 @@ describe('LocalesTable', () => {
       raw({ groupId: 'e2', tracking: '360004', acceptedAt: '2026-12-22T12:00:00Z', groupStatus: 'delivered', deliveredAt: '2026-12-23T13:00:00Z' }),
     ], new Set(), new Map(), AHORA)} error={null} ahoraISO={AHORA} />)
     const tarjeta = (n: string) => within(screen.getByRole('group', { name: 'Resumen' })).getByText(n).parentElement!.textContent
-    expect([tarjeta('A preparar'), tarjeta('Preparados'), tarjeta('En viaje'), tarjeta('Entregados')].map(t => t!.match(/\d+/)![0])).toEqual(['1', '0', '1', '2'])
+    expect([tarjeta('A preparar'), tarjeta('Preparados'), tarjeta('Despachados'), tarjeta('Entregados')].map(t => t!.match(/\d+/)![0])).toEqual(['1', '0', '1', '2'])
   })
 })

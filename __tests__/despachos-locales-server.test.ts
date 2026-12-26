@@ -132,6 +132,14 @@ describe('lecturas', () => {
     const [p] = (await getLocales()).pedidos
     expect([p.preparadoGenesioAt, p.preparadoGenesioPor]).toEqual(['2026-12-23T14:00:00Z', 'Lucas'])
   })
+  it('la pestaña calcula la etapa de lo de Genesio con la fecha de arranque del portal', async () => {
+    h.rows = [preparado()]
+    expect((await getLocales()).pedidos[0].etapa).toBe('preparado')   // sin arranque cargado: como antes
+    h.tablas.flujo_config.push({ key: 'despacho_genesio_desde', value: '2026-12-22T03:00:00Z' })
+    expect((await getLocales()).pedidos[0]).toMatchObject({ etapa: 'a_preparar', faltaSubirEtiqueta: true })
+    h.tablas.despachos_preparacion = [{ group_id: 'g1', tracking: '360001', etiqueta_cargada_at: '2026-12-23T13:00:00Z', preparado_at: null, preparado_nombre: null, anulado_at: null }]
+    expect((await getLocales()).pedidos[0].etapa).toBe('en_preparacion')
+  })
   it('con más de mil tildes los lee todos (PostgREST corta en mil por consulta)', async () => {
     h.rows = [preparado()]
     h.tablas.despachos_preparacion = [...Array.from({ length: 1000 }, (_, i) => tildes({ group_id: `v${String(i).padStart(4, '0')}` })[0]), ...tildes({ group_id: 'g1' })]
