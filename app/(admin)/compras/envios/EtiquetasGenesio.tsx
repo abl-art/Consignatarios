@@ -102,7 +102,11 @@ export default function EtiquetasGenesio() {
         const r = await enviar('texto', t) as { textos: { nombre: string; valido: boolean; texto: string }[] }
         for (const x of r.textos) { if (x.valido) textos.push({ nombre: x.nombre, texto: x.texto }); else invalidos.push(x.nombre) }
       }
-      const reparto = asignarEtiquetas(textos, estado.candidatos)
+      // La lista de pedidos se vuelve a leer: la etiqueta pudo generarse después de abrir la pantalla
+      const fresco = await estadoEtiquetas()
+      if (fresco.error) throw new Error(fresco.error)
+      setEstado(fresco)
+      const reparto = asignarEtiquetas(textos, fresco.candidatos)
       setAnalisis({ archivos: livianos, ...reparto, invalidos })
     } catch (e) {
       setMensaje({ tipo: 'error', texto: e instanceof Error ? e.message : 'No se pudieron leer los PDF.' })
