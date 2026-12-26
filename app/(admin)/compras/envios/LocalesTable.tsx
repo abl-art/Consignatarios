@@ -179,6 +179,7 @@ export default function LocalesTable({ pedidos, error, ahoraISO }: { pedidos: Pe
                     ))}
                     {detalleEstado(p)}
                     {p.etapa === 'a_preparar' && !p.faltaSubirEtiqueta && p.primerCorte && <span className="text-gray-400"> · en la lista desde {p.primerCorte.slice(8, 10)}/{p.primerCorte.slice(5, 7)}</span>}
+                    {p.requiereAtencion && <span className={marcaRoja} title={`GoMarket no pudo generar la etiqueta y dejó la orden en «Requiere atención». ${p.requiereAtencion}`}>Requiere atención en GoMarket</span>}
                     {p.noEntregar && <span className={marcaRoja} title="Genesio lo había preparado y quedó sin efecto. Falta que confirmen en su portal que apartaron el paquete.">NO ENTREGAR · sin confirmar</span>}
                     {p.sinStockMotivo && <span className={marcaRoja}>Genesio no lo tiene: {p.sinStockMotivo}</span>}
                     {p.despachadoSinTildar && <span className="ml-1.5 px-1.5 py-0.5 rounded-full border bg-amber-50 text-amber-800 border-amber-200" title="Andreani se lo llevó sin que el operador de Genesio lo marcara como preparado.">Sin tildar</span>}

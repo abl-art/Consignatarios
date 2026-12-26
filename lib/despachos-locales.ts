@@ -34,6 +34,8 @@ export const LABEL_ORIGEN: Record<OrigenLocal, string> = { gomarket: 'GoMarket',
 export interface PedidoLocalRaw {
   groupId: string; orderNumber: string
   orderStatus: string; attentionPreviousStatus: string | null
+  /** Motivo por el que GoMarket dejó la orden en «Requiere atención» */
+  attentionReason?: string | null
   groupStatus: string
   clienteNombre: string | null; deliveryType: string | null   // 'home' | 'branch'
   paidAt: string; holdReleasedAt: string | null
@@ -77,6 +79,8 @@ export interface PedidoLocal {
   etiquetaPortalAt: string | null; etiquetaImpresaAt: string | null
   /** Genesio avisó que no tiene el producto (su motivo) */
   sinStockMotivo: string | null
+  /** GoMarket la dejó en «Requiere atención» antes de tener etiqueta: el motivo (hay que resolverlo allá) */
+  requiereAtencion: string | null
   /** Genesio lo había preparado y quedó sin efecto: falta que confirmen que lo apartaron */
   noEntregar: boolean
   /** Andreani se lo llevó sin que Genesio lo tildara */
@@ -165,10 +169,13 @@ function estadoDe(r: PedidoLocalRaw, ahora: number): EstadoLocal {
   // orden paga que ya cumplió las 15 hs de espera. En los pedidos locales la
   // orden sigue «paid_on_hold» hasta que Yami genera la etiqueta (verificado
   // 24/12: 114 de 125 pasaron a «fulfilling» en el mismo minuto que la etiqueta).
+  // Una orden en «Requiere atención» se trata según el estado del que venía: sigue
+  // siendo nuestra para preparar, sólo que trabada (la pestaña la marca en rojo).
   if (r.groupStatus !== 'queued') return 'no_listo'
-  if (r.orderStatus === 'fulfilling') return 'a_preparar'
+  const status = r.orderStatus === 'requires_attention' ? r.attentionPreviousStatus : r.orderStatus
+  if (status === 'fulfilling') return 'a_preparar'
   const cumplioEspera = Boolean(r.holdReleasedAt) || (Boolean(r.holdUntil) && new Date(r.holdUntil!).getTime() <= ahora)
-  return r.orderStatus === 'paid_on_hold' && cumplioEspera ? 'a_preparar' : 'no_listo'
+  return status === 'paid_on_hold' && cumplioEspera ? 'a_preparar' : 'no_listo'
 }
 
 function armar(
@@ -208,6 +215,7 @@ function armar(
     preparadoGenesioAt: null, preparadoGenesioPor: null,
     etapa: estado === 'a_preparar' ? 'a_preparar' : estado !== 'preparado' ? 'oculto' : !retirado ? 'preparado' : r.groupStatus === 'delivered' || r.deliveredAt ? 'entregado' : 'despachado',
     faltaSubirEtiqueta: false, etiquetaPortalAt: null, etiquetaImpresaAt: null, sinStockMotivo: null, noEntregar: false, despachadoSinTildar: false,
+    requiereAtencion: estado === 'a_preparar' && r.orderStatus === 'requires_attention' ? r.attentionReason?.trim() || 'sin motivo informado' : null,
     estado, retirado, entregado: retirado && (r.groupStatus === 'delivered' || Boolean(r.deliveredAt)), origen,
     cliente: r.clienteNombre ?? '—',
     entrega: r.deliveryType === 'home' ? 'Domicilio' : r.deliveryType === 'branch' ? 'Sucursal' : '—',

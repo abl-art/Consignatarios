@@ -92,6 +92,20 @@ describe('estado', () => {
     expect(uno({ orderStatus: 'paid_on_hold', holdReleasedAt: null }).estado).toBe('no_listo')
     expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', holdReleasedAt: null }).estado).toBe('no_listo')
   })
+  it('orden que GoMarket dejó en «Requiere atención» sin etiqueta: se ve en A preparar con el motivo', () => {
+    const motivo = 'SKU 20001: falta peso, largo, ancho, alto para generar la etiqueta.'
+    // Venía de la espera de 15 hs ya cumplida (hold vencido) o de «en preparación»
+    const vencida = uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-20T10:00:00Z', attentionReason: motivo })
+    expect(vencida.estado).toBe('a_preparar')
+    expect(vencida.etapa).toBe('a_preparar')
+    expect(vencida.requiereAtencion).toBe(motivo)
+    expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'fulfilling', attentionReason: null }).requiereAtencion).toBe('sin motivo informado')
+    // Sin atención pendiente no hay marca; con etiqueta ya generada tampoco (la atención es de otra cosa)
+    expect(uno().requiereAtencion).toBeNull()
+    expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'fulfilling', groupStatus: 'accepted', tracking: '1', acceptedAt: '2026-12-22T12:00:00Z', attentionReason: motivo }).requiereAtencion).toBeNull()
+    // Venía de un estado que no era para preparar: sigue oculta
+    expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'fulfilled', attentionReason: motivo }).estado).toBe('no_listo')
+  })
   it('arrepentimiento del cliente sin resolver → no está listo; ya levantado → a preparar', () => {
     expect(uno({ withdrawalRequestedAt: '2026-12-23T10:00:00Z', withdrawalClearedAt: null }).estado).toBe('no_listo')
     expect(uno({ withdrawalRequestedAt: '2026-12-23T10:00:00Z', withdrawalClearedAt: '2026-12-23T12:00:00Z' }).estado).toBe('a_preparar')
@@ -183,8 +197,8 @@ describe('solo se prepara lo que el sistema de origen da por pago, liberado y si
   it('con arrepentimiento sin resolver no se muestra ni como preparado, aunque ya tenga etiqueta', () => {
     expect(uno({ tracking: '360001', groupStatus: 'accepted', withdrawalRequestedAt: '2026-12-23T10:00:00Z' }).estado).toBe('no_listo')
   })
-  it('GoMarket: una orden que no está en preparación (requiere atención) no se lista para preparar', () => {
-    expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'fulfilling' }).estado).toBe('no_listo')
+  it('GoMarket: una orden en «Requiere atención» por arrepentimiento del cliente no se lista para preparar', () => {
+    expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'fulfilling', attentionReason: 'El cliente pidió el arrepentimiento', withdrawalRequestedAt: '2026-12-23T10:00:00Z' }).estado).toBe('no_listo')
   })
   it('GoMarket: un grupo que no está en cola de preparación no se lista para preparar', () => {
     expect(uno({ groupStatus: 'accepted' }).estado).toBe('no_listo')
@@ -225,8 +239,8 @@ describe('GoMarket local: el pago queda «en espera» hasta que Yami genera la e
   it('cumplidas las 15 hs pero con arrepentimiento pendiente no se muestra', () => {
     expect(uno({ ...espera, holdUntil: '2026-12-23T06:00:00Z', withdrawalRequestedAt: '2026-12-23T01:00:00Z' }).estado).toBe('no_listo')
   })
-  it('una orden que requiere atención no se muestra aunque haya cumplido las 15 hs', () => {
-    expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2026-12-23T06:00:00Z' }).estado).toBe('no_listo')
+  it('una orden que requiere atención y todavía no cumplió las 15 hs no se muestra', () => {
+    expect(uno({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', holdReleasedAt: null, holdUntil: '2027-01-30T06:00:00Z' }).estado).toBe('no_listo')
   })
 })
 

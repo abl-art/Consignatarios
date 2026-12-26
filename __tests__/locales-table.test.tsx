@@ -78,6 +78,16 @@ describe('LocalesTable', () => {
     expect(within(fila('GM-GEN')).getByText('Depósito en duda')).toBeTruthy()
     expect(within(fila('GM-GO')).queryByText('Depósito en duda')).toBeNull()
   })
+  it('marca en rojo el pedido que GoMarket dejó en «Requiere atención», con el motivo', () => {
+    const ps = armarLocales([raw({ groupId: 'a', orderNumber: 'GM-ATEN', orderStatus: 'requires_attention', attentionPreviousStatus: 'fulfilling', attentionReason: 'SKU 20001: falta peso' }), raw({ groupId: 'b', orderNumber: 'GM-OK' })],
+      new Set(['GEN-1']), new Map(), AHORA)
+    render(<LocalesTable pedidos={ps} error={null} ahoraISO={AHORA} />)
+    const fila = (n: string) => screen.getAllByRole('row').find(f => f.textContent?.includes(n))!
+    const marca = within(fila('GM-ATEN')).getByText('Requiere atención en GoMarket')
+    expect(marca.className).toContain('red')
+    expect(marca.getAttribute('title')).toContain('SKU 20001: falta peso')
+    expect(within(fila('GM-OK')).queryByText('Requiere atención en GoMarket')).toBeNull()
+  })
   it('arranca mostrando lo que hay que preparar en los dos depósitos', () => {
     mostrar()
     // Lo que todavía no tiene etiqueta lo dice, para distinguirlo de lo pendiente de enviar
