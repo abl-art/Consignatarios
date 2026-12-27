@@ -6,7 +6,7 @@ import { enviarMail } from '@/lib/mailer'
 import { aplicarOps, hoyArgentina } from '@/lib/todos'
 import { modificarTodos } from '@/lib/todos-server'
 import { conPermisoNotas, soloError } from '@/lib/notas-permisos'
-import { crearTareaYAvisar, DESTINATARIA } from '@/lib/backlog-server'
+import { crearTareaYAvisar, DESTINATARIA, EN_COPIA } from '@/lib/backlog-server'
 import { sanearHtml } from '@/lib/notas-html'
 import {
   armarMailBacklog,
@@ -56,7 +56,7 @@ export async function reenviarMailBacklog(id: string): Promise<{ ok?: true; erro
     if (!fila) return { error: 'Tarea no encontrada.' }
     const t = mapear(fila)
     const mail = armarMailBacklog(t)
-    const envio = await enviarMail({ para: DESTINATARIA, asunto: mail.asunto, texto: mail.cuerpo, html: mail.html })
+    const envio = await enviarMail({ para: DESTINATARIA, cc: EN_COPIA, asunto: mail.asunto, texto: mail.cuerpo, html: mail.html })
     if (!envio.ok) return { error: envio.error }
     await admin.from('backlog_operaciones').update({ mail_enviado_at: new Date().toISOString() }).eq('id', id)
     revalidatePath('/notas')

@@ -224,6 +224,24 @@ describe('ejecutarCorte', () => {
     expect(h.tareas).toHaveLength(1)
     expect(h.tablas.despachos_locales_cortes).toHaveLength(1)
   })
+  it('sábado y domingo no manda tarea ni cierra la del viernes; el lunes sí', async () => {
+    await ejecutarCorte({ ahora: DIA2 })                                    // viernes 25/12
+    for (const finde of ['2026-12-26T03:10:00Z', '2026-12-27T03:10:00Z']) {
+      const r = await ejecutarCorte({ ahora: new Date(finde) })
+      expect(r).toMatchObject({ tareaCreada: false, cerradas: 0, aPreparar: 1 })
+    }
+    expect(h.tareas).toHaveLength(1)
+    expect(h.tablas.backlog_operaciones[0].realizado_at).toBeNull()
+    const lunes = await ejecutarCorte({ ahora: new Date('2026-12-28T03:10:00Z') })
+    expect(lunes).toMatchObject({ tareaCreada: true, cerradas: 1 })
+    expect(h.tareas).toHaveLength(2)
+  })
+  it('la tarea avisa de las etiquetas de Genesio generadas que falta subir (usa el arranque del portal)', async () => {
+    h.tablas.flujo_config.push({ key: 'despacho_genesio_desde', value: '2026-12-22T03:00:00Z' })
+    h.rows = [raw({ groupStatus: 'accepted', tracking: '360001', acceptedAt: '2026-12-23T12:00:00Z' })]
+    await ejecutarCorte({ ahora: DIA1 })
+    expect(h.tareas[0].detalle).toContain('ETIQUETAS GENERADAS QUE FALTA SUBIR A GENESIO — 1')
+  })
   it('al día siguiente cierra la tarea vieja y lo que sigue pendiente sale como de fechas anteriores', async () => {
     await ejecutarCorte({ ahora: DIA1 })
     h.rows = [raw(), raw({ groupId: 'g2', orderNumber: 'GM-2' })]

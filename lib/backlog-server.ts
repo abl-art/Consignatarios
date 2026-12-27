@@ -11,6 +11,8 @@ import { htmlATexto, sanearHtml } from '@/lib/notas-html'
 const MAX_DETALLE_HTML = 50_000
 
 export const DESTINATARIA = process.env.BACKLOG_MAIL_PARA || 'yamila@gocuotas.com'
+/** Copia de todo lo que le llega a Yami, para que Emiliano lo vea */
+export const EN_COPIA = process.env.BACKLOG_MAIL_CC || 'emiliano.canova@gocuotas.com'
 
 /**
  * Crea la tarea y le avisa a Yami por mail. Si el mail falla, la tarea queda igual (se reintenta al reenviar).
@@ -43,7 +45,7 @@ export async function crearTareaYAvisar(
   if (error) return { error: error.message }
 
   const mail = armarMailBacklog({ titulo: limpio, detalle: texto, detalleHtml: conFormato, prioridad })
-  const envio = await enviarMail({ para: DESTINATARIA, asunto: mail.asunto, texto: mail.cuerpo, html: mail.html })
+  const envio = await enviarMail({ para: DESTINATARIA, cc: EN_COPIA, asunto: mail.asunto, texto: mail.cuerpo, html: mail.html })
   if (envio.ok) {
     await admin.from('backlog_operaciones').update({ mail_enviado_at: new Date().toISOString() }).eq('id', data.id)
   }

@@ -26,6 +26,10 @@ describe('crearTareaYAvisar', () => {
     expect(h.mails[0].html).toContain('<ol><li>uno</li><li>dos</li></ol>')
     expect(String(h.mails[0].html)).not.toContain('script')
   })
+  it('el mail va a Yami con copia a Emiliano', async () => {
+    await crearTareaYAvisar('T', 'detalle', 'urgente')
+    expect(h.mails[0]).toMatchObject({ para: 'yamila@gocuotas.com', cc: 'emiliano.canova@gocuotas.com' })
+  })
   it('un cuadro con formato pero sin texto no guarda detalle', async () => {
     await crearTareaYAvisar('T', '', 'urgente', '<div><br></div><ul><li></li></ul>')
     expect(h.filas[0]).toEqual({ titulo: 'T', detalle: null, prioridad: 'urgente' })
