@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { armarCorte, armarLocales, tareaDespachos, type PedidoLocalRaw } from '@/lib/despachos-locales'
+import { armarCorte, armarLocales, conPreparacion, tareaDespachos, type PedidoLocalRaw } from '@/lib/despachos-locales'
 import { partirDetalle } from '@/lib/backlog-operaciones'
 
 const AHORA = '2026-12-24T03:00:00Z'   // 0 hs de Argentina del 24/12
@@ -109,5 +109,28 @@ describe('tareaDespachos', () => {
     expect(t.detalle).toMatch(/^Pedido \| Origen \|/m)
     expect(t.detalle).toMatch(/SO-1 \| GOcelular \|/)
     expect(t.detalle).toMatch(/GM-H \| GoMarket \|/)
+  })
+})
+
+describe('tareaDespachos: lo de Genesio que ya tiene etiqueta y lo trabado', () => {
+  const DESDE = '2026-12-22T03:00:00Z'
+  const conEtiqueta = raw({ groupId: 'p3', orderNumber: 'GM-P3', groupStatus: 'accepted', tracking: 'T3', acceptedAt: '2026-12-23T12:00:00Z' })
+  const armar = (rows: PedidoLocalRaw[], filas: Parameters<typeof conPreparacion>[1] = []) => armarCorte(conPreparacion(armarLocales(rows, GEN, new Map(), AHORA), filas, DESDE), FECHA)
+
+  it('lista aparte los pedidos con etiqueta generada que falta subir a Genesio, con su tracking', () => {
+    const t = tareaDespachos(armar([raw({ groupId: 'n', orderNumber: 'GM-N' }), conEtiqueta]))!
+    expect(t.titulo).toBe('Despachos locales del 24/12: 1 a preparar (Go 0 · Genesio 1) · 1 etiqueta por subir a Genesio')
+    expect(t.detalle).toContain('ETIQUETAS GENERADAS QUE FALTA SUBIR A GENESIO — 1 (subí el PDF en Etiquetas de Genesio)\nPedido | Tracking | Etiqueta del | Productos\n1. GM-P3 | T3 | 23/12 | 1× Ventilador (GEN-1)')
+  })
+  it('si sólo quedan etiquetas por subir igual hay tarea; ya subidas no se listan', () => {
+    expect(tareaDespachos(armar([conEtiqueta]))!.titulo).toContain('0 a preparar')
+    const subida = [{ group_id: 'p3', tracking: 'T3', etiqueta_cargada_at: '2026-12-23T13:00:00Z', etiqueta_impresa_at: null, preparado_at: null, preparado_nombre: null, anulado_at: null }]
+    expect(tareaDespachos(armar([conEtiqueta], subida as never))).toBeNull()
+    expect(tareaDespachos(armar([raw()], subida as never))!.detalle).not.toContain('FALTA SUBIR')
+  })
+  it('marca el pedido que GoMarket dejó en «Requiere atención», con el motivo recortado', () => {
+    const d = tareaDespachos(armar([raw({ orderNumber: 'GM-AT', orderStatus: 'requires_attention', attentionPreviousStatus: 'fulfilling', attentionReason: 'SKU 20001: falta peso, largo, ancho, alto para generar la etiqueta. ' + 'x'.repeat(200) })]))!.detalle
+    expect(d).toContain('1. GM-AT | GoMarket | 22/12 | 1× Ventilador (GEN-1) — TRABADO, requiere atención en GoMarket: SKU 20001: falta peso, largo, ancho, alto para generar la etiqueta.')
+    expect(d.split('\n').find(l => l.includes('GM-AT'))!.length).toBeLessThan(260)
   })
 })

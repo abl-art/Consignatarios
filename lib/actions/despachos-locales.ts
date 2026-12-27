@@ -157,10 +157,13 @@ export async function ejecutarCorte(opts: { simular?: boolean; ahora?: Date } = 
   const { fijados, error: errorFijados } = await leerFijadosEstricto(admin)
   if (errorFijados && !opts.simular) throw new Error(`${AVISO_SIN_TABLAS} (${errorFijados}): no se crea la tarea`)
 
-  const { tildes, hay: hayPortal } = await leerTildesGenesio(admin)
-  const pedidos = conPreparacion(armarLocales(rows, dep.genesio, fijados, ahora.toISOString(), dep.conflicto), tildes)
+  const { tildes, hay: hayPortal, desde } = await leerTildesGenesio(admin)
+  const pedidos = conPreparacion(armarLocales(rows, dep.genesio, fijados, ahora.toISOString(), dep.conflicto), tildes, desde)
   const corte = armarCorte(pedidos, fecha)
-  const tarea = tareaDespachos(corte)
+  // Sábado y domingo se registra el historial pero no se le manda tarea a Yami:
+  // la del viernes sigue abierta y el lunes sale la lista completa.
+  const finDeSemana = [0, 6].includes(new Date(`${fecha}T12:00:00Z`).getUTCDay())
+  const tarea = finDeSemana ? null : tareaDespachos(corte)
   const base: ResultadoCorte = {
     fecha, aPreparar: corte.aPreparar, conteo: corte.conteo, sincronizados: 0,
     tareaId: null, tareaCreada: false, yaExistia: false, cerradas: 0, mailError: null,
@@ -225,6 +228,8 @@ export async function ejecutarCorte(opts: { simular?: boolean; ahora?: Date } = 
     const { error: errorGuardar } = await admin.from('despachos_locales_cortes').update({ tarea_id: r.id, mail_error: base.mailError }).eq('fecha', fecha)
     if (errorGuardar) throw new Error(`La tarea ${r.id} quedó creada pero no se pudo anotar en el corte: ${errorGuardar.message}`)
   }
+
+  if (finDeSemana) return base
 
   // Recién ahora, con la lista nueva resuelta: las tareas de cortes anteriores
   // tienen la lista vieja y se cierran solas. Actualización directa a

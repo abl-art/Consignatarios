@@ -342,6 +342,8 @@ export interface CorteArmado {
   genesio: BloqueDeposito
   /** Pedidos únicos a preparar (un mixto cuenta una vez) */
   aPreparar: number
+  /** De Genesio, con la etiqueta ya generada en GoMarket y el PDF todavía sin subir al portal */
+  porSubir: PedidoLocal[]
   conteo: Record<string, number>
 }
 
@@ -358,6 +360,7 @@ export function armarCorte(pedidos: PedidoLocal[], fecha: string): CorteArmado {
   return {
     fecha, go, genesio,
     aPreparar: pedidos.filter(p => p.estado === 'a_preparar').length,
+    porSubir: pedidos.filter(p => p.etapa === 'a_preparar' && p.faltaSubirEtiqueta),
     conteo: {
       go_anteriores: go.anteriores.length, go_del_dia: go.delDia.length,
       genesio_anteriores: genesio.anteriores.length, genesio_del_dia: genesio.delDia.length,
@@ -381,7 +384,11 @@ function tabla(encabezado: string[], filas: string[][]): string[] {
  * en el mail). null si no hay nada a preparar: ese día no se molesta a Yami.
  */
 export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: string; prioridad: 'durante_dia' } | null {
-  if (c.aPreparar === 0) return null
+  if (c.aPreparar === 0 && c.porSubir.length === 0) return null
+  // Un pedido que GoMarket dejó en «Requiere atención» no se puede etiquetar hasta resolverlo allá
+  const productos = (p: PedidoLocal) => p.requiereAtencion
+    ? `${p.productos} — TRABADO, requiere atención en GoMarket: ${(p.requiereAtencion.match(/^.*?\.(?=\s|$)/)?.[0] ?? p.requiereAtencion).slice(0, 140)}`
+    : p.productos
   const cuantos = (b: BloqueDeposito) => b.anteriores.length + b.delDia.length
 
   const seccion = (nombre: string, b: BloqueDeposito, nota: string) => [
@@ -389,23 +396,27 @@ export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: strin
     '',
     `Pendientes de fechas anteriores (${b.anteriores.length})`,
     ...tabla(['Pedido', 'Origen', 'Pagado', 'Días', 'Productos', 'Cliente', 'Entrega'],
-      b.anteriores.map(p => [p.orderNumber, LABEL_ORIGEN[p.origen], diaMes(p.pagadoAt), String(p.diasEnEstado), p.productos, p.cliente, p.entrega])),
+      b.anteriores.map(p => [p.orderNumber, LABEL_ORIGEN[p.origen], diaMes(p.pagadoAt), String(p.diasEnEstado), productos(p), p.cliente, p.entrega])),
     '',
     `Preparación del día (${b.delDia.length})`,
     ...tabla(['Pedido', 'Origen', 'Pagado', 'Productos', 'Cliente', 'Entrega'],
-      b.delDia.map(p => [p.orderNumber, LABEL_ORIGEN[p.origen], diaMes(p.pagadoAt), p.productos, p.cliente, p.entrega])),
+      b.delDia.map(p => [p.orderNumber, LABEL_ORIGEN[p.origen], diaMes(p.pagadoAt), productos(p), p.cliente, p.entrega])),
     '',
   ]
 
   const [, mes, dia] = c.fecha.split('-')
   return {
-    titulo: `Despachos locales del ${dia}/${mes}: ${c.aPreparar} a preparar (Go ${cuantos(c.go)} · Genesio ${cuantos(c.genesio)})`,
+    titulo: `Despachos locales del ${dia}/${mes}: ${c.aPreparar} a preparar (Go ${cuantos(c.go)} · Genesio ${cuantos(c.genesio)})${c.porSubir.length ? ` · ${c.porSubir.length} etiqueta${c.porSubir.length === 1 ? '' : 's'} por subir a Genesio` : ''}`,
     prioridad: 'durante_dia',
     detalle: [
       'Descartá los mails de despachos de días anteriores: todos los pedidos a preparar están en este.',
       '',
       ...seccion('GO', c.go, ''),
       ...seccion('GENESIO', c.genesio, ' (generá la etiqueta y subila en Etiquetas de Genesio)'),
+      ...(c.porSubir.length === 0 ? [] : [
+        `ETIQUETAS GENERADAS QUE FALTA SUBIR A GENESIO — ${c.porSubir.length} (subí el PDF en Etiquetas de Genesio)`,
+        ...tabla(['Pedido', 'Tracking', 'Etiqueta del', 'Productos'], c.porSubir.map(p => [p.orderNumber, p.tracking ?? '—', p.trackingAt ? diaMes(p.trackingAt) : '—', p.productos])),
+      ]),
     ].join('\n').trim(),
   }
 }
