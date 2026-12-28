@@ -252,3 +252,22 @@ Comprobantes para revisar (2)
 - Detalle visual de los estados en el Gestor y de la lista en Flujo.
 - Cómo se mapea cada texto actual de `notas.plazos` a `plazo_dias` en la
   migración (los seis valores de `PLAZOS_OPTIONS`).
+
+## Agregados de la revisión final (28/12)
+
+Reglas sumadas al cerrar la implementación, todas del lado seguro (dejan el
+comprobante "para revisar" en vez de cargar un egreso dudoso):
+
+- **Comprobante repetido con el número leído distinto**: el número se compara
+  por punto de venta y número, sin letra ni ceros a la izquierda. Además, si
+  ya hay un comprobante con egreso del mismo CUIT, misma fecha e importe
+  (±0,5%), el nuevo queda para revisar.
+- **Proforma de contado subida después de su factura** (importe ±2%): queda
+  para revisar, no genera otro egreso.
+- **Factura a plazo fechada hace más de 90 días**: queda para revisar.
+- **Borrar la factura que heredó el egreso de su proforma**: el egreso vuelve
+  a la proforma (no se pierde el pago).
+- **Para revisar**: el tipo de un comprobante no leído hay que elegirlo a
+  mano; un comprobante ya resuelto no se vuelve a resolver.
+- **Permisos**: subir o borrar la factura de un pedido y cambiar su condición
+  de pago exigen permiso de operar el Gestor de compras.
