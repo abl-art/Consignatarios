@@ -81,14 +81,17 @@ export async function agregarEgreso(input: {
 export async function editarEgreso(id: string, input: { flujo_dia: string; concepto: string; medio_de_pago: string; cuotas: number; monto: number }) {
   await requierePermiso('finanzas', 'egresos', 'operar')
   const supabase = createAdminClient()
+  const { data: actual, error: errLeer } = await supabase.from('flujo_egresos').select('origen').eq('id', id).maybeSingle()
+  if (errLeer) return { error: errLeer.message }
+  if (!actual) return { error: 'Egreso no encontrado' }
+  // Un egreso automático (de una factura) editado a mano queda marcado en el
+  // mismo update: el sistema ya no le pisa el monto (por ejemplo al atar la
+  // factura a su proforma).
   const { error } = await supabase.from('flujo_egresos').update({
     flujo_dia: input.flujo_dia, concepto: input.concepto, medio_de_pago: input.medio_de_pago, cuotas: input.cuotas, monto: input.monto,
+    ...(actual.origen === 'comprobante' ? { editado_manual: true } : {}),
   }).eq('id', id)
   if (error) return { error: error.message }
-  // Un egreso automático (de una factura) editado a mano queda marcado: el
-  // sistema ya no le pisa el monto (por ejemplo al atar la factura a su proforma).
-  const { error: errMarca } = await supabase.from('flujo_egresos').update({ editado_manual: true }).eq('id', id).eq('origen', 'comprobante')
-  if (errMarca) return { error: errMarca.message }
   revalidatePath('/finanzas')
   return { ok: true }
 }

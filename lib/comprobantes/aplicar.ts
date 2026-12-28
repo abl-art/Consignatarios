@@ -31,6 +31,7 @@ type Sb = SupabaseClient
 
 export const BUCKET_FACTURAS = 'facturas-pedidos'
 export const MOTIVO_ERROR_LECTURA = 'No se pudo leer el archivo'
+export const MOTIVO_EGRESO_SIN_CERRAR = 'El egreso se cargó pero no se terminó de guardar el comprobante: revisalo'
 export const MOTIVO_SIN_EGRESO_MANUAL = 'Marcado sin egreso'
 const MOTIVO_SIN_FECHA_TOTAL = 'No se pudo leer la fecha o el importe del comprobante'
 const MOTIVO_SIN_PLAZO = 'El proveedor no tiene el plazo de pago cargado'
@@ -172,16 +173,6 @@ function camposLeidos(l: Lectura) {
   }
 }
 
-async function upsertComprobante(sb: Sb, fila: Record<string, unknown>): Promise<string> {
-  const { data, error } = await sb
-    .from('pedido_comprobantes')
-    .upsert({ ...fila, updated_at: ahora() }, { onConflict: 'factura_path' })
-    .select('id')
-    .single()
-  if (error || !data) falla('Guardando el comprobante', error)
-  return (data as { id: string }).id
-}
-
 async function actualizarComprobante(sb: Sb, id: string, cambios: Record<string, unknown>): Promise<void> {
   const { error } = await sb.from('pedido_comprobantes').update({ ...cambios, updated_at: ahora() }).eq('id', id)
   if (error) falla('Actualizando el comprobante', error)
@@ -245,6 +236,18 @@ async function atar(sb: Sb, facturaId: string, proformaId: string, total: number
 
 // ─── Procesar ──────────────────────────────────────────────────────────────
 
+// Fila de resguardo: antes de leer queda el comprobante en error_lectura. Si la
+// función muere a mitad (tiempo máximo de Vercel, caída), la factura no queda
+// sin comprobante ni aviso, y reprocesar la recupera. ignoreDuplicates: nunca
+// pisa una fila que ya exista (por ejemplo una ya con_egreso).
+export async function asegurarResguardo(sb: Sb, pedidoId: string, facturaPath: string): Promise<void> {
+  const { error } = await sb.from('pedido_comprobantes').upsert(
+    { pedido_id: pedidoId, factura_path: facturaPath, estado: 'error_lectura', motivo_revision: MOTIVO_ERROR_LECTURA, updated_at: ahora() },
+    { onConflict: 'factura_path', ignoreDuplicates: true },
+  )
+  if (error) falla('Guardando el resguardo del comprobante', error)
+}
+
 export async function procesar(sb: Sb, pedidoId: string, facturaPath: string): Promise<{ estado: EstadoComprobante }> {
   try {
     const { data: existente, error: errExistente } = await sb
@@ -256,6 +259,11 @@ export async function procesar(sb: Sb, pedidoId: string, facturaPath: string): P
     const previo = existente as { id: string; estado: EstadoComprobante } | null
     // Ya procesado: no se relee ni se toca (re-subir no duplica)
     if (previo && previo.estado !== 'error_lectura') return { estado: previo.estado }
+
+    await asegurarResguardo(sb, pedidoId, facturaPath)
+    const { data: fila, error: errFila } = await sb.from('pedido_comprobantes').select('id').eq('factura_path', facturaPath).single()
+    if (errFila || !fila) falla('Leyendo el resguardo del comprobante', errFila)
+    const id = (fila as { id: string }).id
 
     const pedido = await leerPedido(sb, pedidoId)
     if (!pedido) throw new Error(`Pedido ${pedidoId} no encontrado`)
@@ -279,37 +287,60 @@ export async function procesar(sb: Sb, pedidoId: string, facturaPath: string): P
       hoy: hoyArgentina(),
     })
 
-    const base = { pedido_id: pedidoId, factura_path: facturaPath, ...camposLeidos(lectura), lectura, reemplaza_a: null, motivo_revision: null }
+    const base = { ...camposLeidos(lectura), lectura, reemplaza_a: null, motivo_revision: null }
     switch (decision.accion) {
-      case 'generar': {
-        const id = await upsertComprobante(sb, { ...base, estado: 'con_egreso' })
+      case 'generar':
+        // Datos leídos → egresos → estado. Si el insert falla, la fila sigue en
+        // error_lectura (y no "con egreso" sin egresos). Si falla el último paso,
+        // el catch la pasa a para_revisar y ya tiene número y CUIT, así otra
+        // subida de la misma factura la detecta como repetida.
+        await actualizarComprobante(sb, id, base)
         await insertarEgresos(sb, id, decision.egresos)
+        await actualizarComprobante(sb, id, { estado: 'con_egreso' })
         return { estado: 'con_egreso' }
-      }
-      case 'atar': {
-        const id = await upsertComprobante(sb, { ...base, estado: 'con_egreso', reemplaza_a: decision.proformaId })
+      case 'atar':
+        // Al revés: primero la factura queda con_egreso y después hereda. Si algo
+        // falla a mitad, el egreso sigue (de la proforma o ya de la factura) y la
+        // factura no queda en error_lectura, así que re-subirla no genera otro.
+        await actualizarComprobante(sb, id, { ...base, estado: 'con_egreso', reemplaza_a: decision.proformaId })
         await atar(sb, id, decision.proformaId, lectura.total as number)
         return { estado: 'con_egreso' }
-      }
       case 'sin_egreso':
-        await upsertComprobante(sb, { ...base, estado: 'sin_egreso' })
+        await actualizarComprobante(sb, id, { ...base, estado: 'sin_egreso' })
         return { estado: 'sin_egreso' }
       case 'revisar':
-        await upsertComprobante(sb, { ...base, estado: 'para_revisar', motivo_revision: decision.motivo })
+        await actualizarComprobante(sb, id, { ...base, estado: 'para_revisar', motivo_revision: decision.motivo })
         return { estado: 'para_revisar' }
     }
   } catch (e) {
     // Nunca tira: la subida de la factura no puede fallar por la lectura.
-    // Ojo: si otra ejecución simultánea del mismo archivo terminó bien, esto la
-    // pisa con error_lectura (sus egresos quedan); reprocesar lo corrige.
+    // No degrada nada: si la fila ya pasó a otro estado (otra ejecución
+    // simultánea terminó, o un atar quedó a mitad) se deja como está. Solo se
+    // asegura que exista el resguardo en error_lectura.
     console.error('[comprobantes] procesando', facturaPath, e instanceof Error ? e.message : e)
     try {
-      await upsertComprobante(sb, {
-        pedido_id: pedidoId,
-        factura_path: facturaPath,
-        estado: 'error_lectura',
-        motivo_revision: MOTIVO_ERROR_LECTURA,
-      })
+      await asegurarResguardo(sb, pedidoId, facturaPath)
+      const { data, error } = await sb.from('pedido_comprobantes').select('id, estado').eq('factura_path', facturaPath).maybeSingle()
+      if (error) falla('Leyendo el comprobante', error)
+      const fila = data as { id: string; estado: EstadoComprobante } | null
+      if (!fila) return { estado: 'error_lectura' }
+      if (fila.estado !== 'error_lectura') return { estado: fila.estado }
+      // error_lectura con egresos (se cargaron y falló el guardado final): no puede
+      // quedar así, porque decidir() ignora los error_lectura y otra subida de la
+      // misma factura duplicaría el egreso. Pasa a para_revisar, condicionado a
+      // que siga en error_lectura.
+      const { data: conEgreso, error: errEg } = await sb.from('flujo_egresos').select('id').eq('comprobante_id', fila.id).limit(1)
+      if (errEg) falla('Buscando los egresos del comprobante', errEg)
+      if ((conEgreso ?? []).length > 0) {
+        const { error: errUpd } = await sb
+          .from('pedido_comprobantes')
+          .update({ estado: 'para_revisar', motivo_revision: MOTIVO_EGRESO_SIN_CERRAR, updated_at: ahora() })
+          .eq('id', fila.id)
+          .eq('estado', 'error_lectura')
+        if (errUpd) falla('Marcando el comprobante para revisar', errUpd)
+        return { estado: 'para_revisar' }
+      }
+      return { estado: 'error_lectura' }
     } catch (e2) {
       console.error('[comprobantes] no se pudo marcar error_lectura', facturaPath, e2 instanceof Error ? e2.message : e2)
     }
@@ -401,6 +432,7 @@ export async function resolver(sb: Sb, id: string, x: Resolucion): Promise<{ ok:
       if (!proforma || proforma.pedido_id !== c.pedido_id || proforma.tipo !== 'proforma' || proforma.estado !== 'con_egreso') {
         return { error: 'La proforma tiene que ser del mismo pedido y tener el egreso cargado' }
       }
+      if (tipo !== 'factura') return { error: 'Solo una factura puede reemplazar a una proforma' }
       if (total === null || !Number.isFinite(total)) return { error: MOTIVO_SIN_FECHA_TOTAL }
       // Si tenía egresos propios se descartan: hereda los de la proforma (si no, chocarían los tramos)
       await borrarEgresosDe(sb, id)

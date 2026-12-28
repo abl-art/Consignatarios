@@ -1,5 +1,5 @@
 // Tarea 6: enganches de los comprobantes en el Gestor (subir/borrar factura) y
-// en Finanzas (editar egreso). procesar/quitar van mockeados: acá solo importa
+// en Finanzas (editar egreso). procesar/quitar (lib/comprobantes/aplicar) van mockeados: acá solo importa
 // que la subida nunca falle por la lectura y que el borrado limpie el flujo.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { crearSupabaseFalso } from './helpers/supabase-falso'
@@ -22,7 +22,7 @@ const storage = {
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: () => ({ ...falso.actual.cliente, storage }) }))
 vi.mock('@/lib/permisos-server', () => ({ requierePermiso: vi.fn(async () => undefined), getUsuarioActual: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn(), unstable_cache: (f: unknown) => f }))
-vi.mock('@/lib/actions/comprobantes', () => ({ procesarComprobante, quitarComprobante }))
+vi.mock('@/lib/comprobantes/aplicar', () => ({ procesar: procesarComprobante, quitar: quitarComprobante }))
 
 falso.actual = crearSupabaseFalso()
 
@@ -54,7 +54,7 @@ describe('subirFacturaPedido', () => {
     const r = await subirFacturaPedido('NP-1', formConArchivo())
     expect(r).toEqual({ ok: true })
     expect(subidos).toHaveLength(1)
-    expect(procesarComprobante).toHaveBeenCalledWith('NP-1', subidos[0])
+    expect(procesarComprobante).toHaveBeenCalledWith(expect.anything(), 'NP-1', subidos[0])
   })
 
   it('si procesarComprobante tira, la subida devuelve ok igual', async () => {
@@ -82,16 +82,22 @@ describe('eliminarFacturaPedido', () => {
     const r = await eliminarFacturaPedido('NP-1', f.path)
     expect(r).toEqual({ ok: true })
     expect(borrados).toEqual([f.path])
-    expect(quitarComprobante).toHaveBeenCalledWith(f.path)
+    expect(quitarComprobante).toHaveBeenCalledWith(expect.anything(), f.path)
   })
 
-  it('si no puede quitar el comprobante, avisa con un error', async () => {
+  it('si no puede quitar el comprobante: error, la factura sigue en el pedido y en el bucket, y reintentar anda', async () => {
     sb().db.flujo_config[0].value = pedidoValor({ facturas: [f], factura: f })
-    quitarComprobante.mockRejectedValue(new Error('db'))
+    quitarComprobante.mockRejectedValueOnce(new Error('db'))
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     const r = await eliminarFacturaPedido('NP-1', f.path)
-    expect(r).toHaveProperty('error')
+    expect(r).toEqual({ error: 'No se pudo quitar el egreso de esta factura del flujo de fondos. Probá de nuevo.' })
+    expect(borrados).toEqual([])
+    expect(sb().llamadas.filter(l => l.tabla === 'flujo_config' && l.op === 'upsert')).toHaveLength(0)
+    expect(JSON.parse(sb().db.flujo_config[0].value as string).facturas).toHaveLength(1)
     err.mockRestore()
+
+    expect(await eliminarFacturaPedido('NP-1', f.path)).toEqual({ ok: true })
+    expect(borrados).toEqual([f.path])
   })
 })
 
@@ -102,6 +108,14 @@ describe('editarEgreso', () => {
     sb().db.flujo_egresos = [{ id: 'e1', origen: 'comprobante', editado_manual: false, monto: 1 }]
     expect(await editarEgreso('e1', input)).toEqual({ ok: true })
     expect(sb().db.flujo_egresos[0]).toMatchObject({ monto: 777, editado_manual: true })
+    // Un solo update: no puede quedar el monto cambiado sin la marca
+    expect(sb().llamadas.filter(l => l.tabla === 'flujo_egresos' && l.op === 'update')).toHaveLength(1)
+  })
+
+  it('egreso inexistente: error y no escribe', async () => {
+    sb().db.flujo_egresos = []
+    expect(await editarEgreso('nada', input)).toEqual({ error: 'Egreso no encontrado' })
+    expect(sb().llamadas.filter(l => l.op === 'update')).toHaveLength(0)
   })
 
   it('un egreso manual no se marca', async () => {

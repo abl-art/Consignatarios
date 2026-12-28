@@ -8,7 +8,9 @@ import { normalizarMarca } from '@/lib/marca'
 import { listaFacturas, agregarFactura, quitarFactura } from '@/lib/facturas-pedido'
 import { requierePermiso } from '@/lib/permisos-server'
 import { CUITS_EXTRA } from '@/lib/comprobantes/cuits'
-import { procesarComprobante, quitarComprobante } from '@/lib/actions/comprobantes'
+// procesar/quitar van directo (no como server actions públicas): solo se
+// llaman desde acá, después de los controles de cada acción.
+import { procesar as procesarComprobante, quitar as quitarComprobante } from '@/lib/comprobantes/aplicar'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -437,7 +439,8 @@ export async function subirFacturaPedido(pedidoId: string, formData: FormData) {
   // Lee la factura y carga su egreso en el flujo. Nunca hace fallar la subida:
   // ante cualquier problema el comprobante queda en error_lectura para revisar.
   try {
-    await procesarComprobante(pedidoId, nueva.path)
+    await procesarComprobante(supabase, pedidoId, nueva.path)
+    revalidatePath('/finanzas')
   } catch (e) {
     console.error('[compras] procesando el comprobante subido', nueva.path, e instanceof Error ? e.message : e)
   }
@@ -453,20 +456,22 @@ export async function eliminarFacturaPedido(pedidoId: string, path: string) {
 
   const lista = listaFacturas(pedido)
   if (!lista.some(f => f.path === path)) return { error: 'Esa factura no está en el pedido' }
+  // Primero el comprobante leído y sus egresos del flujo: si falla, la factura
+  // sigue en el pedido y se puede reintentar (un egreso de una factura que ya
+  // no está es justo lo que no puede quedar).
+  try {
+    await quitarComprobante(supabase, path)
+  } catch (e) {
+    console.error('[compras] quitando el comprobante', path, e instanceof Error ? e.message : e)
+    return { error: 'No se pudo quitar el egreso de esta factura del flujo de fondos. Probá de nuevo.' }
+  }
+  revalidatePath('/finanzas')
   const quedan = quitarFactura(lista, path)
   pedido.facturas = quedan
   pedido.factura = quedan[0]
   const res = await guardarPedido(pedido)
   if ('error' in res && res.error) return res
   await supabase.storage.from('facturas-pedidos').remove([path])
-  // Borra el comprobante leído y sus egresos del flujo. Si falla, se avisa:
-  // un egreso de una factura que ya no está es justo lo que no puede quedar.
-  try {
-    await quitarComprobante(path)
-  } catch (e) {
-    console.error('[compras] quitando el comprobante', path, e instanceof Error ? e.message : e)
-    return { error: 'La factura se borró, pero no se pudo quitar su egreso del flujo de fondos. Avisá a Finanzas.' }
-  }
   return res
 }
 

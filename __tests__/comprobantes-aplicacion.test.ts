@@ -33,13 +33,13 @@ falso.actual = crearSupabaseFalso({
   flujo_egresos: [['comprobante_id', 'tramo']],
 })
 
-import {
-  procesarComprobante,
-  quitarComprobante,
-  resolverComprobante,
-  getComprobantesDePedidos,
-  getComprobantesParaRevisar,
-} from '@/lib/actions/comprobantes'
+import { resolverComprobante, getComprobantesDePedidos, getComprobantesParaRevisar } from '@/lib/actions/comprobantes'
+import { procesar, quitar } from '@/lib/comprobantes/aplicar'
+
+// procesar/quitar no son server actions: compras.ts los llama con su cliente admin
+const cliente = () => ({ ...falso.actual.cliente, storage }) as unknown as Parameters<typeof procesar>[0]
+const procesarComprobante = (pedidoId: string, path: string) => procesar(cliente(), pedidoId, path)
+const quitarComprobante = (path: string) => quitar(cliente(), path)
 
 const sb = () => falso.actual
 const comprobantes = () => sb().db.pedido_comprobantes ?? []
@@ -229,6 +229,74 @@ describe('procesarComprobante', () => {
   })
 })
 
+describe('procesarComprobante: resguardo y fallas (revisión)', () => {
+  it('mientras lee ya existe la fila de resguardo en error_lectura (si la función muere, no se pierde)', async () => {
+    let soltar: (l: Lectura) => void = () => {}
+    leerComprobante.mockImplementation(() => new Promise<Lectura>(r => { soltar = r }))
+    const enCurso = procesarComprobante('NP-PLAZO', 'pedido_NP-PLAZO/f1.pdf')
+    await vi.waitFor(() => expect(leerComprobante).toHaveBeenCalled())
+    expect(comprobantes()).toHaveLength(1)
+    expect(comp('pedido_NP-PLAZO/f1.pdf')).toMatchObject({ estado: 'error_lectura', motivo_revision: 'No se pudo leer el archivo' })
+    soltar(lectura())
+    expect(await enCurso).toEqual({ estado: 'con_egreso' })
+    expect(comprobantes()).toHaveLength(1)
+    expect(egresos()).toHaveLength(2)
+  })
+
+  it('lectura que tira (timeout): queda exactamente una fila error_lectura', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    leerComprobante.mockRejectedValue(Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }))
+    expect(await procesarComprobante('NP-PLAZO', 'pedido_NP-PLAZO/f1.pdf')).toEqual({ estado: 'error_lectura' })
+    expect(await procesarComprobante('NP-PLAZO', 'pedido_NP-PLAZO/f1.pdf')).toEqual({ estado: 'error_lectura' })
+    expect(comprobantes()).toHaveLength(1)
+    expect(comprobantes()[0]).toMatchObject({ estado: 'error_lectura', motivo_revision: 'No se pudo leer el archivo' })
+    err.mockRestore()
+  })
+
+  it('el resguardo no pisa una fila que ya está con_egreso', async () => {
+    leerComprobante.mockResolvedValue(lectura())
+    await procesarComprobante('NP-PLAZO', 'pedido_NP-PLAZO/f1.pdf')
+    // Otra ejecución que llega a escribir el resguardo después de que la primera terminó
+    const c = comp('pedido_NP-PLAZO/f1.pdf')!
+    const { asegurarResguardo } = await import('@/lib/comprobantes/aplicar')
+    await asegurarResguardo(cliente(), 'NP-PLAZO', 'pedido_NP-PLAZO/f1.pdf')
+    expect(comprobantes()).toHaveLength(1)
+    expect(comp('pedido_NP-PLAZO/f1.pdf')).toMatchObject({ id: c.id, estado: 'con_egreso', motivo_revision: null })
+  })
+
+  it('egresos cargados y falla el guardado final: no queda error_lectura con egresos, pasa a para_revisar', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    leerComprobante.mockResolvedValue(lectura())
+    // Falla solo el último paso (el que pone con_egreso)
+    sb().fallarUnaVez('pedido_comprobantes', 'update', undefined, p => (p as { estado?: string }).estado === 'con_egreso')
+    expect(await procesarComprobante('NP-PLAZO', 'pedido_NP-PLAZO/f1.pdf')).toEqual({ estado: 'para_revisar' })
+    expect(comp('pedido_NP-PLAZO/f1.pdf')).toMatchObject({ estado: 'para_revisar', motivo_revision: 'El egreso se cargó pero no se terminó de guardar el comprobante: revisalo' })
+    expect(egresos()).toHaveLength(2)
+    // La misma factura subida otra vez (otro archivo): la ve como ya cargada, no duplica
+    expect(await procesarComprobante('NP-PLAZO', 'pedido_NP-PLAZO/f1-bis.pdf')).toEqual({ estado: 'para_revisar' })
+    expect(egresos()).toHaveLength(2)
+    err.mockRestore()
+  })
+
+  it('una ejecución simultánea que falla no degrada a error_lectura la que terminó con egresos', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let fallarB: (e: Error) => void = () => {}
+    // B lee primero y queda colgada; A lee bien y termina; después B falla (timeout)
+    leerComprobante
+      .mockImplementationOnce(() => new Promise<Lectura>((_, rej) => { fallarB = rej }))
+      .mockResolvedValue(lectura())
+    const b = procesarComprobante('NP-PLAZO', 'pedido_NP-PLAZO/f1.pdf')
+    await vi.waitFor(() => expect(leerComprobante).toHaveBeenCalledTimes(1))
+    expect(await procesarComprobante('NP-PLAZO', 'pedido_NP-PLAZO/f1.pdf')).toEqual({ estado: 'con_egreso' })
+    fallarB(new Error('timeout'))
+    expect(await b).toEqual({ estado: 'con_egreso' })
+    expect(comprobantes()).toHaveLength(1)
+    expect(comp('pedido_NP-PLAZO/f1.pdf')!.estado).toBe('con_egreso')
+    expect(egresos()).toHaveLength(2)
+    err.mockRestore()
+  })
+})
+
 describe('quitarComprobante', () => {
   it('de una factura: sus egresos desaparecen', async () => {
     leerComprobante.mockResolvedValue(lectura())
@@ -346,6 +414,26 @@ describe('resolverComprobante', () => {
   })
 })
 
+describe('resolverComprobante atar: solo facturas (revisión)', () => {
+  it('un comprobante que no es factura no puede atarse; con corrección de tipo sí', async () => {
+    leerComprobante.mockResolvedValue(lectura({ tipo: 'proforma', numero: 'P-1', fecha_documento: '2026-12-22' }))
+    await procesarComprobante('NP-CONT', 'pedido_NP-CONT/proforma.pdf')
+    // Nota de crédito: queda para revisar
+    leerComprobante.mockResolvedValue(lectura({ tipo: 'nota_credito', fecha_documento: '2026-12-28' }))
+    expect(await procesarComprobante('NP-CONT', 'pedido_NP-CONT/nc.pdf')).toEqual({ estado: 'para_revisar' })
+    const proforma = comp('pedido_NP-CONT/proforma.pdf')!
+    const nc = comp('pedido_NP-CONT/nc.pdf')!
+    expect(await resolverComprobante(nc.id as string, { accion: 'atar', proformaId: proforma.id as string }))
+      .toEqual({ error: 'Solo una factura puede reemplazar a una proforma' })
+    expect(comp('pedido_NP-CONT/proforma.pdf')!.estado).toBe('con_egreso')
+    expect(egresos()[0].comprobante_id).toBe(proforma.id)
+    expect(await resolverComprobante(nc.id as string, { accion: 'atar', proformaId: proforma.id as string, correccion: { tipo: 'factura' } }))
+      .toEqual({ ok: true })
+    expect(comp('pedido_NP-CONT/nc.pdf')).toMatchObject({ tipo: 'factura', estado: 'con_egreso' })
+    expect(egresos()[0].comprobante_id).toBe(nc.id)
+  })
+})
+
 describe('lecturas', () => {
   it('getComprobantesDePedidos y getComprobantesParaRevisar arman la vista con egresos, proveedor y plataforma', async () => {
     leerComprobante.mockResolvedValue(lectura())
@@ -365,5 +453,15 @@ describe('lecturas', () => {
 
     const revisar = await getComprobantesParaRevisar()
     expect(revisar.map(v => [v.pedido_id, v.estado, v.plataforma])).toEqual([['NP-CONT', 'error_lectura', 'gocelular']])
+  })
+
+  it('las lecturas piden permiso de ver (Gestor y Egresos)', async () => {
+    await getComprobantesDePedidos(['NP-PLAZO'])
+    expect(requierePermiso).toHaveBeenCalledWith('compras', 'gestor', 'ver')
+    await getComprobantesParaRevisar()
+    expect(requierePermiso).toHaveBeenCalledWith('finanzas', 'egresos', 'ver')
+    requierePermiso.mockRejectedValue(new Error('Sin permiso para esta acción'))
+    await expect(getComprobantesDePedidos(['NP-PLAZO'])).rejects.toThrow()
+    await expect(getComprobantesParaRevisar()).rejects.toThrow()
   })
 })

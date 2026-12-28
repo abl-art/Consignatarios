@@ -79,7 +79,9 @@ export async function leerComprobante(archivo: { bytes: Buffer; mimeType: string
     : { type: 'image' as const, source: { type: 'base64' as const, media_type: mimeType as MimeImagen, data } }
 
   // El cliente se crea acá para que importar el módulo sin API key no falle.
-  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 60_000, maxRetries: 2 })
+  // Sin reintentos y 40 s: la lectura corre dentro de la subida (maxDuration 60)
+  // y tiene que fallar dentro del try de procesar, no por el corte de Vercel.
+  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 40_000, maxRetries: 0 })
   const response = await client.messages.create({
     model: MODELO_LECTURA,
     max_tokens: 500,
