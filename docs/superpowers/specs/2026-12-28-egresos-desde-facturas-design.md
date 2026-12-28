@@ -223,7 +223,7 @@ se sigue guardando para no romper lo que ya lo muestra.
 Comprobantes para revisar (2)
 ┌────────────────────────────────────────────────────────────────────────┐
 │ NP-1234-gm · Proveedor X · Factura A 0003-00012345 · 22/12 · $ 980.000 │
-│ Motivo: el total acumulado supera al del pedido en 6%                  │
+│ Motivo: el CUIT de la factura no es el del proveedor del pedido        │
 │ [Corregir datos] [Cargar egreso] [Atar a proforma] [Sin egreso]        │
 └────────────────────────────────────────────────────────────────────────┘
 ```
