@@ -54,18 +54,37 @@ create unique index if not exists flujo_egresos_comprobante_tramo_uidx
 -- Plazos de pago del proveedor como números de días (hoy viven como texto en notas).
 alter table compras_proveedores add column if not exists plazo_dias int[];
 
--- Backfill desde notas::jsonb ->> 'plazos'. notas puede ser texto libre viejo:
--- solo se castea a jsonb si empieza con '{'; el resto queda en NULL.
--- Solo completa filas todavía vacías, así re-correr no pisa cambios.
-update compras_proveedores
-set plazo_dias = case (notas::jsonb ->> 'plazos')
-  when '30 días' then array[30]
-  when '60 días' then array[60]
-  when '90 días' then array[90]
-  when '30 y 60 días' then array[30, 60]
-  when '30, 60 y 90 días' then array[30, 60, 90]
-  when '30, 60, 90 y 120 días' then array[30, 60, 90, 120]
-  else null
-end
-where plazo_dias is null
-  and notas::text ~ '^\s*\{';
+-- Backfill desde notas::jsonb ->> 'plazos'. notas puede ser texto libre viejo o
+-- un JSON inválido: se procesa fila por fila y, si el cast falla, esa fila queda
+-- en NULL sin abortar la migración. Solo completa filas todavía vacías, así
+-- re-correr no pisa valores.
+do $$
+declare
+  r record;
+  plazos text;
+  dias int[];
+begin
+  for r in
+    select id, notas::text as notas_txt
+    from compras_proveedores
+    where plazo_dias is null and notas::text ~ '^\s*\{'
+  loop
+    begin
+      plazos := r.notas_txt::jsonb ->> 'plazos';
+      dias := case plazos
+        when '30 días' then array[30]
+        when '60 días' then array[60]
+        when '90 días' then array[90]
+        when '30 y 60 días' then array[30, 60]
+        when '30, 60 y 90 días' then array[30, 60, 90]
+        when '30, 60, 90 y 120 días' then array[30, 60, 90, 120]
+        else null
+      end;
+      if dias is not null then
+        update compras_proveedores set plazo_dias = dias where id = r.id and plazo_dias is null;
+      end if;
+    exception when others then
+      null; -- JSON inválido: queda en NULL
+    end;
+  end loop;
+end $$;

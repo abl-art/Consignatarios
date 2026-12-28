@@ -27,6 +27,10 @@ describe('migración egresos desde facturas', () => {
     expect(sql).toContain('enable row level security')
   })
 
+  it('el backfill de plazo_dias tolera JSON inválido', () => {
+    expect(sql).toContain('exception when')
+  })
+
   it('solo agrega: sin drop ni delete from', () => {
     expect(sql).not.toContain('drop ')
     expect(sql).not.toContain('delete from')
