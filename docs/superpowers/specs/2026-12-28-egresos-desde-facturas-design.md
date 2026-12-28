@@ -134,8 +134,9 @@ unidad de negocio del pedido (GOcelular o GOmarket).
 - **Borrar una proforma ya reemplazada por su factura**: el egreso se conserva
   y queda colgado de la factura.
 - **Pedidos sin condición de pago** (los anteriores a este cambio): se deduce
-  de los items — `30 dias` en algún item → plazo del proveedor; el resto
-  (`Contado`, 24hs, 48hs, 72hs, 1 semana, 2 semanas) → contado.
+  de los items — cualquier plazo expresado en días en algún item (`30 dias`,
+  `60 días`, `30 y 60 días`) → plazo del proveedor; el resto (`Contado`,
+  24hs, 48hs, 72hs, 1 semana, 2 semanas) → contado.
 - **Plazos cortos**: 24hs, 48hs, 72hs, 1 semana y 2 semanas dejan de ofrecerse
   al armar pedidos nuevos; solo quedan Contado y Plazo del proveedor.
 - **"Fecha cercana"** del posible duplicado manual (regla 9): ±10 días.
