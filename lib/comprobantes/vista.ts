@@ -1,6 +1,6 @@
 // Textos de estado de un comprobante para las pantallas. Función pura (sin React
 // ni Supabase) para poder usarla en cliente y en tests.
-import type { ComprobanteVista } from './tipos'
+import { MOTIVO_SIN_EGRESO_MANUAL, type ComprobanteVista } from './tipos'
 import { formatearMoneda } from '@/lib/utils'
 
 /** 'YYYY-MM-DD' → 'dd/mm' sin pasar por Date (evita corrimientos de zona horaria). */
@@ -8,8 +8,6 @@ function ddmm(iso: string): string {
   const [, m, d] = iso.split('-')
   return `${d}/${m}`
 }
-
-export const MOTIVO_SIN_EGRESO_MANUAL = 'Marcado sin egreso'
 
 export function textoEstado(c: ComprobanteVista): string {
   switch (c.estado) {

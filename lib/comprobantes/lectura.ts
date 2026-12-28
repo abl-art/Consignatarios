@@ -10,7 +10,7 @@ type MimeImagen = (typeof MIMES_IMAGEN)[number]
 const PROMPT = `Analizá este comprobante de un proveedor argentino y devolvé ÚNICAMENTE un JSON válido, sin markdown ni texto adicional:
 {
   "tipo": "factura | proforma | nota_credito | otro",
-  "numero": "punto de venta y número, ej. 0003-00012345, o null",
+  "numero": "punto de venta y número separados por guion, sin la letra del comprobante, ej. 0003-00012345, o null",
   "cuit_emisor": "CUIT del emisor, o null",
   "fecha_documento": "fecha de emisión en formato YYYY-MM-DD, o null",
   "total": <importe total a pagar, como número, o null>,

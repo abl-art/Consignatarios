@@ -310,13 +310,13 @@ describe('quitarComprobante', () => {
     sb().db.flujo_egresos = [{ id: 'm1', flujo_dia: '2026-06-01', concepto: 'Sueldos', monto: 5, origen: 'manual' }]
     leerComprobante.mockResolvedValue(lectura())
     await procesarComprobante('NP-PLAZO', 'pedido_NP-PLAZO/f1.pdf')
-    leerComprobante.mockResolvedValue(lectura({ numero: '0003-00099999' }))
+    leerComprobante.mockResolvedValue(lectura({ numero: '0003-00099999', total: 2000 }))
     await procesarComprobante('NP-PLAZO', 'pedido_NP-PLAZO/f2.pdf')
     await quitarComprobante('pedido_NP-PLAZO/f1.pdf')
     expect(egresos().map(e => e.id === 'm1' || e.comprobante_id === comp('pedido_NP-PLAZO/f2.pdf')!.id)).toEqual([true, true, true])
   })
 
-  it('de una proforma reemplazada: el egreso sigue, colgado de la factura; después, de la factura: desaparece', async () => {
+  it('de una proforma reemplazada: el egreso sigue, colgado de la factura', async () => {
     leerComprobante.mockResolvedValue(lectura({ tipo: 'proforma', numero: 'P-1', fecha_documento: '2026-12-22' }))
     await procesarComprobante('NP-CONT', 'pedido_NP-CONT/proforma.pdf')
     leerComprobante.mockResolvedValue(lectura({ fecha_documento: '2026-12-28', total: 1010 }))
@@ -327,6 +327,29 @@ describe('quitarComprobante', () => {
     expect(comp('pedido_NP-CONT/proforma.pdf')).toBeUndefined()
     expect(egresos()).toHaveLength(1)
     expect(egresos()[0].comprobante_id).toBe(factura.id)
+  })
+
+  it('de la factura que heredó: el egreso vuelve a la proforma (con_egreso) y no se borra', async () => {
+    leerComprobante.mockResolvedValue(lectura({ tipo: 'proforma', numero: 'P-1', fecha_documento: '2026-12-22' }))
+    await procesarComprobante('NP-CONT', 'pedido_NP-CONT/proforma.pdf')
+    leerComprobante.mockResolvedValue(lectura({ fecha_documento: '2026-12-28', total: 1010 }))
+    await procesarComprobante('NP-CONT', 'pedido_NP-CONT/factura.pdf')
+    const proforma = comp('pedido_NP-CONT/proforma.pdf')!
+    expect(proforma.estado).toBe('reemplazada')
+
+    await quitarComprobante('pedido_NP-CONT/factura.pdf')
+    expect(comp('pedido_NP-CONT/factura.pdf')).toBeUndefined()
+    expect(comp('pedido_NP-CONT/proforma.pdf')!.estado).toBe('con_egreso')
+    expect(egresos()).toHaveLength(1)
+    expect(egresos()[0].comprobante_id).toBe(proforma.id)
+  })
+
+  it('de la factura que heredó cuando la proforma ya no existe: el egreso se va con la factura', async () => {
+    leerComprobante.mockResolvedValue(lectura({ tipo: 'proforma', numero: 'P-1', fecha_documento: '2026-12-22' }))
+    await procesarComprobante('NP-CONT', 'pedido_NP-CONT/proforma.pdf')
+    leerComprobante.mockResolvedValue(lectura({ fecha_documento: '2026-12-28', total: 1010 }))
+    await procesarComprobante('NP-CONT', 'pedido_NP-CONT/factura.pdf')
+    await quitarComprobante('pedido_NP-CONT/proforma.pdf')
 
     await quitarComprobante('pedido_NP-CONT/factura.pdf')
     expect(egresos()).toHaveLength(0)
@@ -355,6 +378,13 @@ describe('resolverComprobante', () => {
     expect(comp('pedido_NP-PLAZO/f1.pdf')!.estado).toBe('para_revisar')
   })
 
+  it('un comprobante ya resuelto no se resuelve de nuevo', async () => {
+    const c = await paraRevisar()
+    await resolverComprobante(c.id as string, { accion: 'generar' })
+    expect(await resolverComprobante(c.id as string, { accion: 'generar' })).toEqual({ error: 'El comprobante ya fue resuelto' })
+    expect(egresos()).toHaveLength(2)
+  })
+
   it('generar con correccion.total: egresos con el total corregido, salteando los controles', async () => {
     const c = await paraRevisar()
     expect(await resolverComprobante(c.id as string, { accion: 'generar', correccion: { total: 3000 } })).toEqual({ ok: true })
@@ -368,6 +398,7 @@ describe('resolverComprobante', () => {
   it('generar dos veces no duplica: reemplaza los egresos del comprobante', async () => {
     const c = await paraRevisar()
     await resolverComprobante(c.id as string, { accion: 'generar' })
+    comp('pedido_NP-PLAZO/f1.pdf')!.estado = 'para_revisar' // vuelve a la lista para poder resolverlo otra vez
     await resolverComprobante(c.id as string, { accion: 'generar', correccion: { fecha_documento: '2026-12-21' } })
     expect(egresos()).toHaveLength(2)
     expect(egresos().map(e => e.flujo_dia).sort()).toEqual(['2027-01-20', '2027-02-19'])
@@ -390,6 +421,7 @@ describe('resolverComprobante', () => {
   it('sin_egreso: borra sus egresos y marca el motivo', async () => {
     const c = await paraRevisar()
     await resolverComprobante(c.id as string, { accion: 'generar' })
+    comp('pedido_NP-PLAZO/f1.pdf')!.estado = 'para_revisar' // vuelve a la lista para poder resolverlo otra vez
     expect(await resolverComprobante(c.id as string, { accion: 'sin_egreso' })).toEqual({ ok: true })
     expect(comp('pedido_NP-PLAZO/f1.pdf')).toMatchObject({ estado: 'sin_egreso', motivo_revision: 'Marcado sin egreso' })
     expect(egresos()).toHaveLength(0)

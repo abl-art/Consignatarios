@@ -25,14 +25,13 @@ import {
 import { fechasDePago, repartir } from './fechas-pago'
 import { leerComprobante } from './lectura'
 import { condicionDePedido, type CondicionPago } from './plazos'
-import type { ComprobanteVista, EstadoComprobante } from './tipos'
+import { MOTIVO_SIN_EGRESO_MANUAL, type ComprobanteVista, type EstadoComprobante } from './tipos'
 
 type Sb = SupabaseClient
 
 export const BUCKET_FACTURAS = 'facturas-pedidos'
 export const MOTIVO_ERROR_LECTURA = 'No se pudo leer el archivo'
 export const MOTIVO_EGRESO_SIN_CERRAR = 'El egreso se cargó pero no se terminó de guardar el comprobante: revisalo'
-export const MOTIVO_SIN_EGRESO_MANUAL = 'Marcado sin egreso'
 const MOTIVO_SIN_FECHA_TOTAL = 'No se pudo leer la fecha o el importe del comprobante'
 const MOTIVO_SIN_PLAZO = 'El proveedor no tiene el plazo de pago cargado'
 const TIPOS: TipoComprobante[] = ['factura', 'proforma', 'nota_credito', 'otro']
@@ -104,7 +103,7 @@ async function todas<T>(armar: (desde: number, hasta: number) => PromiseLike<{ d
   }
 }
 
-const COLS_PREVIO = 'id, pedido_id, factura_path, tipo, numero, cuit_emisor, total, estado'
+const COLS_PREVIO = 'id, pedido_id, factura_path, tipo, numero, cuit_emisor, fecha_documento, total, estado'
 type FilaPrevio = ComprobantePrevio & { factura_path: string }
 
 // Lo que decision.ts pide en `previos`: TODOS los comprobantes con el mismo
@@ -132,7 +131,7 @@ async function leerPrevios(sb: Sb, pedidoId: string, facturaPath: string, lectur
   for (const p of [...delPedido, ...mismos]) if (p.factura_path !== facturaPath) porId.set(p.id, p)
   return [...porId.values()].map(p => ({
     id: p.id, pedido_id: p.pedido_id, tipo: p.tipo, numero: p.numero, cuit_emisor: p.cuit_emisor,
-    total: p.total === null ? null : Number(p.total), estado: p.estado,
+    fecha_documento: p.fecha_documento, total: p.total === null ? null : Number(p.total), estado: p.estado,
   }))
 }
 
@@ -351,13 +350,29 @@ export async function procesar(sb: Sb, pedidoId: string, facturaPath: string): P
 // ─── Quitar ────────────────────────────────────────────────────────────────
 
 export async function quitar(sb: Sb, facturaPath: string): Promise<void> {
-  const { data, error } = await sb.from('pedido_comprobantes').select('id, estado').eq('factura_path', facturaPath).maybeSingle()
+  const { data, error } = await sb.from('pedido_comprobantes').select('id, estado, reemplaza_a').eq('factura_path', facturaPath).maybeSingle()
   if (error) falla('Buscando el comprobante', error)
-  const c = data as { id: string; estado: EstadoComprobante } | null
+  const c = data as { id: string; estado: EstadoComprobante; reemplaza_a: string | null } | null
   if (!c) return
+
+  // Factura que heredó el egreso de su proforma: el pago sigue siendo real, así que
+  // antes de borrarla se le devuelven los egresos a la proforma y esta vuelve a con_egreso.
+  // Si la proforma ya no existe, el egreso se va con la factura (como cualquier factura).
+  let devuelto = false
+  if (c.reemplaza_a) {
+    const { data: pf, error: errPf } = await sb.from('pedido_comprobantes').select('id, estado').eq('id', c.reemplaza_a).maybeSingle()
+    if (errPf) falla('Buscando la proforma reemplazada', errPf)
+    const proforma = pf as { id: string; estado: EstadoComprobante } | null
+    if (proforma && proforma.estado === 'reemplazada') {
+      const { error: errMover } = await sb.from('flujo_egresos').update({ comprobante_id: proforma.id }).eq('comprobante_id', c.id)
+      if (errMover) falla('Devolviendo el egreso a la proforma', errMover)
+      await actualizarComprobante(sb, proforma.id, { estado: 'con_egreso' })
+      devuelto = true
+    }
+  }
   // Proforma reemplazada: sus egresos ya son de la factura, se borra sola.
   // Si no, los egresos se borran explícitamente además de la cascada de la FK.
-  if (c.estado !== 'reemplazada') await borrarEgresosDe(sb, c.id)
+  if (c.estado !== 'reemplazada' && !devuelto) await borrarEgresosDe(sb, c.id)
   const { error: errBorrar } = await sb.from('pedido_comprobantes').delete().eq('id', c.id)
   if (errBorrar) falla('Borrando el comprobante', errBorrar)
 }
@@ -405,6 +420,8 @@ export async function resolver(sb: Sb, id: string, x: Resolucion): Promise<{ ok:
   const c = data as FilaComprobante | null
   if (!c) return { error: 'Comprobante no encontrado' }
   if (c.estado === 'reemplazada') return { error: 'Esta proforma ya fue reemplazada por su factura' }
+  // Solo lo pendiente se resuelve a mano: otro estado ya lo resolvió alguien (o el sistema)
+  if (c.estado !== 'para_revisar' && c.estado !== 'error_lectura') return { error: 'El comprobante ya fue resuelto' }
 
   const corr = x.correccion ?? {}
   const tipo = corr.tipo ?? c.tipo

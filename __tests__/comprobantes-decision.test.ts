@@ -40,6 +40,7 @@ const previo = (o: Partial<ComprobantePrevio> = {}): ComprobantePrevio => ({
   tipo: 'factura',
   numero: '0001-00000010',
   cuit_emisor: '30712345678',
+  fecha_documento: '2026-12-01',
   total: 1000,
   estado: 'con_egreso',
   ...o,
@@ -57,10 +58,17 @@ describe('normalizarCuit', () => {
 
 describe('normalizarNumero', () => {
   it('unifica formatos', () => {
-    expect(normalizarNumero('0003-00012345')).toBe('000300012345')
-    expect(normalizarNumero(' 0003 00012345 ')).toBe('000300012345')
-    expect(normalizarNumero('a-1')).toBe('A1')
+    expect(normalizarNumero('0003-00012345')).toBe('3-12345')
+    expect(normalizarNumero(' 0003 00012345 ')).toBe('3-12345')
+    expect(normalizarNumero('a-1')).toBe('1')
     expect(normalizarNumero(null)).toBe('')
+    expect(normalizarNumero('')).toBe('')
+  })
+  it('ignora letra y ceros a la izquierda de cada grupo', () => {
+    const n = normalizarNumero('0003-00012345')
+    expect(normalizarNumero('A 0003-00012345')).toBe(n)
+    expect(normalizarNumero('3-12345')).toBe(n)
+    expect(normalizarNumero('0003-00012346')).not.toBe(n)
   })
 })
 
@@ -254,4 +262,63 @@ describe('decidir 11: generar', () => {
     expect(f1.accion).toBe('generar')
     expect(f2.accion).toBe('generar')
   })
+})
+
+describe('decidir 6b: red de seguridad contra el mismo comprobante con otro número', () => {
+  const m = 'Parece repetir un comprobante ya cargado (mismo proveedor, fecha e importe)'
+  const otro = (o: Partial<ComprobantePrevio> = {}) =>
+    previo({ numero: '0009-00000001', fecha_documento: '2026-12-20', ...o })
+  it('mismo CUIT, fecha y total (±0,5%) con egreso → revisar', () =>
+    expect(decidir(base({ previos: [otro({ total: 1004 })] }))).toEqual(REV(m)))
+  it('total fuera de 0,5% no cuenta', () =>
+    expect(decidir(base({ previos: [otro({ total: 1006 })] })).accion).toBe('generar'))
+  it('otra fecha no cuenta', () =>
+    expect(decidir(base({ previos: [otro({ fecha_documento: '2026-12-21' })] })).accion).toBe('generar'))
+  it('otro CUIT no cuenta', () =>
+    expect(decidir(base({ previos: [otro({ cuit_emisor: '20111111111' })] })).accion).toBe('generar'))
+  it('previo sin con_egreso no cuenta', () =>
+    expect(decidir(base({ previos: [otro({ estado: 'para_revisar' })] })).accion).toBe('generar'))
+  it('sin CUIT leído (proveedor sin CUIT) no se controla', () =>
+    expect(
+      decidir(base({ cuitsProveedor: [], lectura: lectura({ cuit_emisor: null }), previos: [otro({ cuit_emisor: null })] })).accion,
+    ).toBe('generar'))
+  it('la factura que se ata a su proforma no se frena', () =>
+    expect(
+      decidir(base({ condicion: 'contado', previos: [otro({ tipo: 'proforma', numero: 'P-1' })] })),
+    ).toEqual({ accion: 'atar', proformaId: 'c-1' }))
+  it('una proforma que repite una factura sí se frena', () =>
+    expect(decidir(base({ lectura: lectura({ tipo: 'proforma' }), previos: [otro()] }))).toEqual(REV(m)))
+  it('mismo número con otro formato lo atrapa la regla 6', () =>
+    expect(decidir(base({ lectura: lectura({ numero: 'A 0001-00000010' }), previos: [previo()] }))).toEqual(
+      REV('Este comprobante ya está cargado'),
+    ))
+})
+
+describe('decidir 7b: proforma de contado después de su factura', () => {
+  const m = 'Ya hay una factura con egreso por este importe en el pedido'
+  const proforma = (o: Partial<Args> = {}) =>
+    base({ condicion: 'contado', lectura: lectura({ tipo: 'proforma', numero: 'P-1', total: 1000 }), ...o })
+  const fact = (o: Partial<ComprobantePrevio> = {}) =>
+    previo({ numero: 'F-1', fecha_documento: '2026-12-10', total: 1015, ...o })
+  it('factura con egreso del mismo pedido dentro de 2% → revisar', () =>
+    expect(decidir(proforma({ previos: [fact()] }))).toEqual(REV(m)))
+  it('total fuera de 2% no cuenta', () =>
+    expect(decidir(proforma({ previos: [fact({ total: 1100 })] })).accion).toBe('generar'))
+  it('factura de otro pedido no cuenta', () =>
+    expect(decidir(proforma({ previos: [fact({ pedido_id: 'ped-2' })] })).accion).toBe('generar'))
+  it('factura sin con_egreso no cuenta', () =>
+    expect(decidir(proforma({ previos: [fact({ estado: 'para_revisar' })] })).accion).toBe('generar'))
+  it('a plazo la proforma sigue sin egreso', () =>
+    expect(decidir(proforma({ condicion: 'plazo_proveedor', previos: [fact()] }))).toEqual({ accion: 'sin_egreso' }))
+})
+
+describe('decidir 1b: factura a plazo con fecha muy vieja', () => {
+  const m = 'La fecha del comprobante es de hace más de 90 días'
+  // hoy 2026-12-28 − 90 días = 2026-09-29
+  it('a plazo, 91 días atrás → revisar', () =>
+    expect(decidir(base({ lectura: lectura({ fecha_documento: '2026-09-28' }) }))).toEqual(REV(m)))
+  it('a plazo, exactamente 90 días atrás pasa', () =>
+    expect(decidir(base({ lectura: lectura({ fecha_documento: '2026-09-29' }) })).accion).toBe('generar'))
+  it('contado no cambia', () =>
+    expect(decidir(base({ condicion: 'contado', lectura: lectura({ fecha_documento: '2026-01-05' }) })).accion).toBe('generar'))
 })

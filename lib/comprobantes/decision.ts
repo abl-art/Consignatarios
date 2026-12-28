@@ -23,6 +23,7 @@ export interface ComprobantePrevio {
   tipo: TipoComprobante | null
   numero: string | null
   cuit_emisor: string | null
+  fecha_documento: string | null
   total: number | null
   estado: string
 }
@@ -50,14 +51,24 @@ export const CONFIANZA_MINIMA = 0.7
 export const TOLERANCIA = 0.02
 export const DIAS_DUPLICADO_MANUAL = 10
 const DIAS_FUTURO_MAX = 60
+// Una factura a plazo con fecha más vieja que esto casi seguro es un error de lectura
+// (el tramo caería en el pasado y el egreso quedaría fuera del flujo útil)
+const DIAS_PASADO_MAX_PLAZO = 90
+// Tolerancia de la red de seguridad contra el mismo comprobante re-subido con otro número leído
+const TOLERANCIA_REPETIDO = 0.005
 
 export function normalizarCuit(c: string | null | undefined): string {
   return (c ?? '').replace(/\D/g, '')
 }
 
-/** Número de comprobante sin formato: '0003-00012345' y ' 0003 00012345 ' son el mismo. */
+/**
+ * Número de comprobante comparable: grupos de dígitos sin ceros a la izquierda, unidos por guion.
+ * 'A 0003-00012345', '0003-00012345' y '3-12345' son el mismo (el modelo a veces lee la letra
+ * del comprobante o recorta los ceros). Sin dígitos → ''.
+ */
 export function normalizarNumero(n: string | null | undefined): string {
-  return (n ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
+  const grupos = (n ?? '').match(/\d+/g) ?? []
+  return grupos.map((g) => g.replace(/^0+(?=\d)/, '')).join('-')
 }
 
 /** Formato YYYY-MM-DD y que la fecha exista (rechaza 2026-02-30, 2026-13-40). */
@@ -103,6 +114,10 @@ export function decidir(x: {
   ) {
     return revisar('No se pudo leer la fecha o el importe del comprobante')
   }
+  // 1b. Factura a plazo con fecha muy vieja: el tramo caería en el pasado
+  if (x.condicion === 'plazo_proveedor' && fecha < sumarDias(hoy, -DIAS_PASADO_MAX_PLAZO)) {
+    return revisar('La fecha del comprobante es de hace más de 90 días')
+  }
   // 2. Confianza
   if (lectura.confianza === null || lectura.confianza < CONFIANZA_MINIMA) {
     return revisar('La lectura del comprobante no es confiable')
@@ -131,8 +146,40 @@ export function decidir(x: {
   ) {
     return revisar('Este comprobante ya está cargado')
   }
+  // 6b. Red de seguridad: mismo proveedor, fecha e importe que un comprobante ya con egreso
+  // aunque el número leído sea distinto. La factura que se ata a su proforma (previo proforma)
+  // queda afuera: la resuelve la regla 8.
+  if (
+    cuit !== '' &&
+    x.previos.some(
+      (p) =>
+        p.estado === 'con_egreso' &&
+        !(lectura.tipo === 'factura' && p.tipo === 'proforma') &&
+        normalizarCuit(p.cuit_emisor) === cuit &&
+        p.fecha_documento === fecha &&
+        p.total !== null &&
+        Math.abs(p.total - total) <= total * TOLERANCIA_REPETIDO + 1e-9,
+    )
+  ) {
+    return revisar('Parece repetir un comprobante ya cargado (mismo proveedor, fecha e importe)')
+  }
   // 7. Proforma a plazo: el egreso lo genera la factura
   if (lectura.tipo === 'proforma' && x.condicion === 'plazo_proveedor') return { accion: 'sin_egreso' }
+  // 7b. Proforma de contado subida después de su factura: el egreso ya lo cargó la factura
+  if (
+    lectura.tipo === 'proforma' &&
+    x.condicion === 'contado' &&
+    x.previos.some(
+      (p) =>
+        p.pedido_id === x.pedidoId &&
+        p.tipo === 'factura' &&
+        p.estado === 'con_egreso' &&
+        p.total !== null &&
+        dentroDeTolerancia(p.total, total),
+    )
+  ) {
+    return revisar('Ya hay una factura con egreso por este importe en el pedido')
+  }
   // 8. Factura de contado que reemplaza a una proforma ya pagada en el flujo
   if (lectura.tipo === 'factura' && x.condicion === 'contado') {
     const proformas = x.previos.filter(
