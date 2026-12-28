@@ -34,6 +34,17 @@ export async function getComprobantesParaRevisar(): Promise<ComprobanteVista[]> 
   return comprobantesParaRevisar(createAdminClient())
 }
 
+/**
+ * Proformas con egreso de esos pedidos: candidatas para "Atar a proforma".
+ * Permiso de Egresos (no de Gestor): quien resuelve comprobantes en Finanzas
+ * puede no ver Compras, y sin esto no vería la opción de atar.
+ */
+export async function getProformasConEgreso(pedidoIds: string[]): Promise<ComprobanteVista[]> {
+  await requierePermiso('finanzas', 'egresos', 'ver')
+  const vistas = await comprobantesDePedidos(createAdminClient(), pedidoIds)
+  return vistas.filter(c => c.tipo === 'proforma' && c.estado === 'con_egreso')
+}
+
 export async function resolverComprobante(id: string, x: Resolucion): Promise<{ ok: true } | { error: string }> {
   try {
     await requierePermiso('finanzas', 'egresos', 'operar')

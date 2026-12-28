@@ -23,7 +23,7 @@ import ProductosTab from './ProductosTab'
 import { fetchProductos } from '@/lib/actions/productos'
 import { getDatosSimulador } from '@/lib/actions/simulador-datos'
 import { CLIENT_IDS_PROPIOS, CLIENT_IDS_GOMARKET, CLIENTES_TERCEROS } from '@/lib/client-ids'
-import { getComprobantesParaRevisar } from '@/lib/actions/comprobantes'
+import { getComprobantesParaRevisar, getProformasConEgreso } from '@/lib/actions/comprobantes'
 import type { ComprobanteVista } from '@/lib/comprobantes/tipos'
 import { getUsuarioActual } from '@/lib/permisos-server'
 import { tabsPermitidas, puedeOperar } from '@/lib/permisos'
@@ -184,11 +184,14 @@ export default async function FinanzasPage({
   // Comprobantes para revisar: solo si puede operar egresos. Si la lectura
   // falla (permiso o tabla aún sin crear) la página sigue sin el aviso.
   let comprobantesParaRevisar: ComprobanteVista[] = []
+  let proformasConEgreso: ComprobanteVista[] = []
   if (operarEgresos) {
     try {
       comprobantesParaRevisar = await getComprobantesParaRevisar()
+      proformasConEgreso = await getProformasConEgreso([...new Set(comprobantesParaRevisar.map((c) => c.pedido_id))])
     } catch {
       comprobantesParaRevisar = []
+      proformasConEgreso = []
     }
   }
 

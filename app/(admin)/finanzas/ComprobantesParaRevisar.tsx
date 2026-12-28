@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { formatearMoneda } from '@/lib/utils'
 import { textoEstado } from '@/lib/comprobantes/vista'
 import type { ComprobanteVista } from '@/lib/comprobantes/tipos'
-import { getComprobantesDePedidos, resolverComprobante } from '@/lib/actions/comprobantes'
+import { resolverComprobante } from '@/lib/actions/comprobantes'
 import { getFacturaPedidoUrl } from '@/lib/actions/compras'
 
 const TIPOS = [
@@ -123,39 +123,23 @@ function Fila({ c, proformas, onResuelto }: { c: ComprobanteVista; proformas: Co
   )
 }
 
-export default function ComprobantesParaRevisar({ comprobantes }: { comprobantes: ComprobanteVista[] }) {
+export default function ComprobantesParaRevisar({ comprobantes, proformas }: { comprobantes: ComprobanteVista[]; proformas: ComprobanteVista[] }) {
   const router = useRouter()
   const [abierto, setAbierto] = useState(false)
-  const [proformas, setProformas] = useState<ComprobanteVista[] | null>(null)
 
   if (comprobantes.length === 0) return null
-
-  // Las proformas con egreso no vienen en la lista: se piden al desplegar.
-  async function alternar() {
-    const abrir = !abierto
-    setAbierto(abrir)
-    if (abrir && proformas === null) {
-      try {
-        const ids = Array.from(new Set(comprobantes.map((c) => c.pedido_id)))
-        const todos = await getComprobantesDePedidos(ids)
-        setProformas(todos.filter((c) => c.tipo === 'proforma' && c.estado === 'con_egreso'))
-      } catch {
-        setProformas([])
-      }
-    }
-  }
 
   const n = comprobantes.length
   return (
     <div className="mb-6 bg-amber-50 border border-amber-200 rounded-lg">
-      <button type="button" onClick={alternar} aria-expanded={abierto} className="w-full flex items-center justify-between px-4 py-3 text-sm font-medium text-amber-900">
+      <button type="button" onClick={() => setAbierto(!abierto)} aria-expanded={abierto} className="w-full flex items-center justify-between px-4 py-3 text-sm font-medium text-amber-900">
         <span>{n === 1 ? '1 comprobante para revisar' : `${n} comprobantes para revisar`}</span>
         <span aria-hidden>{abierto ? '▲' : '▼'}</span>
       </button>
       {abierto && (
         <ul className="bg-white border-t border-amber-200 divide-y divide-gray-100 rounded-b-lg">
           {comprobantes.map((c) => (
-            <Fila key={c.id} c={c} proformas={(proformas ?? []).filter((p) => p.pedido_id === c.pedido_id)} onResuelto={() => router.refresh()} />
+            <Fila key={c.id} c={c} proformas={proformas.filter((p) => p.pedido_id === c.pedido_id)} onResuelto={() => router.refresh()} />
           ))}
         </ul>
       )}

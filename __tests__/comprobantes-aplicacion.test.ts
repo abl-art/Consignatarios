@@ -33,7 +33,7 @@ falso.actual = crearSupabaseFalso({
   flujo_egresos: [['comprobante_id', 'tramo']],
 })
 
-import { resolverComprobante, getComprobantesDePedidos, getComprobantesParaRevisar } from '@/lib/actions/comprobantes'
+import { resolverComprobante, getComprobantesDePedidos, getComprobantesParaRevisar, getProformasConEgreso } from '@/lib/actions/comprobantes'
 import { procesar, quitar } from '@/lib/comprobantes/aplicar'
 
 // procesar/quitar no son server actions: compras.ts los llama con su cliente admin
@@ -463,5 +463,20 @@ describe('lecturas', () => {
     requierePermiso.mockRejectedValue(new Error('Sin permiso para esta acción'))
     await expect(getComprobantesDePedidos(['NP-PLAZO'])).rejects.toThrow()
     await expect(getComprobantesParaRevisar()).rejects.toThrow()
+  })
+})
+
+describe('getProformasConEgreso', () => {
+  it('pide permiso de Egresos (no de Gestor) y devuelve solo proformas con egreso', async () => {
+    leerComprobante.mockResolvedValue(lectura())
+    await procesarComprobante('NP-PLAZO', 'pedido_NP-PLAZO/f1.pdf')
+    expect(await getProformasConEgreso(['NP-PLAZO'])).toEqual([]) // es factura
+    expect(requierePermiso).toHaveBeenCalledWith('finanzas', 'egresos', 'ver')
+    expect(requierePermiso).not.toHaveBeenCalledWith('compras', 'gestor', 'ver')
+    comp('pedido_NP-PLAZO/f1.pdf')!.tipo = 'proforma'
+    expect((await getProformasConEgreso(['NP-PLAZO'])).map(v => v.pedido_id)).toEqual(['NP-PLAZO'])
+    expect(await getProformasConEgreso([])).toEqual([])
+    requierePermiso.mockRejectedValue(new Error('Sin permiso'))
+    await expect(getProformasConEgreso(['NP-PLAZO'])).rejects.toThrow()
   })
 })
