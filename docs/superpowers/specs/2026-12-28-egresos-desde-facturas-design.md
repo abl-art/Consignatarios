@@ -79,6 +79,8 @@ unidad de negocio del pedido (GOcelular o GOmarket).
 2. **Columna**: la del pedido. `plataforma` gomarket → concepto `GOmarket`;
    si no → `GOcelulares`.
 3. **Monto**: el total del comprobante leído (con impuestos y percepciones).
+   **No se compara contra el importe del pedido** (decisión de Emiliano: los
+   precios cambian entre el pedido y la factura). Manda la factura.
 4. **Fecha, a plazo**: fecha de la factura + los días del plazo del proveedor.
    Plazos partidos ("30 y 60 días") generan un egreso por tramo, en partes
    iguales (la diferencia de redondeo va al último tramo).
@@ -113,11 +115,6 @@ unidad de negocio del pedido (GOcelular o GOmarket).
 - **Control de coherencia** (cuándo NO se carga y queda para revisar):
   - el CUIT del emisor no coincide con el del proveedor del pedido (si el
     proveedor no tiene CUIT cargado, este control no aplica);
-  - la suma de los **netos** de los comprobantes del pedido que generan egreso
-    supera el neto del pedido (`Σ precio × cantidad`) en más de 2%. Se compara
-    el neto y no el total para que las percepciones no manden a revisar
-    facturas normales, y el acumulado y no cada factura porque un pedido puede
-    tener varias facturas parciales. El egreso se carga igual por el total;
   - ya existe un comprobante con el mismo CUIT, tipo y número (el mismo archivo
     subido dos veces, o en otro pedido): no genera egreso y queda para revisar
     como "comprobante ya cargado";
@@ -160,7 +157,7 @@ unidad de negocio del pedido (GOcelular o GOmarket).
 | `factura_path` text UNIQUE | path en el bucket; es la llave contra el pedido |
 | `tipo` text | `factura`, `proforma`, `nota_credito`, `otro` |
 | `numero`, `cuit_emisor` text | leídos |
-| `fecha_documento` date, `neto` numeric, `total` numeric, `moneda` text | leídos |
+| `fecha_documento` date, `total` numeric, `moneda` text | leídos |
 | `confianza` numeric | de la lectura |
 | `estado` text | `con_egreso`, `sin_egreso`, `para_revisar`, `error_lectura`, `reemplazada` |
 | `motivo_revision` text | por qué quedó para revisar, en lenguaje de usuario |
@@ -189,7 +186,7 @@ se sigue guardando para no romper lo que ya lo muestra.
 ### Piezas
 
 1. **Lectura** (`lib/comprobantes/lectura.ts`): recibe el archivo, devuelve
-   `{tipo, numero, cuit_emisor, fecha_documento, neto, total, moneda, confianza}`.
+   `{tipo, numero, cuit_emisor, fecha_documento, total, moneda, confianza}`.
    Mismo patrón que `extraer-pago` (PDF o imagen). Única pieza que habla con
    la IA.
 2. **Fechas de pago** (`lib/comprobantes/fechas-pago.ts`, pura): dada la
@@ -236,7 +233,7 @@ Comprobantes para revisar (2)
 - Unitarias de `fechas-pago` (martes posterior desde cada día de la semana,
   comprobante de martes, martes pasado, feriado, plazos simples y partidos,
   fin de semana) y de `decision` (cada motivo de revisión, proforma → factura,
-  parciales acumuladas, pedido legacy sin condición, comprobante repetido,
+  varias facturas en un pedido, pedido legacy sin condición, comprobante repetido,
   posible duplicado manual).
 - De aplicación con Supabase falso: re-procesar no duplica; borrar comprobante
   borra egresos; egreso editado no se pisa; fallo de lectura no rompe la subida.
