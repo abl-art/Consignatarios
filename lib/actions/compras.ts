@@ -7,6 +7,8 @@ import { elegirCosto, type CostoProveedor } from '@/lib/lista-precios'
 import { normalizarMarca } from '@/lib/marca'
 import { listaFacturas, agregarFactura, quitarFactura } from '@/lib/facturas-pedido'
 import { requierePermiso } from '@/lib/permisos-server'
+import { CUITS_EXTRA } from '@/lib/comprobantes/cuits'
+import { procesarComprobante, quitarComprobante } from '@/lib/actions/comprobantes'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -430,7 +432,16 @@ export async function subirFacturaPedido(pedidoId: string, formData: FormData) {
 
   pedido.facturas = agregado.ok
   pedido.factura = agregado.ok[0] // espejo legacy, por si algo viejo lo lee
-  return guardarPedido(pedido)
+  const res = await guardarPedido(pedido)
+  if ('error' in res && res.error) return res
+  // Lee la factura y carga su egreso en el flujo. Nunca hace fallar la subida:
+  // ante cualquier problema el comprobante queda en error_lectura para revisar.
+  try {
+    await procesarComprobante(pedidoId, nueva.path)
+  } catch (e) {
+    console.error('[compras] procesando el comprobante subido', nueva.path, e instanceof Error ? e.message : e)
+  }
+  return res
 }
 
 // Borra una factura puntual del pedido (referencia + archivo del bucket)
@@ -448,6 +459,14 @@ export async function eliminarFacturaPedido(pedidoId: string, path: string) {
   const res = await guardarPedido(pedido)
   if ('error' in res && res.error) return res
   await supabase.storage.from('facturas-pedidos').remove([path])
+  // Borra el comprobante leído y sus egresos del flujo. Si falla, se avisa:
+  // un egreso de una factura que ya no está es justo lo que no puede quedar.
+  try {
+    await quitarComprobante(path)
+  } catch (e) {
+    console.error('[compras] quitando el comprobante', path, e instanceof Error ? e.message : e)
+    return { error: 'La factura se borró, pero no se pudo quitar su egreso del flujo de fondos. Avisá a Finanzas.' }
+  }
   return res
 }
 
@@ -880,11 +899,7 @@ export async function getUltimosCostos(): Promise<UltimoCosto[]> {
 // Cheques & Líneas disponibles
 // ---------------------------------------------------------------------------
 
-// Un mismo proveedor puede facturar con más de una razón social: los cheques
-// emitidos a estos CUITs extra consumen la línea del proveedor titular.
-const CUITS_EXTRA: Record<string, string[]> = {
-  '30709453250': ['33569389009'], // SOLNIK SA ← ETERCRO
-}
+// Razones sociales extra de un mismo proveedor: CUITS_EXTRA (lib/comprobantes/cuits.ts).
 
 export async function getLineasDisponibles() {
   const supabase = createAdminClient()
