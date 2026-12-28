@@ -23,6 +23,8 @@ import ProductosTab from './ProductosTab'
 import { fetchProductos } from '@/lib/actions/productos'
 import { getDatosSimulador } from '@/lib/actions/simulador-datos'
 import { CLIENT_IDS_PROPIOS, CLIENT_IDS_GOMARKET, CLIENTES_TERCEROS } from '@/lib/client-ids'
+import { getComprobantesParaRevisar } from '@/lib/actions/comprobantes'
+import type { ComprobanteVista } from '@/lib/comprobantes/tipos'
 import { getUsuarioActual } from '@/lib/permisos-server'
 import { tabsPermitidas, puedeOperar } from '@/lib/permisos'
 
@@ -179,6 +181,17 @@ export default async function FinanzasPage({
   const operarEgresos = operarSubitem('egresos')
   const operarDeuda = operarSubitem('deuda')
 
+  // Comprobantes para revisar: solo si puede operar egresos. Si la lectura
+  // falla (permiso o tabla aún sin crear) la página sigue sin el aviso.
+  let comprobantesParaRevisar: ComprobanteVista[] = []
+  if (operarEgresos) {
+    try {
+      comprobantesParaRevisar = await getComprobantesParaRevisar()
+    } catch {
+      comprobantesParaRevisar = []
+    }
+  }
+
   // Flujo tab content — no se construye si la tab está excluida (sus datos
   // no deben entrar al payload de un usuario restringido sin permiso).
   const flujoTab = puedeVerTab('flujo') ? (
@@ -205,6 +218,7 @@ export default async function FinanzasPage({
         meses={meses}
         operar={operarFlujo}
         operarEgresos={operarEgresos}
+        comprobantesParaRevisar={comprobantesParaRevisar}
       />
 
       {/* Manual entries */}

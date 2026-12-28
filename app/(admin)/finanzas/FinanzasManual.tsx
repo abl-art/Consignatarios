@@ -17,6 +17,7 @@ interface Egreso {
   medio_de_pago: string
   cuotas: number
   monto: number
+  origen?: 'manual' | 'comprobante'
 }
 
 interface FinanzasManualProps {
@@ -148,7 +149,10 @@ export default function FinanzasManual({ asistencias, egresos, operar, operarEgr
                   {egresos.map((eg) => (
                     <tr key={eg.id} className="hover:bg-gray-50 transition-colors">
                       <td className="px-4 py-2 text-gray-700">{formatFecha(eg.flujo_dia)}</td>
-                      <td className="px-4 py-2 text-gray-700">{eg.concepto}</td>
+                      <td className="px-4 py-2 text-gray-700">
+                        {eg.concepto}
+                        {eg.origen === 'comprobante' && <span className="ml-2 px-1.5 py-0.5 text-[10px] font-medium rounded bg-indigo-100 text-indigo-700">Factura</span>}
+                      </td>
                       <td className="px-4 py-2 text-gray-700">{eg.medio_de_pago}</td>
                       <td className="px-4 py-2 text-right text-gray-700">{eg.cuotas}</td>
                       <td className="px-4 py-2 text-right text-gray-700">{formatearMoneda(eg.monto)}</td>

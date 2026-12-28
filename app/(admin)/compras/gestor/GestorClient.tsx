@@ -11,6 +11,8 @@ import { depositoLocalDe, skusEnOtroDeposito, type NotaCompra } from '@/lib/desp
 import DepositoLocalSelect from './DepositoLocalSelect'
 import CondicionPagoSelect from './CondicionPagoSelect'
 import { condicionDePedido, textoDePlazo, type CondicionPago } from '@/lib/comprobantes/plazos'
+import { textoEstado } from '@/lib/comprobantes/vista'
+import type { ComprobanteVista } from '@/lib/comprobantes/tipos'
 import { enviarPedidoEmail } from '@/lib/actions/enviar-email'
 import { ingresoSinRespaldo } from '@/lib/ingreso-stock'
 import { proveedorVendeProducto, MARCAS_CELULARES } from '@/lib/compras-modelos-filtros'
@@ -130,6 +132,7 @@ export default function GestorClient({
   proveedores,
   precios,
   pedidosGuardados,
+  comprobantes = [],
   forecastApiUrl,
   forecastEvents,
   forecastDias,
@@ -139,6 +142,8 @@ export default function GestorClient({
   proveedores: Proveedor[]
   precios: Precio[]
   pedidosGuardados: PedidoGuardado[]
+  /** Comprobantes leídos de las facturas (estado del egreso por factura) */
+  comprobantes?: ComprobanteVista[]
   forecastApiUrl: string
   forecastEvents: Record<string, number>
   forecastDias: number
@@ -1543,7 +1548,7 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                           )}
                         </td>
                         <td className="px-4 py-3 text-center bg-indigo-50/40" onClick={(e) => e.stopPropagation()}>
-                          <FacturaCell pedidoId={p.id} facturas={p.facturas && p.facturas.length > 0 ? p.facturas : p.factura ? [p.factura] : []} />
+                          <FacturaCell pedidoId={p.id} facturas={p.facturas && p.facturas.length > 0 ? p.facturas : p.factura ? [p.factura] : []} comprobantes={comprobantes.filter((c) => c.pedido_id === p.id)} />
                         </td>
                         <td className="px-4 py-3 text-center bg-amber-50/40" onClick={(e) => e.stopPropagation()}>
                           <input
@@ -1893,7 +1898,7 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
 // pedido). Hasta 6 por pedido: un chip numerado por factura (click = URL
 // firmada del bucket privado 'facturas-pedidos', ✕ al lado la borra) y "+"
 // para agregar otra.
-function FacturaCell({ pedidoId, facturas }: { pedidoId: string; facturas: { path: string; nombre: string; subidaAt: string }[] }) {
+function FacturaCell({ pedidoId, facturas, comprobantes }: { pedidoId: string; facturas: { path: string; nombre: string; subidaAt: string }[]; comprobantes: ComprobanteVista[] }) {
   const router = useRouter()
   const [subiendo, setSubiendo] = useState(false)
   const [ocupado, setOcupado] = useState<string | null>(null) // path en acción (abrir/borrar)
@@ -1975,6 +1980,17 @@ function FacturaCell({ pedidoId, facturas }: { pedidoId: string; facturas: { pat
         ))}
         {facturas.length < 6 && botonAgregar}
       </div>
+      {/* Estado del egreso por factura; las anteriores al cambio no tienen fila y no muestran nada */}
+      {facturas.map((f, i) => {
+        const c = comprobantes.find((x) => x.factura_path === f.path)
+        if (!c) return null
+        const alerta = c.estado === 'para_revisar' || c.estado === 'error_lectura'
+        return (
+          <span key={f.path} className={`text-[10px] max-w-[150px] leading-tight ${alerta ? 'text-amber-700' : 'text-gray-500'}`}>
+            F{i + 1}: {textoEstado(c)}
+          </span>
+        )
+      })}
       {error && <span className="text-[10px] text-red-600 max-w-[140px]">{error}</span>}
     </div>
   )
