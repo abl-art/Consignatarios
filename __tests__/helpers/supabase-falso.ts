@@ -123,6 +123,7 @@ export function crearSupabaseFalso(unicas: Record<string, string[][]> = {}, parc
         return b
       },
       neq: (c: string, v: unknown) => { st.filtros.push(r => r[c] !== v); return b },
+      gte: (c: string, v: string | number) => { st.filtros.push(r => r[c] !== null && r[c] !== undefined && (r[c] as string | number) >= v); return b },
       in: (c: string, v: unknown[]) => { st.inMax = Math.max(st.inMax, v.length); st.filtros.push(r => v.includes(r[c])); return b },
       is: (c: string, v: unknown) => { st.filtros.push(r => (r[c] ?? null) === v); return b },
       not: (c: string, op: string, v: unknown) => { st.filtros.push(r => (op === 'is' ? (r[c] ?? null) !== v : true)); return b },

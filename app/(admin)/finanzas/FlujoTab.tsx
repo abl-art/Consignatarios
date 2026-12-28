@@ -10,6 +10,8 @@ import CanalPills, { type Canal } from './CanalPills'
 import { CANALES_INDICADORES } from './FiltrosIndicadores'
 import CashBalanceChart from './CashBalanceChart'
 import DeudaBalanceChart from './DeudaBalanceChart'
+import ComprobantesParaRevisar from './ComprobantesParaRevisar'
+import type { ComprobanteVista } from '@/lib/comprobantes/tipos'
 import { CargarAsistenciaButton, CargarEgresoButton, ProyeccionButton } from './FinanzasActions'
 
 export interface CanalFlujo {
@@ -29,6 +31,10 @@ interface Props {
   operar: boolean
   /** Permiso de escritura sobre egresos (carga de egresos). */
   operarEgresos: boolean
+  /** Comprobantes de pedidos que esperan una persona (vacío si no puede operar egresos). */
+  comprobantesParaRevisar?: ComprobanteVista[]
+  /** Proformas con egreso de esos pedidos (candidatas de "Atar a proforma"). */
+  proformasConEgreso?: ComprobanteVista[]
 }
 
 
@@ -53,7 +59,7 @@ function fmtCompact(v: number) {
   return sign + Math.round(abs).toString()
 }
 
-export default function FlujoTab({ canales, gomarketSincronizado, prestamos, limiteDeuda, proyeccionDiaria, mesSeleccionado, meses, operar, operarEgresos }: Props) {
+export default function FlujoTab({ canales, gomarketSincronizado, prestamos, limiteDeuda, proyeccionDiaria, mesSeleccionado, meses, operar, operarEgresos, comprobantesParaRevisar = [], proformasConEgreso = [] }: Props) {
   const [canal, setCanal] = useState<Canal>('total')
   const { flujo, stats: cuotasStats } = canales[canal]
   const nota = NOTA_CANAL[canal]
@@ -119,6 +125,8 @@ export default function FlujoTab({ canales, gomarketSincronizado, prestamos, lim
       {/* Cash balance chart */}
       <CashBalanceChart data={flujo.map(r => ({ cash_date: r.cash_date, cash_balance: r.cash_balance }))} />
       <DeudaBalanceChart data={flujo.map(r => ({ cash_date: r.cash_date, cash_balance: r.cash_balance }))} prestamos={prestamos} limite={limiteDeuda} />
+
+      {operarEgresos && <ComprobantesParaRevisar comprobantes={comprobantesParaRevisar} proformas={proformasConEgreso} />}
 
       {/* Action buttons and filter */}
       <div className="flex flex-wrap gap-3 items-end mb-6">

@@ -23,6 +23,7 @@
 import type { DestinoNota } from '@/lib/compras-import/destino-nota'
 import type { createAdminClient } from '@/lib/supabase/admin'
 import type { Pedido } from '@/lib/actions/compras'
+import { condicionDePedido } from '@/lib/comprobantes/plazos'
 import { uuidDe } from './escritura'
 
 type SupabaseAdmin = ReturnType<typeof createAdminClient>
@@ -195,6 +196,9 @@ export function armarPedido(x: {
     fecha: x.base?.fecha ?? x.fecha,
     destino: x.destino ?? x.base?.destino ?? 'andreani_wh',
     plataforma: x.plataforma,
+    // La condición que ya eligieron en el Gestor se respeta al reemplazar los ítems;
+    // si no, sale del plazo de los ítems (el específico del precio o el por defecto)
+    condicionPago: x.base?.condicionPago ?? condicionDePedido({ items }),
   }
   return pedido
 }

@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { agregarProveedor, editarProveedor, eliminarProveedor } from '@/lib/actions/compras'
+import { plazoADias } from '@/lib/comprobantes/plazos'
 import { filtrarProveedores, pesosEnteros, waWebLink } from '@/lib/proveedores-lista'
 
 interface Proveedor {
@@ -74,6 +75,7 @@ export default function ProveedoresClient({
   const [observaciones, setObservaciones] = useState('')
   const [limiteCta, setLimiteCta] = useState('')
   const [loading, setLoading] = useState(false)
+  const [errorGuardar, setErrorGuardar] = useState<string | null>(null)
   const [busqueda, setBusqueda] = useState('')
   const formRef = useRef<HTMLDivElement>(null)
   const visibles = useMemo(() => filtrarProveedores(proveedores, busqueda), [proveedores, busqueda])
@@ -121,6 +123,7 @@ export default function ProveedoresClient({
   }
 
   function cancelForm() {
+    setErrorGuardar(null)
     setShowForm(false)
     setEditingId(null)
     resetForm()
@@ -141,19 +144,23 @@ export default function ProveedoresClient({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (!nombre.trim()) return
+    setErrorGuardar(null)
     setLoading(true)
     const data = {
       nombre, contacto, cuit, whatsapp, email,
       direccion: JSON.stringify(tiposProducto),
       notas: buildNotas(marcas, plazos, observaciones),
       limite_cuenta_corriente: limiteCta ? Number(limiteCta) : null,
+      // Los días salen del mismo texto de plazos; sin plazo (o texto desconocido) queda sin cargar
+      plazo_dias: plazoADias(plazos),
     }
-    if (editingId) {
-      await editarProveedor(editingId, data)
-    } else {
-      await agregarProveedor(data)
-    }
+    const r = editingId ? await editarProveedor(editingId, data) : await agregarProveedor(data)
     setLoading(false)
+    // Si falló, el formulario queda abierto con lo cargado para poder reintentar
+    if (r && 'error' in r && r.error) {
+      setErrorGuardar(`No se pudo guardar el proveedor: ${r.error}`)
+      return
+    }
     cancelForm()
     router.refresh()
   }
@@ -276,6 +283,9 @@ export default function ProveedoresClient({
               </div>
             </div>
 
+            {errorGuardar && (
+              <p role="alert" className="mb-3 px-3 py-2 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg">{errorGuardar}</p>
+            )}
             <div className="flex gap-3 justify-end items-center">
               {editingId && (
                 <button type="button" onClick={() => handleDelete(editingId)} disabled={loading} className="mr-auto px-3 py-2 text-sm text-red-600 border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-50">

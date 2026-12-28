@@ -7,6 +7,11 @@ import { elegirCosto, type CostoProveedor } from '@/lib/lista-precios'
 import { normalizarMarca } from '@/lib/marca'
 import { listaFacturas, agregarFactura, quitarFactura } from '@/lib/facturas-pedido'
 import { requierePermiso } from '@/lib/permisos-server'
+import { CUITS_EXTRA } from '@/lib/comprobantes/cuits'
+import type { CondicionPago } from '@/lib/comprobantes/plazos'
+// procesar/quitar van directo (no como server actions públicas): solo se
+// llaman desde acá, después de los controles de cada acción.
+import { procesar as procesarComprobante, quitar as quitarComprobante } from '@/lib/comprobantes/aplicar'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -21,6 +26,8 @@ interface ProveedorInput {
   direccion: string
   notas: string
   limite_cuenta_corriente?: number | null
+  // Días de plazo de pago (ej. [30, 60]); se calcula del texto de plazos al guardar la ficha
+  plazo_dias?: number[] | null
 }
 
 interface ProductoInput {
@@ -58,6 +65,8 @@ export async function agregarProveedor(input: ProveedorInput) {
     direccion: input.direccion,
     notas: input.notas,
     limite_cuenta_corriente: input.limite_cuenta_corriente ?? null,
+    // Solo si viene definido: un llamador viejo que no lo manda no pisa el valor con null
+    ...(input.plazo_dias !== undefined && { plazo_dias: input.plazo_dias }),
   })
   if (error) return { error: error.message }
   revalidatePath('/compras')
@@ -75,6 +84,7 @@ export async function editarProveedor(id: string, input: ProveedorInput) {
     direccion: input.direccion,
     notas: input.notas,
     limite_cuenta_corriente: input.limite_cuenta_corriente ?? null,
+    ...(input.plazo_dias !== undefined && { plazo_dias: input.plazo_dias }),
   }).eq('id', id)
   if (error) return { error: error.message }
   revalidatePath('/compras')
@@ -261,6 +271,9 @@ export interface Pedido {
   depositoLocal?: 'go' | 'genesio'
   // A qué sistema se informa: 'gocelular' (default, pedidos viejos) o 'gomarket'
   plataforma?: 'gocelular' | 'gomarket'
+  // Contado o al plazo del proveedor: define la fecha del egreso que sale de la factura.
+  // Falta en pedidos viejos: ahí se deduce de los plazos de los items (condicionDePedido)
+  condicionPago?: CondicionPago
   gocelular?: GocelularEstado
 }
 
@@ -348,6 +361,22 @@ export async function actualizarDepositoLocalPedido(pedidoId: string, deposito: 
   return guardarPedido(pedido)
 }
 
+// Cambia la condición de pago de una nota. `plazoItems` pisa el texto de plazo de
+// todos sus items (null = dejarlos como están, p. ej. proveedor sin plazo cargado).
+export async function actualizarCondicionPago(pedidoId: string, condicion: CondicionPago, plazoItems: string | null) {
+  // Las server actions se pueden invocar desde cualquier página: el permiso se valida acá
+  try { await requierePermiso('compras', 'gestor', 'operar') } catch { return { error: 'Sin permiso para esta acción' } }
+  if (condicion !== 'contado' && condicion !== 'plazo_proveedor') return { error: 'Condición de pago inválida' }
+  const supabase = createAdminClient()
+  const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()
+  if (!data) return { error: 'Pedido no encontrado' }
+  const pedido = JSON.parse(data.value) as Pedido
+  if (pedido.estado === 'enviado') return { error: 'El pedido ya fue enviado y no se puede modificar' }
+  pedido.condicionPago = condicion
+  if (plazoItems) pedido.items = pedido.items.map(i => ({ ...i, plazo: plazoItems }))
+  return guardarPedido(pedido)
+}
+
 export async function modificarItemsPedido(pedidoId: string, items: Pedido['items']) {
   const supabase = createAdminClient()
   const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()
@@ -407,6 +436,8 @@ export async function subirImeiPedido(pedidoId: string, imeiData: string) {
 // agrega a la lista del pedido (hasta MAX_FACTURAS_PEDIDO; los pedidos viejos
 // con `factura` única se migran a la lista al agregar).
 export async function subirFacturaPedido(pedidoId: string, formData: FormData) {
+  // Las server actions se pueden invocar desde cualquier página: el permiso se valida acá
+  try { await requierePermiso('compras', 'gestor', 'operar') } catch { return { error: 'Sin permiso para esta acción' } }
   const file = formData.get('factura') as File | null
   if (!file) return { error: 'Falta el archivo' }
   if (file.size > 4 * 1024 * 1024) return { error: 'El archivo supera los 4MB' }
@@ -430,11 +461,23 @@ export async function subirFacturaPedido(pedidoId: string, formData: FormData) {
 
   pedido.facturas = agregado.ok
   pedido.factura = agregado.ok[0] // espejo legacy, por si algo viejo lo lee
-  return guardarPedido(pedido)
+  const res = await guardarPedido(pedido)
+  if ('error' in res && res.error) return res
+  // Lee la factura y carga su egreso en el flujo. Nunca hace fallar la subida:
+  // ante cualquier problema el comprobante queda en error_lectura para revisar.
+  try {
+    await procesarComprobante(supabase, pedidoId, nueva.path)
+    revalidatePath('/finanzas')
+  } catch (e) {
+    console.error('[compras] procesando el comprobante subido', nueva.path, e instanceof Error ? e.message : e)
+  }
+  return res
 }
 
 // Borra una factura puntual del pedido (referencia + archivo del bucket)
 export async function eliminarFacturaPedido(pedidoId: string, path: string) {
+  // Las server actions se pueden invocar desde cualquier página: el permiso se valida acá
+  try { await requierePermiso('compras', 'gestor', 'operar') } catch { return { error: 'Sin permiso para esta acción' } }
   const supabase = createAdminClient()
   const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()
   if (!data) return { error: 'Pedido no encontrado' }
@@ -442,6 +485,16 @@ export async function eliminarFacturaPedido(pedidoId: string, path: string) {
 
   const lista = listaFacturas(pedido)
   if (!lista.some(f => f.path === path)) return { error: 'Esa factura no está en el pedido' }
+  // Primero el comprobante leído y sus egresos del flujo: si falla, la factura
+  // sigue en el pedido y se puede reintentar (un egreso de una factura que ya
+  // no está es justo lo que no puede quedar).
+  try {
+    await quitarComprobante(supabase, path)
+  } catch (e) {
+    console.error('[compras] quitando el comprobante', path, e instanceof Error ? e.message : e)
+    return { error: 'No se pudo quitar el egreso de esta factura del flujo de fondos. Probá de nuevo.' }
+  }
+  revalidatePath('/finanzas')
   const quedan = quitarFactura(lista, path)
   pedido.facturas = quedan
   pedido.factura = quedan[0]
@@ -880,11 +933,7 @@ export async function getUltimosCostos(): Promise<UltimoCosto[]> {
 // Cheques & Líneas disponibles
 // ---------------------------------------------------------------------------
 
-// Un mismo proveedor puede facturar con más de una razón social: los cheques
-// emitidos a estos CUITs extra consumen la línea del proveedor titular.
-const CUITS_EXTRA: Record<string, string[]> = {
-  '30709453250': ['33569389009'], // SOLNIK SA ← ETERCRO
-}
+// Razones sociales extra de un mismo proveedor: CUITS_EXTRA (lib/comprobantes/cuits.ts).
 
 export async function getLineasDisponibles() {
   const supabase = createAdminClient()

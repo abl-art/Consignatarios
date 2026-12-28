@@ -35,7 +35,8 @@ interface Precio {
 
 // Kits de Seguridad no se crean a mano: se sincronizan desde GOcelular (store_products)
 const CATEGORIAS = ['Celulares', 'Tablets', 'Smartwatches', 'Parlantes', 'Auriculares', 'Accesorios', 'Otros']
-const PLAZOS = ['Contado', '24hs', '48hs', '72hs', '1 semana', '2 semanas', '30 dias']
+// Solo dos condiciones para elecciones nuevas; un precio ya guardado con otro plazo se sigue mostrando tal cual
+const PLAZOS = ['Contado', '30 dias']
 
 const emptyProduct = { codigo: '', nombre: '', categoria: 'Celulares', plataforma: 'gocelular', ean: '' }
 

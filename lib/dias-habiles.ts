@@ -11,7 +11,7 @@ export function esFinde(iso: string): boolean {
   return d === 0 || d === 6
 }
 
-function sumarDias(iso: string, dias: number): string {
+export function sumarDias(iso: string, dias: number): string {
   const d = new Date(iso + 'T00:00:00Z')
   d.setUTCDate(d.getUTCDate() + dias)
   return d.toISOString().slice(0, 10)
@@ -32,12 +32,13 @@ export function letraDia(iso: string): string {
   return LETRAS[dow(iso)]
 }
 
-// Primer día hábil del mes en Argentina (planilla de seguros al broker). Solo
-// contempla los feriados que pueden correr el primer día hábil de un mes: los
-// demás nacionales caen siempre más adelante. Los puentes turísticos se fijan
-// por decreto cada año y no están incluidos.
+// Feriados nacionales de Argentina: los inamovibles (fecha fija), más carnaval
+// y Viernes Santo calculados desde Pascua. Los feriados trasladables y los
+// puentes turísticos se fijan por decreto cada año y no están incluidos: un día
+// sin dato se trata como hábil. Lo usan primerDiaHabil (seguros) y las fechas
+// de pago a proveedores.
 
-const FERIADOS_FIJOS = ['01-01', '04-02', '05-01']
+const FERIADOS_FIJOS = ['01-01', '03-24', '04-02', '05-01', '05-25', '06-20', '07-09', '12-08', '12-25']
 
 /** Domingo de Pascua (algoritmo gregoriano anónimo), en ms UTC. */
 function pascua(anio: number): number {
@@ -58,7 +59,7 @@ function pascua(anio: number): number {
   return Date.UTC(anio, mes - 1, dia)
 }
 
-function esFeriado(fecha: string): boolean {
+export function esFeriado(fecha: string): boolean {
   if (FERIADOS_FIJOS.includes(fecha.slice(5))) return true
   const diasDesdePascua = Math.round((Date.parse(`${fecha}T00:00:00Z`) - pascua(Number(fecha.slice(0, 4)))) / 86400000)
   // Lunes y martes de carnaval, Viernes Santo.

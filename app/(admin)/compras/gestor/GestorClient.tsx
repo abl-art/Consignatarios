@@ -5,10 +5,14 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { formatearMoneda } from '@/lib/utils'
 import { guardarPedido, actualizarEstadoPedido, actualizarFechaPedido,
-  actualizarDestinoPedido, actualizarDepositoLocalPedido, eliminarPedido, marcarEntregado, marcarIngresoStock, subirImeiPedido, modificarItemsPedido, subirFacturaPedido, eliminarFacturaPedido, getFacturaPedidoUrl, setCargaSimple, setItemCotejado } from '@/lib/actions/compras'
+  actualizarDestinoPedido, actualizarDepositoLocalPedido, eliminarPedido, marcarEntregado, marcarIngresoStock, subirImeiPedido, modificarItemsPedido, actualizarCondicionPago, subirFacturaPedido, eliminarFacturaPedido, getFacturaPedidoUrl, setCargaSimple, setItemCotejado } from '@/lib/actions/compras'
 import { fechaAIso, isoAFecha, filtrarNotas } from '@/lib/notas-pedido-filtros'
 import { depositoLocalDe, skusEnOtroDeposito, type NotaCompra } from '@/lib/despachos-locales'
 import DepositoLocalSelect from './DepositoLocalSelect'
+import CondicionPagoSelect from './CondicionPagoSelect'
+import { condicionDePedido, textoDePlazo, type CondicionPago } from '@/lib/comprobantes/plazos'
+import { textoEstado } from '@/lib/comprobantes/vista'
+import type { ComprobanteVista } from '@/lib/comprobantes/tipos'
 import { enviarPedidoEmail } from '@/lib/actions/enviar-email'
 import { ingresoSinRespaldo } from '@/lib/ingreso-stock'
 import { proveedorVendeProducto, MARCAS_CELULARES } from '@/lib/compras-modelos-filtros'
@@ -20,6 +24,8 @@ interface Proveedor {
   email: string
   direccion: string
   notas: string
+  // Plazo en días del proveedor; puede faltar (columna nueva o proveedor sin plazo cargado)
+  plazo_dias?: number[] | null
 }
 
 interface Producto {
@@ -69,6 +75,7 @@ interface NotaPedido {
   destino?: Destino
   plataforma?: Plataforma
   depositoLocal?: DepositoLocal
+  condicionPago?: CondicionPago
 }
 
 type Tab = 'catalogo' | 'pedido' | 'notas' | 'confirmados'
@@ -96,6 +103,7 @@ interface PedidoGuardado {
   destino?: Destino
   plataforma?: Plataforma
   depositoLocal?: DepositoLocal
+  condicionPago?: CondicionPago
   gocelular?: {
     estado: 'no_enviado' | 'validacion_fallida' | 'error_reintentable' | 'rechazado' | 'informado'
     purchaseId?: string
@@ -112,11 +120,19 @@ interface PedidoGuardado {
   }
 }
 
+// Texto de plazo que llevan los items de una nota según su condición de pago:
+// 'Contado', o el plazo del proveedor (si no lo tiene cargado, lo que ya tenían)
+function plazoDeCondicion(c: CondicionPago, plazoDias: number[] | null | undefined, actual: string): string {
+  if (c === 'contado') return 'Contado'
+  return plazoDias && plazoDias.length > 0 ? textoDePlazo(plazoDias) : actual
+}
+
 export default function GestorClient({
   productos,
   proveedores,
   precios,
   pedidosGuardados,
+  comprobantes = [],
   forecastApiUrl,
   forecastEvents,
   forecastDias,
@@ -126,6 +142,8 @@ export default function GestorClient({
   proveedores: Proveedor[]
   precios: Precio[]
   pedidosGuardados: PedidoGuardado[]
+  /** Comprobantes leídos de las facturas (estado del egreso por factura) */
+  comprobantes?: ComprobanteVista[]
   forecastApiUrl: string
   forecastEvents: Record<string, number>
   forecastDias: number
@@ -156,11 +174,14 @@ export default function GestorClient({
       destino: p.destino,
       plataforma: p.plataforma,
       depositoLocal: p.depositoLocal,
+      condicionPago: p.condicionPago,
     }))
   )
   // Depósito local cambiado en esta sesión en un pedido ya enviado
   const [depositosEnviados, setDepositosEnviados] = useState<Record<string, DepositoLocal>>({})
   const [destinoSeleccionado, setDestinoSeleccionado] = useState<Destino>('andreani_wh')
+  // Condición de pago elegida por nota del carrito (clave proveedor|plataforma); sin elegir sale de los plazos de sus items
+  const [condicionesCart, setCondicionesCart] = useState<Record<string, CondicionPago>>({})
   // cantidadesPorProv: { "prodId-provId": number }
   const [cantidadesPorProv, setCantidadesPorProv] = useState<Record<string, number>>({})
 
@@ -349,6 +370,32 @@ export default function GestorClient({
     return Object.entries(map)
   }, [cart])
 
+  function plazoDiasDe(proveedorId: string): number[] | null | undefined {
+    return proveedores.find(p => p.id === proveedorId)?.plazo_dias
+  }
+
+  // Un grupo por nota que se va a generar (proveedor y plataforma), con su condición actual
+  const gruposCart = useMemo(() => {
+    const m = new Map<string, { key: string; proveedor: Proveedor; plataforma: Plataforma; items: CartItem[] }>()
+    cart.forEach(item => {
+      const plataforma = plataformaDeProducto(item.producto.id)
+      const key = `${item.proveedor.id}|${plataforma}`
+      const g = m.get(key) ?? { key, proveedor: item.proveedor, plataforma, items: [] }
+      g.items.push(item)
+      m.set(key, g)
+    })
+    return [...m.values()]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cart, productos])
+
+  function cambiarCondicionCart(key: string, proveedorId: string, c: CondicionPago) {
+    setCondicionesCart(prev => ({ ...prev, [key]: c }))
+    const dias = plazoDiasDe(proveedorId)
+    setCart(prev => prev.map(i =>
+      `${i.proveedor.id}|${plataformaDeProducto(i.producto.id)}` === key ? { ...i, plazo: plazoDeCondicion(c, dias, i.plazo) } : i
+    ))
+  }
+
   async function generarNotas() {
     // Una nota por proveedor Y por plataforma: una compra GOcelular y una GOmarket
     // al mismo proveedor van en pedidos separados (se informan a endpoints distintos)
@@ -360,8 +407,16 @@ export default function GestorClient({
     })
 
     const fecha = new Date().toLocaleDateString('es-AR')
-    const nuevasNotas: NotaPedido[] = Object.entries(porGrupo).map(([key, items]) => {
+    const nuevasNotas: NotaPedido[] = Object.entries(porGrupo).map(([key, itemsGrupo]) => {
+      let items = itemsGrupo
       const [provId, plataforma] = key.split('|') as [string, Plataforma]
+      // Lo elegido en el carrito; si no, lo que dicen los plazos de los items. Los items quedan con el plazo de esa condición
+      const elegida = condicionesCart[key]
+      const condicionPago = elegida ?? condicionDePedido({ items })
+      if (elegida) {
+        const dias = plazoDiasDe(provId)
+        items = items.map(i => ({ ...i, plazo: plazoDeCondicion(elegida, dias, i.plazo) }))
+      }
       return {
         id: `NP-${Date.now()}-${provId}${plataforma === 'gomarket' ? '-gm' : ''}`,
         proveedor: items[0].proveedor,
@@ -371,6 +426,7 @@ export default function GestorClient({
         fecha,
         destino: destinoSeleccionado,
         plataforma,
+        condicionPago,
         // Depósito local explícito desde que nace la nota (por defecto según el proveedor)
         ...(plataforma === 'gomarket' && destinoSeleccionado === 'local' && { depositoLocal: depositoLocalDe({ proveedorNombre: items[0].proveedor.nombre }) }),
       }
@@ -394,12 +450,14 @@ export default function GestorClient({
         fecha,
         destino: nota.destino,
         plataforma: nota.plataforma,
+        condicionPago: nota.condicionPago,
         ...(nota.depositoLocal && { depositoLocal: nota.depositoLocal }),
       })
     }
 
     setNotas(prev => [...prev, ...nuevasNotas])
     setCart([])
+    setCondicionesCart({})
     setTab('notas')
     router.refresh()
   }
@@ -660,6 +718,21 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
     const r = await actualizarDestinoPedido(nota.id, destino)
     if (r && 'error' in r && r.error) {
       setNotas(prev => prev.map(n => (n.id === nota.id ? { ...n, destino: anterior, depositoLocal: nota.depositoLocal } : n)))
+      alert(r.error)
+    }
+  }
+
+  async function cambiarCondicionNota(nota: NotaPedido, c: CondicionPago) {
+    const anterior = nota
+    const dias = plazoDiasDe(nota.proveedor.id)
+    // Sin plazo cargado en el proveedor, los items conservan lo que tenían
+    const plazoItems = c === 'contado' ? 'Contado' : dias && dias.length > 0 ? textoDePlazo(dias) : null
+    setNotas(prev => prev.map(n => n.id === nota.id
+      ? { ...n, condicionPago: c, items: n.items.map(i => ({ ...i, plazo: plazoItems ?? i.plazo })) }
+      : n))
+    const r = await actualizarCondicionPago(nota.id, c, plazoItems)
+    if (r && 'error' in r && r.error) {
+      setNotas(prev => prev.map(n => (n.id === nota.id ? anterior : n)))
       alert(r.error)
     }
   }
@@ -1018,6 +1091,19 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                     <option value="local">Local</option>
                   </select>
                 </div>
+                {gruposCart.map(g => (
+                  <div key={g.key} className="flex items-center gap-2">
+                    <label className="text-xs text-gray-500">
+                      Pago {g.proveedor.nombre}{g.plataforma === 'gomarket' ? ' (GOmarket)' : ''}:{' '}
+                      <CondicionPagoSelect
+                        value={condicionesCart[g.key] ?? condicionDePedido({ items: g.items })}
+                        plazoDias={plazoDiasDe(g.proveedor.id)}
+                        onChange={c => cambiarCondicionCart(g.key, g.proveedor.id, c)}
+                        etiqueta={`Condición de pago de ${g.proveedor.nombre}`}
+                      />
+                    </label>
+                  </div>
+                ))}
                 {cart.some(i => plataformaDeProducto(i.producto.id) === 'gomarket') && (
                   <span className="text-[11px] px-2 py-0.5 rounded-full bg-violet-50 text-violet-700 border border-violet-200">
                     El carrito tiene productos GOmarket: se generan notas separadas por plataforma
@@ -1119,6 +1205,16 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                           ) : (
                             nota.destino && <span>| Destino: {DESTINO_LABEL[nota.destino]}</span>
                           )}
+                          {nota.estado !== 'enviado' && (
+                            <label className="flex items-center gap-1">
+                              | Pago:
+                              <CondicionPagoSelect
+                                value={condicionDePedido({ condicionPago: nota.condicionPago, items: nota.items.map(i => ({ plazo: i.plazo })) })}
+                                plazoDias={plazoDiasDe(nota.proveedor.id)}
+                                onChange={c => cambiarCondicionNota(nota, c)}
+                              />
+                            </label>
+                          )}
                           <DepositoLocalSelect
                             plataforma={nota.plataforma} destino={nota.destino} depositoLocal={nota.depositoLocal}
                             proveedorNombre={nota.proveedor.nombre}
@@ -1183,7 +1279,7 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                                         id: nota.id, proveedorId: nota.proveedor.id, proveedorNombre: nota.proveedor.nombre,
                                         proveedorWhatsapp: nota.proveedor.whatsapp, proveedorEmail: nota.proveedor.email,
                                         items: updated.items.map(i => ({ productoId: i.producto.id, productoNombre: i.producto.nombre, productoCodigo: i.producto.codigo, proveedorId: i.proveedor.id, proveedorNombre: i.proveedor.nombre, proveedorWhatsapp: i.proveedor.whatsapp, proveedorEmail: i.proveedor.email, precio: i.precio, plazo: i.plazo, cantidad: i.cantidad })),
-                                        estado: 'borrador', fecha: nota.fecha, destino: nota.destino, plataforma: nota.plataforma, ...(nota.depositoLocal && { depositoLocal: nota.depositoLocal }),
+                                        estado: 'borrador', fecha: nota.fecha, destino: nota.destino, plataforma: nota.plataforma, ...(nota.condicionPago && { condicionPago: nota.condicionPago }), ...(nota.depositoLocal && { depositoLocal: nota.depositoLocal }),
                                       })
                                     }}
                                     className="w-16 px-2 py-1 border border-gray-300 rounded text-sm text-center"
@@ -1211,7 +1307,7 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                                         id: nota.id, proveedorId: nota.proveedor.id, proveedorNombre: nota.proveedor.nombre,
                                         proveedorWhatsapp: nota.proveedor.whatsapp, proveedorEmail: nota.proveedor.email,
                                         items: updated.map(i => ({ productoId: i.producto.id, productoNombre: i.producto.nombre, productoCodigo: i.producto.codigo, proveedorId: i.proveedor.id, proveedorNombre: i.proveedor.nombre, proveedorWhatsapp: i.proveedor.whatsapp, proveedorEmail: i.proveedor.email, precio: i.precio, plazo: i.plazo, cantidad: i.cantidad })),
-                                        estado: 'borrador', fecha: nota.fecha, destino: nota.destino, plataforma: nota.plataforma, ...(nota.depositoLocal && { depositoLocal: nota.depositoLocal }),
+                                        estado: 'borrador', fecha: nota.fecha, destino: nota.destino, plataforma: nota.plataforma, ...(nota.condicionPago && { condicionPago: nota.condicionPago }), ...(nota.depositoLocal && { depositoLocal: nota.depositoLocal }),
                                       })
                                     }}
                                     className="text-xs text-red-400 hover:text-red-600"
@@ -1452,7 +1548,7 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
                           )}
                         </td>
                         <td className="px-4 py-3 text-center bg-indigo-50/40" onClick={(e) => e.stopPropagation()}>
-                          <FacturaCell pedidoId={p.id} facturas={p.facturas && p.facturas.length > 0 ? p.facturas : p.factura ? [p.factura] : []} />
+                          <FacturaCell pedidoId={p.id} facturas={p.facturas && p.facturas.length > 0 ? p.facturas : p.factura ? [p.factura] : []} comprobantes={comprobantes.filter((c) => c.pedido_id === p.id)} />
                         </td>
                         <td className="px-4 py-3 text-center bg-amber-50/40" onClick={(e) => e.stopPropagation()}>
                           <input
@@ -1802,7 +1898,7 @@ td{padding:8px 12px;border-bottom:1px solid #e5e7eb;font-size:13px}
 // pedido). Hasta 6 por pedido: un chip numerado por factura (click = URL
 // firmada del bucket privado 'facturas-pedidos', ✕ al lado la borra) y "+"
 // para agregar otra.
-function FacturaCell({ pedidoId, facturas }: { pedidoId: string; facturas: { path: string; nombre: string; subidaAt: string }[] }) {
+function FacturaCell({ pedidoId, facturas, comprobantes }: { pedidoId: string; facturas: { path: string; nombre: string; subidaAt: string }[]; comprobantes: ComprobanteVista[] }) {
   const router = useRouter()
   const [subiendo, setSubiendo] = useState(false)
   const [ocupado, setOcupado] = useState<string | null>(null) // path en acción (abrir/borrar)
@@ -1884,6 +1980,17 @@ function FacturaCell({ pedidoId, facturas }: { pedidoId: string; facturas: { pat
         ))}
         {facturas.length < 6 && botonAgregar}
       </div>
+      {/* Estado del egreso por factura; las anteriores al cambio no tienen fila y no muestran nada */}
+      {facturas.map((f, i) => {
+        const c = comprobantes.find((x) => x.factura_path === f.path)
+        if (!c) return null
+        const alerta = c.estado === 'para_revisar' || c.estado === 'error_lectura'
+        return (
+          <span key={f.path} className={`text-[10px] max-w-[150px] leading-tight ${alerta ? 'text-amber-700' : 'text-gray-500'}`}>
+            F{i + 1}: {textoEstado(c)}
+          </span>
+        )
+      })}
       {error && <span className="text-[10px] text-red-600 max-w-[140px]">{error}</span>}
     </div>
   )
