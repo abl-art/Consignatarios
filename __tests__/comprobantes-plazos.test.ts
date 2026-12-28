@@ -66,3 +66,16 @@ describe('armarPedido (borrador importado) lleva condicionPago', () => {
     expect(armarPedido({ ...base, plazoDefecto: '', base: previo }).condicionPago).toBe('plazo_proveedor')
   })
 })
+
+describe('condicionDePedido con plazos expresados en días', () => {
+  const items = (...plazos: string[]) => plazos.map(plazo => ({ plazo }))
+  it('cualquier plazo en días es plazo_proveedor', () => {
+    expect(condicionDePedido({ items: items('60 días') })).toBe('plazo_proveedor')
+    expect(condicionDePedido({ items: items('Contado', '30 y 60 días') })).toBe('plazo_proveedor')
+    expect(condicionDePedido({ items: items('30, 60, 90 y 120 DÍAS') })).toBe('plazo_proveedor')
+  })
+  it('plazos que no son en días son contado', () => {
+    expect(condicionDePedido({ items: items('1 semana', '2 semanas', '72hs') })).toBe('contado')
+    expect(condicionDePedido({ items: items('') })).toBe('contado')
+  })
+})

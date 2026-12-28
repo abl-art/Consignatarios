@@ -26,16 +26,19 @@ export function textoDePlazo(dias: number[]): string {
   return `${dias.slice(0, -1).join(', ')} y ${dias[dias.length - 1]} días`
 }
 
-// Los items del pedido guardan el plazo como texto libre ('Contado', '48hs', '30 dias'...).
-// Sin tilde ni mayúsculas para tolerar cómo se haya cargado.
-function esPlazo30(plazo: string): boolean {
-  return plazo.normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase() === '30 dias'
+// Los items del pedido guardan el plazo como texto libre ('Contado', '48hs', '30 dias',
+// '30 y 60 días'...; Modelos toma por defecto el texto de plazos del proveedor).
+// Cuenta como plazo cualquier texto con un número seguido de "dia(s)", sin tildes ni mayúsculas.
+function esPlazoEnDias(plazo: string): boolean {
+  return /\d\s*dias?\b/.test(plazo.normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase())
 }
 
+// Sin condicionPago explícita: plazo_proveedor si ALGÚN item tiene un plazo en días;
+// contado para todo lo demás ('Contado', '24hs', '1 semana', vacío, sin items).
 export function condicionDePedido(p: {
   condicionPago?: CondicionPago
   items: { plazo: string }[]
 }): CondicionPago {
   if (p.condicionPago) return p.condicionPago
-  return p.items.some(i => esPlazo30(i.plazo)) ? 'plazo_proveedor' : 'contado'
+  return p.items.some(i => esPlazoEnDias(i.plazo)) ? 'plazo_proveedor' : 'contado'
 }
