@@ -5,10 +5,12 @@ import { useRouter } from 'next/navigation'
 import { formatearMoneda } from '@/lib/utils'
 import { textoEstado } from '@/lib/comprobantes/vista'
 import type { ComprobanteVista } from '@/lib/comprobantes/tipos'
+import type { TipoComprobante } from '@/lib/comprobantes/decision'
+import type { Correccion } from '@/lib/comprobantes/aplicar'
 import { resolverComprobante } from '@/lib/actions/comprobantes'
 import { getFacturaPedidoUrl } from '@/lib/actions/compras'
 
-const TIPOS = [
+const TIPOS: { valor: TipoComprobante; texto: string }[] = [
   { valor: 'factura', texto: 'Factura' },
   { valor: 'proforma', texto: 'Proforma' },
   { valor: 'nota_credito', texto: 'Nota de crédito' },
@@ -22,7 +24,7 @@ function fmtFecha(iso: string | null) {
 }
 
 function Fila({ c, proformas, onResuelto }: { c: ComprobanteVista; proformas: ComprobanteVista[]; onResuelto: () => void }) {
-  const [tipo, setTipo] = useState(c.tipo ?? 'factura')
+  const [tipo, setTipo] = useState<TipoComprobante | ''>(TIPOS.find((t) => t.valor === c.tipo)?.valor ?? '')
   const [fecha, setFecha] = useState(c.fecha_documento ?? '')
   const [total, setTotal] = useState(c.total != null ? String(c.total) : '')
   const [proformaId, setProformaId] = useState(proformas[0]?.id ?? '')
@@ -30,8 +32,8 @@ function Fila({ c, proformas, onResuelto }: { c: ComprobanteVista; proformas: Co
   const [error, setError] = useState<string | null>(null)
 
   // Solo se manda lo que la persona completó; el resto lo valida el servidor.
-  function correccion() {
-    const x: { tipo?: string; fecha_documento?: string; total?: number } = {}
+  function correccion(): Correccion {
+    const x: Correccion = {}
     if (tipo) x.tipo = tipo
     if (fecha) x.fecha_documento = fecha
     if (total) x.total = Number(total)
@@ -45,7 +47,7 @@ function Fila({ c, proformas, onResuelto }: { c: ComprobanteVista; proformas: Co
       const res = await resolverComprobante(c.id, {
         accion,
         ...(accion === 'atar' ? { proformaId } : {}),
-        ...(accion !== 'sin_egreso' ? { correccion: correccion() as never } : {}),
+        ...(accion !== 'sin_egreso' ? { correccion: correccion() } : {}),
       })
       if ('error' in res) setError(res.error)
       else onResuelto()
@@ -83,7 +85,8 @@ function Fila({ c, proformas, onResuelto }: { c: ComprobanteVista; proformas: Co
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div>
           <label htmlFor={`${id}-tipo`} className="block text-xs font-medium text-gray-600 mb-1">Tipo</label>
-          <select id={`${id}-tipo`} value={tipo} onChange={(e) => setTipo(e.target.value)} className={campo}>
+          <select id={`${id}-tipo`} value={tipo} onChange={(e) => setTipo(e.target.value as TipoComprobante | '')} className={campo}>
+            <option value="">Elegí el tipo</option>
             {TIPOS.map((t) => <option key={t.valor} value={t.valor}>{t.texto}</option>)}
           </select>
         </div>
@@ -97,7 +100,7 @@ function Fila({ c, proformas, onResuelto }: { c: ComprobanteVista; proformas: Co
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" disabled={ocupado} onClick={() => resolver('generar')} className="px-4 py-2 bg-magenta-600 text-white text-sm font-semibold rounded-lg hover:bg-magenta-700 disabled:opacity-50 transition-colors">
+        <button type="button" disabled={ocupado || !tipo} onClick={() => resolver('generar')} className="px-4 py-2 bg-magenta-600 text-white text-sm font-semibold rounded-lg hover:bg-magenta-700 disabled:opacity-50 transition-colors">
           Cargar egreso
         </button>
         {proformas.length > 0 && (
@@ -109,7 +112,7 @@ function Fila({ c, proformas, onResuelto }: { c: ComprobanteVista; proformas: Co
                 ))}
               </select>
             )}
-            <button type="button" disabled={ocupado || !proformaId} onClick={() => resolver('atar')} className="px-4 py-2 border border-gray-300 text-gray-700 text-sm font-semibold rounded-lg hover:bg-gray-50 disabled:opacity-50 transition-colors">
+            <button type="button" disabled={ocupado || !tipo || !proformaId} onClick={() => resolver('atar')} className="px-4 py-2 border border-gray-300 text-gray-700 text-sm font-semibold rounded-lg hover:bg-gray-50 disabled:opacity-50 transition-colors">
               Atar a proforma
             </button>
           </>
