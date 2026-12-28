@@ -364,6 +364,8 @@ export async function actualizarDepositoLocalPedido(pedidoId: string, deposito: 
 // Cambia la condición de pago de una nota. `plazoItems` pisa el texto de plazo de
 // todos sus items (null = dejarlos como están, p. ej. proveedor sin plazo cargado).
 export async function actualizarCondicionPago(pedidoId: string, condicion: CondicionPago, plazoItems: string | null) {
+  // Las server actions se pueden invocar desde cualquier página: el permiso se valida acá
+  try { await requierePermiso('compras', 'gestor', 'operar') } catch { return { error: 'Sin permiso para esta acción' } }
   if (condicion !== 'contado' && condicion !== 'plazo_proveedor') return { error: 'Condición de pago inválida' }
   const supabase = createAdminClient()
   const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()
@@ -434,6 +436,8 @@ export async function subirImeiPedido(pedidoId: string, imeiData: string) {
 // agrega a la lista del pedido (hasta MAX_FACTURAS_PEDIDO; los pedidos viejos
 // con `factura` única se migran a la lista al agregar).
 export async function subirFacturaPedido(pedidoId: string, formData: FormData) {
+  // Las server actions se pueden invocar desde cualquier página: el permiso se valida acá
+  try { await requierePermiso('compras', 'gestor', 'operar') } catch { return { error: 'Sin permiso para esta acción' } }
   const file = formData.get('factura') as File | null
   if (!file) return { error: 'Falta el archivo' }
   if (file.size > 4 * 1024 * 1024) return { error: 'El archivo supera los 4MB' }
@@ -472,6 +476,8 @@ export async function subirFacturaPedido(pedidoId: string, formData: FormData) {
 
 // Borra una factura puntual del pedido (referencia + archivo del bucket)
 export async function eliminarFacturaPedido(pedidoId: string, path: string) {
+  // Las server actions se pueden invocar desde cualquier página: el permiso se valida acá
+  try { await requierePermiso('compras', 'gestor', 'operar') } catch { return { error: 'Sin permiso para esta acción' } }
   const supabase = createAdminClient()
   const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()
   if (!data) return { error: 'Pedido no encontrado' }

@@ -26,6 +26,7 @@ vi.mock('@/lib/comprobantes/aplicar', () => ({ procesar: procesarComprobante, qu
 
 falso.actual = crearSupabaseFalso()
 
+import { requierePermiso } from '@/lib/permisos-server'
 import { subirFacturaPedido, eliminarFacturaPedido } from '@/lib/actions/compras'
 import { editarEgreso } from '@/lib/actions/finanzas'
 
@@ -122,5 +123,19 @@ describe('editarEgreso', () => {
     sb().db.flujo_egresos = [{ id: 'e2', origen: 'manual', editado_manual: false, monto: 1 }]
     await editarEgreso('e2', input)
     expect(sb().db.flujo_egresos[0]).toMatchObject({ monto: 777, editado_manual: false })
+  })
+})
+
+describe('permisos del Gestor', () => {
+  it('sin permiso, las tres actions rechazan y no escriben', async () => {
+    vi.mocked(requierePermiso).mockRejectedValueOnce(new Error('x')).mockRejectedValueOnce(new Error('x')).mockRejectedValueOnce(new Error('x'))
+    const { actualizarCondicionPago } = await import('@/lib/actions/compras')
+    const sinPermiso = { error: 'Sin permiso para esta acción' }
+    expect(await subirFacturaPedido('NP-1', formConArchivo())).toEqual(sinPermiso)
+    expect(await eliminarFacturaPedido('NP-1', 'x')).toEqual(sinPermiso)
+    expect(await actualizarCondicionPago('NP-1', 'contado', null)).toEqual(sinPermiso)
+    expect(subidos).toHaveLength(0)
+    expect(procesarComprobante).not.toHaveBeenCalled()
+    expect(quitarComprobante).not.toHaveBeenCalled()
   })
 })
