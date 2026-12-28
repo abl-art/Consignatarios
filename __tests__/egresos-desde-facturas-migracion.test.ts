@@ -8,6 +8,10 @@ const sql = readFileSync(
 ).toLowerCase()
 
 describe('migración egresos desde facturas', () => {
+  it('va en una sola transacción', () => {
+    expect(sql).toMatch(/^[\s\S]*\nbegin;[\s\S]*\ncommit;\s*$/)
+  })
+
   it('crea la tabla de comprobantes de forma idempotente', () => {
     expect(sql).toContain('create table if not exists pedido_comprobantes')
   })

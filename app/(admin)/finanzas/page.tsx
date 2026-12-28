@@ -188,9 +188,13 @@ export default async function FinanzasPage({
   if (operarEgresos) {
     try {
       comprobantesParaRevisar = await getComprobantesParaRevisar()
-      proformasConEgreso = await getProformasConEgreso([...new Set(comprobantesParaRevisar.map((c) => c.pedido_id))])
     } catch {
       comprobantesParaRevisar = []
+    }
+    // Si fallan las proformas, la lista para revisar se sigue mostrando (sin candidatas para atar)
+    try {
+      proformasConEgreso = await getProformasConEgreso([...new Set(comprobantesParaRevisar.map((c) => c.pedido_id))])
+    } catch {
       proformasConEgreso = []
     }
   }

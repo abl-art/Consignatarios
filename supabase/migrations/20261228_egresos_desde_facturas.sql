@@ -3,6 +3,8 @@
 -- Solo AGREGA: una tabla y columnas nuevas. Idempotente.
 -- Acceso: solo server con service role. RLS habilitado SIN políticas en la tabla nueva.
 
+begin;
+
 -- Un comprobante por archivo subido a un pedido (un pedido puede tener varios;
 -- un comprobante nunca comparte pedidos).
 create table if not exists pedido_comprobantes (
@@ -88,3 +90,5 @@ begin
     end;
   end loop;
 end $$;
+
+commit;
