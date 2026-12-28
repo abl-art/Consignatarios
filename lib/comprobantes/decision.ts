@@ -55,6 +55,11 @@ export function normalizarCuit(c: string | null | undefined): string {
   return (c ?? '').replace(/\D/g, '')
 }
 
+/** Número de comprobante sin formato: '0003-00012345' y ' 0003 00012345 ' son el mismo. */
+export function normalizarNumero(n: string | null | undefined): string {
+  return (n ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
+}
+
 /** Formato YYYY-MM-DD y que la fecha exista (rechaza 2026-02-30, 2026-13-40). */
 function fechaValida(iso: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false
@@ -92,6 +97,7 @@ export function decidir(x: {
     total === null ||
     fecha === null ||
     !fechaValida(fecha) ||
+    !Number.isFinite(total) ||
     total <= 0 ||
     fecha > sumarDias(hoy, DIAS_FUTURO_MAX)
   ) {
@@ -114,11 +120,11 @@ export function decidir(x: {
   }
   // 6. Repetido (en este pedido o en cualquier otro)
   if (
-    lectura.numero !== null &&
+    normalizarNumero(lectura.numero) !== '' &&
     x.previos.some(
       (p) =>
         p.estado !== 'error_lectura' &&
-        p.numero === lectura.numero &&
+        normalizarNumero(p.numero) === normalizarNumero(lectura.numero) &&
         p.tipo === lectura.tipo &&
         normalizarCuit(p.cuit_emisor) === cuit,
     )
@@ -130,11 +136,11 @@ export function decidir(x: {
   // 8. Factura de contado que reemplaza a una proforma ya pagada en el flujo
   if (lectura.tipo === 'factura' && x.condicion === 'contado') {
     const proformas = x.previos.filter(
-      (p) => p.pedido_id === x.pedidoId && p.tipo === 'proforma' && p.estado === 'con_egreso' && p.total !== null,
+      (p) => p.pedido_id === x.pedidoId && p.tipo === 'proforma' && p.estado === 'con_egreso',
     )
     if (proformas.length > 0) {
       const cercanas = proformas
-        .filter((p) => dentroDeTolerancia(p.total as number, total))
+        .filter((p) => p.total !== null && dentroDeTolerancia(p.total, total))
         .sort((a, b) => Math.abs((a.total as number) - total) - Math.abs((b.total as number) - total))
       if (cercanas.length > 0) return { accion: 'atar', proformaId: cercanas[0].id }
       return revisar('El importe no coincide con ninguna proforma del pedido: ¿reemplaza a una proforma o es otro pago?')

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   decidir,
   normalizarCuit,
+  normalizarNumero,
   type ComprobantePrevio,
   type Lectura,
 } from '@/lib/comprobantes/decision'
@@ -54,9 +55,20 @@ describe('normalizarCuit', () => {
   })
 })
 
+describe('normalizarNumero', () => {
+  it('unifica formatos', () => {
+    expect(normalizarNumero('0003-00012345')).toBe('000300012345')
+    expect(normalizarNumero(' 0003 00012345 ')).toBe('000300012345')
+    expect(normalizarNumero('a-1')).toBe('A1')
+    expect(normalizarNumero(null)).toBe('')
+  })
+})
+
 describe('decidir 1: fecha o importe ilegibles', () => {
   const m = 'No se pudo leer la fecha o el importe del comprobante'
   it('total null', () => expect(decidir(base({ lectura: lectura({ total: null }) }))).toEqual(REV(m)))
+  it('total NaN', () => expect(decidir(base({ lectura: lectura({ total: NaN }) }))).toEqual(REV(m)))
+  it('total infinito', () => expect(decidir(base({ lectura: lectura({ total: Infinity }) }))).toEqual(REV(m)))
   it('total 0', () => expect(decidir(base({ lectura: lectura({ total: 0 }) }))).toEqual(REV(m)))
   it('fecha null', () => expect(decidir(base({ lectura: lectura({ fecha_documento: null }) }))).toEqual(REV(m)))
   it('fecha imposible 2026-13-40', () =>
@@ -121,6 +133,11 @@ describe('decidir 6: repetido', () => {
     expect(decidir(base({ previos: [previo({ numero: '0001-00000011' })] })).accion).toBe('generar'))
   it('otro tipo no cuenta', () =>
     expect(decidir(base({ previos: [previo({ tipo: 'proforma' })] })).accion).toBe('generar'))
+  it('mismo número con otro formato', () => {
+    for (const n of ['0001 00000010', ' 0001-00000010 ']) {
+      expect(decidir(base({ lectura: lectura({ numero: n }), previos: [previo()] }))).toEqual(REV(m))
+    }
+  })
   it('sin número leído no se controla', () =>
     expect(
       decidir(base({ lectura: lectura({ numero: null }), previos: [previo({ numero: null })] })).accion,
@@ -148,6 +165,10 @@ describe('decidir 8: factura de contado con proformas', () => {
     }))
   it('ninguna dentro de la tolerancia → revisar', () =>
     expect(decidir(contado({ previos: [prof('p1', 1100)] }))).toEqual(
+      REV('El importe no coincide con ninguna proforma del pedido: ¿reemplaza a una proforma o es otro pago?'),
+    ))
+  it('proforma con_egreso sin total → revisar (no duplica el pago)', () =>
+    expect(decidir(contado({ previos: [prof('p1', 0, { total: null })] }))).toEqual(
       REV('El importe no coincide con ninguna proforma del pedido: ¿reemplaza a una proforma o es otro pago?'),
     ))
   it('proformas de otro pedido no cuentan', () =>
