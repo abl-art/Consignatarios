@@ -222,6 +222,7 @@ export default async function FinanzasPage({
         operar={operarFlujo}
         operarEgresos={operarEgresos}
         comprobantesParaRevisar={comprobantesParaRevisar}
+        proformasConEgreso={proformasConEgreso}
       />
 
       {/* Manual entries */}
