@@ -554,7 +554,7 @@ describe('confirmarImportacion: nota en borrador en el Gestor (paso 5)', () => {
     expect(filasDe('flujo_config').map(f => f.key).sort()).toEqual([`pedido_${gc.id}`, `pedido_${gm.id}`])
     const cable = filasDe('compras_productos').find(p => p.codigo === 'CAB-1')!
     // Las mismas claves que guarda generarNotas del Gestor
-    expect(Object.keys(gc).sort()).toEqual(['categoria', 'destino', 'estado', 'fecha', 'id', 'items', 'plataforma', 'proveedorEmail', 'proveedorId', 'proveedorNombre', 'proveedorWhatsapp'])
+    expect(Object.keys(gc).sort()).toEqual(['categoria', 'condicionPago', 'destino', 'estado', 'fecha', 'id', 'items', 'plataforma', 'proveedorEmail', 'proveedorId', 'proveedorNombre', 'proveedorWhatsapp'])
     expect(gc).toMatchObject({ estado: 'borrador', destino: 'andreani_wh', proveedorId: PROV, proveedorNombre: 'SYNA', proveedorWhatsapp: '5491100000000', proveedorEmail: 'ventas@syna.com' })
     expect(gc.fecha).toMatch(/^\d{1,2}\/\d{1,2}\/\d{4}$/)
     expect(gc.items).toEqual([{

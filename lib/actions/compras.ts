@@ -8,6 +8,7 @@ import { normalizarMarca } from '@/lib/marca'
 import { listaFacturas, agregarFactura, quitarFactura } from '@/lib/facturas-pedido'
 import { requierePermiso } from '@/lib/permisos-server'
 import { CUITS_EXTRA } from '@/lib/comprobantes/cuits'
+import type { CondicionPago } from '@/lib/comprobantes/plazos'
 // procesar/quitar van directo (no como server actions públicas): solo se
 // llaman desde acá, después de los controles de cada acción.
 import { procesar as procesarComprobante, quitar as quitarComprobante } from '@/lib/comprobantes/aplicar'
@@ -25,6 +26,8 @@ interface ProveedorInput {
   direccion: string
   notas: string
   limite_cuenta_corriente?: number | null
+  // Días de plazo de pago (ej. [30, 60]); se calcula del texto de plazos al guardar la ficha
+  plazo_dias?: number[] | null
 }
 
 interface ProductoInput {
@@ -62,6 +65,8 @@ export async function agregarProveedor(input: ProveedorInput) {
     direccion: input.direccion,
     notas: input.notas,
     limite_cuenta_corriente: input.limite_cuenta_corriente ?? null,
+    // Solo si viene definido: un llamador viejo que no lo manda no pisa el valor con null
+    ...(input.plazo_dias !== undefined && { plazo_dias: input.plazo_dias }),
   })
   if (error) return { error: error.message }
   revalidatePath('/compras')
@@ -79,6 +84,7 @@ export async function editarProveedor(id: string, input: ProveedorInput) {
     direccion: input.direccion,
     notas: input.notas,
     limite_cuenta_corriente: input.limite_cuenta_corriente ?? null,
+    ...(input.plazo_dias !== undefined && { plazo_dias: input.plazo_dias }),
   }).eq('id', id)
   if (error) return { error: error.message }
   revalidatePath('/compras')
@@ -265,6 +271,9 @@ export interface Pedido {
   depositoLocal?: 'go' | 'genesio'
   // A qué sistema se informa: 'gocelular' (default, pedidos viejos) o 'gomarket'
   plataforma?: 'gocelular' | 'gomarket'
+  // Contado o al plazo del proveedor: define la fecha del egreso que sale de la factura.
+  // Falta en pedidos viejos: ahí se deduce de los plazos de los items (condicionDePedido)
+  condicionPago?: CondicionPago
   gocelular?: GocelularEstado
 }
 
@@ -349,6 +358,20 @@ export async function actualizarDepositoLocalPedido(pedidoId: string, deposito: 
     return { error: 'El depósito solo se elige en una nota local de GOmarket' }
   }
   pedido.depositoLocal = deposito
+  return guardarPedido(pedido)
+}
+
+// Cambia la condición de pago de una nota. `plazoItems` pisa el texto de plazo de
+// todos sus items (null = dejarlos como están, p. ej. proveedor sin plazo cargado).
+export async function actualizarCondicionPago(pedidoId: string, condicion: CondicionPago, plazoItems: string | null) {
+  if (condicion !== 'contado' && condicion !== 'plazo_proveedor') return { error: 'Condición de pago inválida' }
+  const supabase = createAdminClient()
+  const { data } = await supabase.from('flujo_config').select('value').eq('key', `pedido_${pedidoId}`).single()
+  if (!data) return { error: 'Pedido no encontrado' }
+  const pedido = JSON.parse(data.value) as Pedido
+  if (pedido.estado === 'enviado') return { error: 'El pedido ya fue enviado y no se puede modificar' }
+  pedido.condicionPago = condicion
+  if (plazoItems) pedido.items = pedido.items.map(i => ({ ...i, plazo: plazoItems }))
   return guardarPedido(pedido)
 }
 

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { plazoADias, textoDePlazo, condicionDePedido } from '@/lib/comprobantes/plazos'
+import { armarPedido } from '@/lib/compras-import/borrador-gestor'
 
 describe('plazoADias', () => {
   it('parsea los seis textos de plazo del proveedor', () => {
@@ -41,5 +42,27 @@ describe('condicionDePedido', () => {
   })
   it('sin items es contado', () => {
     expect(condicionDePedido({ items: [] })).toBe('contado')
+  })
+})
+
+describe('condicionDePedido con condicionPago guardada', () => {
+  it('plazo_proveedor explícito gana aunque los items digan Contado', () => {
+    expect(condicionDePedido({ condicionPago: 'plazo_proveedor', items: [{ plazo: 'Contado' }] })).toBe('plazo_proveedor')
+  })
+})
+
+describe('armarPedido (borrador importado) lleva condicionPago', () => {
+  const item = { productoId: 'a', codigo: 'A', nombre: 'A', categoria: null, cantidad: 1, precio: 10 }
+  const base = { id: 'x', fecha: '1/1/2026', plataforma: 'gocelular' as const, proveedor: { id: 'p', nombre: 'P', whatsapp: '', email: '' }, items: [item], plazos: new Map<string, string | null>() }
+  it('plazo por defecto 30 dias -> plazo_proveedor', () => {
+    expect(armarPedido({ ...base, plazoDefecto: '30 dias' }).condicionPago).toBe('plazo_proveedor')
+  })
+  it('sin plazo por defecto -> contado', () => {
+    expect(armarPedido({ ...base, plazoDefecto: '' }).condicionPago).toBe('contado')
+  })
+  it('conserva la condición que ya tenía el borrador', () => {
+    const previo = armarPedido({ ...base, plazoDefecto: '', })
+    previo.condicionPago = 'plazo_proveedor'
+    expect(armarPedido({ ...base, plazoDefecto: '', base: previo }).condicionPago).toBe('plazo_proveedor')
   })
 })
