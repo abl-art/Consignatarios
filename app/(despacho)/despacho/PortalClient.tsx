@@ -206,7 +206,7 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                                 title={impresa ? undefined : 'Primero imprimí la etiqueta'}
                                 onClick={() => (p.unidades > 1 ? setConfirmando(p.groupId) : ejecutar(p.groupId, () => accionPreparado(p.groupId)))}
                                 className="px-4 py-2.5 text-sm font-semibold rounded-lg bg-green-600 text-white hover:bg-green-700 disabled:bg-gray-200 disabled:text-gray-400">
-                                ✓ Preparado
+                                Marcar como preparado
                               </button>
                             )}
                             {sinStock?.id !== p.groupId && (
@@ -225,6 +225,7 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                             <button type="button" onClick={() => setSinStock(null)} className="px-3 py-2 text-sm text-gray-500 hover:text-gray-700">Cancelar</button>
                           </div>
                         )}
+                        {!soloLectura && impresa && confirmando !== p.groupId && <p className="mt-2 text-xs text-amber-800">Etiqueta impresa. Cuando el paquete esté listo, marcalo como preparado.</p>}
                         {confirmando === p.groupId && <p className="mt-2 text-sm text-gray-700">Este pedido lleva <b>{p.unidades} productos</b>. ¿Están todos en el paquete?</p>}
                         {errores[p.groupId] && <p className="mt-2 text-sm text-red-700">{errores[p.groupId]}</p>}
                       </article>

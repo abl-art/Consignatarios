@@ -82,20 +82,27 @@ describe('portal de Genesio: para preparar', () => {
   })
   it('no deja marcar preparado hasta que se imprimió la etiqueta', () => {
     mostrar(datos({ paraPreparar: [pedido()] }))
-    const boton = within(tarjeta('GM-1')).getByRole('button', { name: /Preparado/ }) as HTMLButtonElement
+    const boton = within(tarjeta('GM-1')).getByRole('button', { name: 'Marcar como preparado' }) as HTMLButtonElement
     expect(boton.disabled).toBe(true)
     fireEvent.click(within(tarjeta('GM-1')).getByRole('link', { name: /Imprimir etiqueta/ }))
-    expect((within(tarjeta('GM-1')).getByRole('button', { name: /Preparado/ }) as HTMLButtonElement).disabled).toBe(false)
+    expect((within(tarjeta('GM-1')).getByRole('button', { name: 'Marcar como preparado' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+  it('con la etiqueta impresa deja claro que todavía falta marcarlo (el botón es una acción, no un estado)', () => {
+    mostrar(datos({ paraPreparar: [pedido({ impresa: true })] }))
+    const t = tarjeta('GM-1')
+    expect(within(t).getByRole('button', { name: 'Marcar como preparado' }).textContent).not.toContain('✓')
+    expect(t.textContent).toContain('Etiqueta impresa. Cuando el paquete esté listo, marcalo como preparado.')
+    expect(screen.queryByRole('button', { name: /✓ Preparado/ })).toBeNull()
   })
   it('con la etiqueta impresa, un clic lo marca y refresca la lista', async () => {
     mostrar(datos({ paraPreparar: [pedido({ impresa: true })] }))
-    fireEvent.click(within(tarjeta('GM-1')).getByRole('button', { name: /Preparado/ }))
+    fireEvent.click(within(tarjeta('GM-1')).getByRole('button', { name: 'Marcar como preparado' }))
     await waitFor(() => expect(h.llamadas).toEqual([['preparado', 'g1']]))
     await waitFor(() => expect(h.refrescos).toBe(1))
   })
   it('si son varias unidades pide confirmar antes de marcar', async () => {
     mostrar(datos({ paraPreparar: [pedido({ impresa: true, unidades: 2, items: [{ titulo: 'Ventilador', sku: 'GEN-1', cantidad: 2 }] })] }))
-    fireEvent.click(within(tarjeta('GM-1')).getByRole('button', { name: /Preparado/ }))
+    fireEvent.click(within(tarjeta('GM-1')).getByRole('button', { name: 'Marcar como preparado' }))
     expect(h.llamadas).toEqual([])
     fireEvent.click(within(tarjeta('GM-1')).getByRole('button', { name: /Sí, están los 2/ }))
     await waitFor(() => expect(h.llamadas).toEqual([['preparado', 'g1']]))
@@ -103,7 +110,7 @@ describe('portal de Genesio: para preparar', () => {
   it('muestra el error que devuelve el servidor (por ejemplo, ya lo marcó otro)', async () => {
     h.respuesta = { error: 'Ya lo marcó Lucía a las 12:01.' }
     mostrar(datos({ paraPreparar: [pedido({ impresa: true })] }))
-    fireEvent.click(within(tarjeta('GM-1')).getByRole('button', { name: /Preparado/ }))
+    fireEvent.click(within(tarjeta('GM-1')).getByRole('button', { name: 'Marcar como preparado' }))
     expect(await screen.findByText('Ya lo marcó Lucía a las 12:01.')).toBeTruthy()
   })
   it('«No lo tengo» pide el motivo y avisa', async () => {
@@ -155,7 +162,7 @@ describe('portal de Genesio: avisos y otros bloques', () => {
   })
   it('un admin mirando no tiene botones de acción', () => {
     mostrar(datos({ paraPreparar: [pedido({ impresa: true })], noEntregar: [pedido({ groupId: 'g9', orderNumber: 'GM-9', motivo: 'cancelado' })] }), { soloLectura: true })
-    expect(screen.queryByRole('button', { name: /Preparado/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Marcar como preparado' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'No lo tengo' })).toBeNull()
     expect(screen.queryByRole('button', { name: /Ya lo aparté/ })).toBeNull()
     expect(screen.queryByRole('link', { name: /Imprimir etiqueta/ })).toBeNull()
