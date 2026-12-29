@@ -112,7 +112,7 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
           {([
             [d.paraPreparar.length, 'Para preparar', 'text-amber-700'],
             [d.listos.length, 'Listos, esperan a Andreani', 'text-blue-700'],
-            [tablero?.hoy.preparados ?? 0, 'Preparados del día', 'text-green-700'],
+            [tablero?.hoy.preparados ?? 0, 'Preparados hoy', 'text-green-700'],
           ] as const).map(([n, titulo, color]) => (
             <div key={titulo} className="bg-white border border-gray-200 rounded-xl px-4 py-3">
               <p className={`text-3xl font-semibold tabular-nums ${color}`}>{n}</p>
@@ -206,7 +206,7 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                                 title={impresa ? undefined : 'Primero imprimí la etiqueta'}
                                 onClick={() => (p.unidades > 1 ? setConfirmando(p.groupId) : ejecutar(p.groupId, () => accionPreparado(p.groupId)))}
                                 className="px-4 py-2.5 text-sm font-semibold rounded-lg bg-green-600 text-white hover:bg-green-700 disabled:bg-gray-200 disabled:text-gray-400">
-                                ✓ Preparado
+                                Marcar como preparado
                               </button>
                             )}
                             {sinStock?.id !== p.groupId && (
@@ -225,6 +225,7 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                             <button type="button" onClick={() => setSinStock(null)} className="px-3 py-2 text-sm text-gray-500 hover:text-gray-700">Cancelar</button>
                           </div>
                         )}
+                        {!soloLectura && impresa && confirmando !== p.groupId && <p className="mt-2 text-xs text-amber-800">Etiqueta impresa. Cuando el paquete esté listo, marcalo como preparado.</p>}
                         {confirmando === p.groupId && <p className="mt-2 text-sm text-gray-700">Este pedido lleva <b>{p.unidades} productos</b>. ¿Están todos en el paquete?</p>}
                         {errores[p.groupId] && <p className="mt-2 text-sm text-red-700">{errores[p.groupId]}</p>}
                       </article>
@@ -319,7 +320,7 @@ function Tablero({ t }: { t: TableroDeposito }) {
       <p className="text-xs text-gray-500">Números de todo el depósito. Un pedido cuenta para el día hábil en que su etiqueta quedó disponible (después de las 18 hs, para el día siguiente).</p>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Dato titulo="Recibidos hoy" valor={String(t.hoy.recibidos)} nota={`día ${diaMes(t.hoy.dia)}`} />
-        <Dato titulo="Preparados" valor={String(t.hoy.preparados)} nota="de los recibidos hoy" color="text-green-700" />
+        <Dato titulo="Preparados hoy" valor={String(t.hoy.preparados)} nota="tildados hoy, de cualquier día" color="text-green-700" />
         <Dato titulo="Pendientes de hoy" valor={String(t.hoy.pendientes)} color="text-amber-700" />
         <Dato titulo="De días anteriores" valor={String(t.hoy.anteriores)} nota="siguen sin preparar" color={t.hoy.anteriores > 0 ? 'text-red-700' : 'text-gray-900'} />
       </div>
