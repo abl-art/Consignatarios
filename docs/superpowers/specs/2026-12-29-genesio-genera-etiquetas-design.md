@@ -15,6 +15,8 @@ Queremos que el operador de Genesio genere la etiqueta desde su portal, y que Ya
 1. A Genesio solo le aparecen los pedidos que **ya cumplieron la espera**.
 2. Si Genesio genera una etiqueta por error, tiene un **botón que dispara una tarea para Yami**.
 3. **No hay límite** de etiquetas: puede generar todas las que quiera, de a una o por tanda.
+4. Los pedidos trabados **se le muestran a Genesio**, para que sepa que existen.
+5. Criterio general: en la normalidad todo fluye sin que Yami toque nada; ella entra solo cuando algo no anda.
 
 ## Objetivos
 
@@ -66,7 +68,7 @@ Un pedido aparece en el portal cuando, leído en vivo de GoMarket, cumple todo e
 
 - es de GoMarket, del depósito de Genesio, sin conflicto de depósito;
 - su estado es «a preparar» según la regla del 360 (`estadoDe`): la orden está en preparación, o paga en espera con la espera cumplida;
-- **no** está marcado «requiere atención» en GoMarket (esos van a Yami como trabados).
+- si está marcado «requiere atención» en GoMarket aparece igual, pero en el bloque «Trabados» y sin botón de generar (decisión de Emiliano: que Genesio sepa que existen).
 
 Los que ya tienen etiqueta siguen la regla de hoy (etiqueta vigente, sin retirar).
 
@@ -75,7 +77,7 @@ Bloques de la pantalla:
 | Bloque | Qué contiene | Acciones |
 |---|---|---|
 | Para preparar | Sin etiqueta y con etiqueta, lo más viejo arriba. Cada tarjeta dice «Falta generar la etiqueta» o «Etiqueta impresa. Cuando el paquete esté listo, marcalo como preparado.» | Sin etiqueta: «Generar etiqueta», «No lo tengo». Con etiqueta: «Reimprimir», «Marcar como preparado», «La generé por error». |
-| Trabados | No se pudo generar. Muestra el motivo que devolvió GoMarket y «Ya avisamos a GOcelular». | «Reintentar» solo si el motivo es pasajero. |
+| Trabados | No se pudo generar, o GoMarket lo marcó «requiere atención». Muestra el motivo y «Ya avisamos a GOcelular». | «Reintentar» solo en los que se trabaron al generar. |
 | Avisadas por error | Etiquetas que el operador marcó como generadas por error. | «Era correcta, la preparo». |
 | Sin stock, Listos, No entregar, Despachados | Igual que hoy. | Igual que hoy. |
 
@@ -122,7 +124,7 @@ Misma acción de hoy, pero ya no exige etiqueta. La tarea a Yami dice si el pedi
 
 ### Trabados
 
-Una fila trabada guarda cuándo y el motivo (`errors[0].message` de Pedro). La tarea a Yami se crea una sola vez por trabada. Se destraba sola cuando el sincronizador ve que el pedido ya tiene etiqueta en GoMarket (la importa) o cuando un reintento sale bien.
+Una fila queda trabada por dos caminos: al generar (motivo = `errors[0].message` de Pedro) o porque el sincronizador ve la orden en «requiere atención» (motivo = el de GoMarket). En el segundo caso se destraba sola cuando GoMarket resuelve la atención. La tarea a Yami se crea una sola vez por trabada. Se destraba sola cuando el sincronizador ve que el pedido ya tiene etiqueta en GoMarket (la importa) o cuando un reintento sale bien.
 
 ## Sincronizador
 
@@ -173,7 +175,7 @@ Las 164 filas existentes conservan sus fechas (su `listo_at` es la carga de la e
 
 **Tareas inmediatas (urgentes), una por caso:** pedido trabado al generar, etiqueta generada por error, «No lo tengo», «NO ENTREGAR» (ya existe).
 
-**Mail diario (lunes a viernes):** los pedidos de Genesio salen de la lista «a preparar». Queda una sección corta «Genesio — para mirar» con los trabados abiertos (incluidos los «requiere atención» que Genesio no ve) y la cantidad de pedidos listos hace más de dos días hábiles sin preparar. Si no hay nada de eso ni pedidos del depósito de Go, no se manda tarea. La lista del depósito de Go no cambia.
+**Mail diario (lunes a viernes):** los pedidos de Genesio salen de la lista «a preparar». Queda una sección corta «Genesio — para mirar» con los trabados abiertos y la cantidad de pedidos listos hace más de dos días hábiles sin preparar. Si no hay nada de eso ni pedidos del depósito de Go, no se manda tarea. La lista del depósito de Go no cambia.
 
 ## Qué se elimina
 
@@ -203,7 +205,7 @@ Las 164 filas existentes conservan sus fechas (su `listo_at` es la carga de la e
 
 Lógica pura (`lib/despacho-genesio.ts`):
 
-- Un pedido con la espera sin cumplir, «requiere atención», mixto o del depósito de Go no aparece.
+- Un pedido con la espera sin cumplir, mixto o del depósito de Go no aparece; uno «requiere atención» aparece en «Trabados» sin botón de generar.
 - Un pedido listo sin etiqueta aparece en «Para preparar» con la acción de generar.
 - Fila recién etiquetada con la réplica atrasada: no se anula dentro de la gracia y sí después.
 - Alta, importación y baja sin aviso del sincronizador.
