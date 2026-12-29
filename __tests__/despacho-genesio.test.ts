@@ -197,6 +197,14 @@ describe('tableroDeposito', () => {
   it('hoy: recibidos, preparados y pendientes del día, y pendientes de días anteriores', () => {
     expect(t.hoy).toEqual({ dia: '2026-12-28', recibidos: 3, preparados: 1, pendientes: 1, anteriores: 1 })
   })
+  it('«preparados» de hoy cuenta lo tildado hoy aunque la etiqueta sea de un día anterior', () => {
+    const v = tableroDeposito([
+      fila({ group_id: 'x', corte: '2026-12-24', preparado_at: '2026-12-28T14:30:00Z' }),   // de un día anterior, tildado hoy
+      fila({ group_id: 'y', corte: '2026-12-24', preparado_at: '2026-12-24T15:00:00Z' }),   // tildado otro día
+      fila({ group_id: 'z', corte: '2026-12-28', preparado_at: '2026-12-28T14:30:00Z', anulado_at: '2026-12-28T16:00:00Z' }),   // anulado: no cuenta
+    ], AHORA)
+    expect(v.hoy).toMatchObject({ recibidos: 0, preparados: 1, pendientes: 0, anteriores: 0 })
+  })
   it('serie de los últimos 14 días hábiles, sin fines de semana', () => {
     expect(t.serie).toHaveLength(14)
     expect(t.serie.at(-1)).toEqual({ dia: '2026-12-28', recibidos: 3, preparados: 1 })

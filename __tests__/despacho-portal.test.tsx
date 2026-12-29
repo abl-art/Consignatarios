@@ -168,7 +168,7 @@ describe('portal de Genesio: tablero', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Tablero/ }))
     const t = screen.getByRole('tabpanel').textContent!
     expect(t).toMatch(/Recibidos hoy\s*7/)
-    expect(t).toMatch(/Preparados\s*4/)
+    expect(t).toMatch(/Preparados hoy\s*4/)
     expect(t).toMatch(/De días anteriores\s*2/)
     expect(t).toMatch(/57\s*%/)
     expect(t).toMatch(/90\s*%/)

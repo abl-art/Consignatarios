@@ -286,7 +286,8 @@ export function tableroDeposito(filas: FilaPreparacion[], ahoraISO: string): Tab
   return {
     hoy: {
       dia, recibidos: deHoy.length,
-      preparados: deHoy.filter(f => f.preparado_at).length,
+      // Lo tildado hoy, sea la etiqueta de hoy o de un día anterior: es lo que el operador ve avanzar
+      preparados: vivas.filter(f => f.preparado_at && fechaAR(f.preparado_at) === fechaAR(ahoraISO)).length,
       pendientes: deHoy.filter(pendiente).length,
       anteriores: vivas.filter(f => f.corte < dia && pendiente(f)).length,
     },
