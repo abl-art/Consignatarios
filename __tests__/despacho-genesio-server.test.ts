@@ -260,6 +260,18 @@ describe('sincronización', () => {
     expect(await marcarAvisoVisto('g1', LUCIA, AHORA)).toEqual({ ok: true })
     expect((await leerPortal(MARCOS, AHORA)).datos!.noEntregar).toEqual([])
   })
+  it('cuando Genesio confirma que apartó el paquete, la tarea NO ENTREGAR de ese pedido se cierra sola', async () => {
+    await listo(); await marcarPreparado('g1', MARCOS, AHORA)
+    h.rows = [raw({ orderStatus: 'cancelled' })]
+    await sincronizarPreparacion(AHORA)
+    h.tablas.backlog_operaciones = [
+      { id: 't1', titulo: 'NO ENTREGAR en Genesio: GM-1', realizado_at: null },
+      { id: 't2', titulo: 'NO ENTREGAR en Genesio: GM-2', realizado_at: null },
+      { id: 't3', titulo: 'NO ENTREGAR en Genesio: GM-1', realizado_at: '2026-12-20T10:00:00.000Z' },
+    ]
+    await marcarAvisoVisto('g1', LUCIA, AHORA)
+    expect(h.tablas.backlog_operaciones.map(t => t.realizado_at)).toEqual([AHORA.toISOString(), null, '2026-12-20T10:00:00.000Z'])
+  })
   it('cargar la etiqueta nueva no borra un NO ENTREGAR que Genesio todavía no confirmó', async () => {
     await listo(); await marcarPreparado('g1', MARCOS, AHORA)
     h.rows = [raw({ tracking: '360000000000002' })]

@@ -469,3 +469,27 @@ export function productosPortal(pedidos: { groupId: string; items: { sku: string
   }
   return Array.from(por.values()).sort((a, b) => b.pedidos - a.pedidos || a.titulo.localeCompare(b.titulo))
 }
+
+/** Título de la tarea que avisa que un paquete ya preparado no debe salir (se usa también para cerrarla). */
+export const tituloNoEntregar = (orderNumber: string) => `NO ENTREGAR en Genesio: ${orderNumber}`
+
+/** Qué pasó en Genesio con un paquete preparado que quedó sin efecto: null = todavía no confirmaron que lo apartaron. */
+export interface AvisoNoEntregar { apartadoAt: string | null; apartadoPor: string | null }
+
+/** Por número de pedido: los preparados que quedaron sin efecto y si Genesio ya confirmó que los apartó. */
+export function avisosNoEntregar(
+  filas: { group_id: string; order_number: string; anulado_at: string | null; preparado_at: string | null; aviso_visto_at: string | null }[],
+  confirmaciones: { group_id: string; nombre: string | null; creado_at: string }[],
+): Record<string, AvisoNoEntregar> {
+  const quien = new Map<string, { nombre: string | null; creado_at: string }>()
+  for (const c of confirmaciones) {
+    const previa = quien.get(c.group_id)
+    if (!previa || c.creado_at > previa.creado_at) quien.set(c.group_id, c)
+  }
+  const out: Record<string, AvisoNoEntregar> = {}
+  for (const f of filas) {
+    if (!f.anulado_at || !f.preparado_at) continue
+    out[f.order_number] = { apartadoAt: f.aviso_visto_at, apartadoPor: f.aviso_visto_at ? quien.get(f.group_id)?.nombre ?? null : null }
+  }
+  return out
+}

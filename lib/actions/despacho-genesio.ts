@@ -5,7 +5,7 @@
 // Diseño: docs/superpowers/specs/2026-12-26-portal-genesio-design.md y
 // 2026-12-29-genesio-genera-etiquetas-design.md (el operador genera la etiqueta).
 
-import { revalidateTag } from 'next/cache'
+import { revalidatePath, revalidateTag } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getLocalesVivo } from '@/lib/actions/despachos-locales'
 import { crearTareaYAvisar } from '@/lib/backlog-server'
@@ -16,6 +16,7 @@ import {
   MINUTOS_DESHACER, MINUTOS_GENERANDO, PROVEEDOR_GENESIO, armarPortal, cambiosDeSincronizacion, candidatosEtiqueta, clasificarGet, clasificarPost,
   diaHabilDe, esperaEtiqueta, etiquetaVigente, tableroDeposito, veGenesio,
   type CandidatoEtiqueta, type DatosPortal, type FilaPreparacion, type OrigenTrabado, type TableroDeposito, claveProducto,
+  tituloNoEntregar,
 } from '@/lib/despacho-genesio'
 
 type Admin = ReturnType<typeof createAdminClient>
@@ -170,7 +171,7 @@ export async function sincronizarPreparacion(ahora: Date = new Date(), pedidosLe
     if (!f.preparado_at) continue
     const porque = a.motivo === 'cancelado' ? 'el pedido se canceló' : a.motivo === 'arrepentimiento' ? 'el cliente se arrepintió' : a.motivo === 'ya_no_corresponde' ? 'el pedido dejó de salir del depósito de Genesio' : 'la etiqueta cambió y hay que reimprimirla'
     const aviso = await crearTareaYAvisar(
-      `NO ENTREGAR en Genesio: ${f.order_number}`,
+      tituloNoEntregar(f.order_number),
       `Genesio ya había marcado como preparado el pedido ${f.order_number} (${f.productos ?? 'sin detalle'}, tracking ${f.tracking}) y ${porque}.\n\nEn el portal de Genesio aparece en rojo como «NO ENTREGAR» hasta que confirmen que lo apartaron. Conviene avisarles también por otro medio para que Andreani no se lo lleve.`,
       'urgente',
     )
@@ -426,9 +427,14 @@ export async function marcarAvisoVisto(groupId: string, quien: Quien, ahora: Dat
   const admin = createAdminClient()
   const { data } = await admin.from('despachos_preparacion')
     .update({ aviso_visto_at: ahora.toISOString(), aviso_visto_por: quien.id })
-    .eq('group_id', groupId).eq('proveedor', PROVEEDOR_GENESIO).not('anulado_at', 'is', null).is('aviso_visto_at', null).select('group_id')
-  if ((data ?? []).length === 0) return { error: YA_NO_ESTA }
+    .eq('group_id', groupId).eq('proveedor', PROVEEDOR_GENESIO).not('anulado_at', 'is', null).is('aviso_visto_at', null).select('group_id, order_number')
+  const fila = (data ?? [])[0] as { order_number: string } | undefined
+  if (!fila) return { error: YA_NO_ESTA }
   await evento(admin, groupId, 'aviso_visto', quien)
+  // El paquete ya está apartado: la tarea que lo pedía no tiene nada más para hacer
+  const { error } = await admin.from('backlog_operaciones').update({ realizado_at: ahora.toISOString() }).eq('titulo', tituloNoEntregar(fila.order_number)).is('realizado_at', null)
+  if (error) console.error(`[despacho] no se pudo cerrar la tarea NO ENTREGAR de ${fila.order_number}: ${error.message}`)
+  else revalidatePath('/notas')
   return { ok: true }
 }
 

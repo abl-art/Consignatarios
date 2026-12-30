@@ -8,6 +8,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { fetchPedidosLocalesRaw, fetchPedidosLocalesRawVivo } from '@/lib/gocelular'
 import { crearTareaYAvisar } from '@/lib/backlog-server'
 import { hoyArgentina } from '@/lib/fecha-ar'
+import { avisosNoEntregar, type AvisoNoEntregar } from '@/lib/despacho-genesio'
 import {
   armarCorte, armarLocales, conPreparacion, skusEnConflicto, skusGenesio, tareaDespachos,
   type DepositoLocal, type ItemLocal, type NotaCompra, type PedidoLocal, type PedidoLocalRaw, type TildeGenesio,
@@ -93,6 +94,17 @@ export async function leerTildesGenesio(admin: Admin = createAdminClient()): Pro
     tildes.push(...filas)
     if (filas.length < PAGINA) return { tildes, hay: true, desde: desdePortal }
   }
+}
+
+/** Paquetes de Genesio ya preparados que quedaron sin efecto, por número de pedido. Nunca lanza: sin datos no muestra nada. */
+export async function leerAvisosNoEntregar(admin: Admin = createAdminClient()): Promise<Record<string, AvisoNoEntregar>> {
+  const { data: filas, error } = await admin.from('despachos_preparacion')
+    .select('group_id, order_number, anulado_at, preparado_at, aviso_visto_at')
+    .not('anulado_at', 'is', null).not('preparado_at', 'is', null)
+  if (error || !filas?.length) return {}
+  const { data: confirmaciones } = await admin.from('despachos_preparacion_eventos')
+    .select('group_id, nombre, creado_at').eq('tipo', 'aviso_visto').in('group_id', filas.map(f => f.group_id as string))
+  return avisosNoEntregar(filas as Parameters<typeof avisosNoEntregar>[0], (confirmaciones ?? []) as Parameters<typeof avisosNoEntregar>[1])
 }
 
 /** Pedidos locales para la pestaña (réplica cacheada 5 min). Nunca lanza: si GoMarket no responde lo dice. */

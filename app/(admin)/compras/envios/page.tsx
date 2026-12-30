@@ -47,7 +47,7 @@ import SiniestrosTable from './SiniestrosTable'
 import SiniestrosStockTable from './SiniestrosStockTable'
 import LocalesTable from './LocalesTable'
 import HistorialLocales from './HistorialLocales'
-import { getLocales } from '@/lib/actions/despachos-locales'
+import { getLocales, leerAvisosNoEntregar } from '@/lib/actions/despachos-locales'
 import type { PedidoLocal } from '@/lib/despachos-locales'
 
 // Margen sobre el default de 10s de Vercel: la página junta varias fuentes
@@ -143,6 +143,9 @@ export default async function EnviosPage({
     // Pedidos del depósito local (query cacheada 5 min); getLocales no lanza, el catch es por las dudas
     t('getLocales', getLocales().catch(() => ({ pedidos: [], error: 'No se pudieron leer los pedidos locales de GoMarket.' }))),
   ])
+
+  // Paquetes que Genesio ya había preparado y quedaron sin efecto: solo se muestran en Arrepentimientos
+  const avisosGenesio = tab === 'arrepentimientos' ? await leerAvisosNoEntregar().catch(() => ({})) : {}
 
   // Demoras: excluye rescates (incluidos los cargados a mano), siniestros y
   // descartes manuales (verificados entregados en Andreani pese a traces congelados)
@@ -388,6 +391,7 @@ export default async function EnviosPage({
           <ArrepentimientosGomarketTable
             pedidos={gm.arrepentimientos}
             gestiones={gestionesArrepGm}
+            avisosGenesio={avisosGenesio}
             anularHabilitado={credencialesGocuotasConfiguradas('gomarket')}
           />
         </>

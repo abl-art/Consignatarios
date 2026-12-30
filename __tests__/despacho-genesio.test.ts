@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  avisosNoEntregar,
   armarPortal, asignarEtiquetas, productosPortal, cambiosDeSincronizacion, candidatosEtiqueta, clasificarGet, clasificarPost, diaHabilDe, horasHabilesEntre,
   tableroDeposito, trackingsEnTexto, type FilaPreparacion,
 } from '@/lib/despacho-genesio'
@@ -451,5 +452,24 @@ describe('portal: pedidos que salen en dos cajas (aires split)', () => {
   })
   it('un pedido común lleva una sola', () => {
     expect(armarPortal(pedidos([raw()]), [fila()], 'u1', AHORA).paraPreparar[0]).toMatchObject({ cajas: 1, trackingCaja2: null })
+  })
+})
+
+describe('avisos de NO ENTREGAR para la pestaña de arrepentimientos', () => {
+  const fila = (o: Record<string, unknown>) => ({ group_id: 'g1', order_number: 'GM-1', anulado_at: '2026-12-30T12:00:00Z', preparado_at: '2026-12-29T14:00:00Z', aviso_visto_at: null, ...o })
+  it('un preparado que quedó sin efecto y nadie confirmó sale como sin confirmar', () => {
+    expect(avisosNoEntregar([fila({})], [])).toEqual({ 'GM-1': { apartadoAt: null, apartadoPor: null } })
+  })
+  it('cuando Genesio confirma, dice cuándo y quién', () => {
+    const r = avisosNoEntregar([fila({ aviso_visto_at: '2026-12-30T15:00:00Z' })], [{ group_id: 'g1', nombre: 'Lucía', creado_at: '2026-12-30T15:00:00Z' }])
+    expect(r).toEqual({ 'GM-1': { apartadoAt: '2026-12-30T15:00:00Z', apartadoPor: 'Lucía' } })
+  })
+  it('no avisa por pedidos que no estaban preparados ni por filas vigentes', () => {
+    expect(avisosNoEntregar([fila({ preparado_at: null }), fila({ group_id: 'g2', order_number: 'GM-2', anulado_at: null })], [])).toEqual({})
+  })
+  it('con varias confirmaciones del mismo pedido toma la última', () => {
+    const r = avisosNoEntregar([fila({ aviso_visto_at: '2026-12-30T15:00:00Z' })], [
+      { group_id: 'g1', nombre: 'Marcos', creado_at: '2026-12-27T10:00:00Z' }, { group_id: 'g1', nombre: 'Lucía', creado_at: '2026-12-30T15:00:00Z' }])
+    expect(r['GM-1'].apartadoPor).toBe('Lucía')
   })
 })
