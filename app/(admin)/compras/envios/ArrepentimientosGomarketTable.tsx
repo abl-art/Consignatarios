@@ -9,6 +9,7 @@
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { LABEL_ETAPA, type PedidoGomarket } from '@/lib/envios-gomarket'
+import type { AvisoNoEntregar } from '@/lib/despacho-genesio'
 import {
   ACCION_ANULADA_POR_API,
   ACCIONES_GESTION_ARREP_GOMARKET,
@@ -49,7 +50,21 @@ function situacion(p: PedidoGomarket): string {
   return 'En depósito Andreani: frenar el despacho'
 }
 
-function FilaBase({ p }: { p: PedidoGomarket }) {
+/** Genesio ya había preparado el paquete: ¿confirmaron en su portal que lo apartaron? */
+function MarcaGenesio({ aviso }: { aviso: AvisoNoEntregar | undefined }) {
+  if (!aviso) return null
+  return aviso.apartadoAt ? (
+    <span className="mt-1 inline-block px-1.5 py-0.5 rounded-full border text-[11px] bg-emerald-50 text-emerald-800 border-emerald-200" title="El operador de Genesio confirmó en su portal que apartó el paquete.">
+      Genesio lo apartó · {fechaCorta(aviso.apartadoAt)}{aviso.apartadoPor ? ` · ${aviso.apartadoPor}` : ''}
+    </span>
+  ) : (
+    <span className="mt-1 inline-block px-1.5 py-0.5 rounded-full border text-[11px] font-medium bg-red-50 text-red-700 border-red-200" title="Genesio ya había preparado el paquete. En su portal figura como «NO ENTREGAR» y todavía no confirmaron que lo apartaron.">
+      Genesio: NO ENTREGAR sin confirmar
+    </span>
+  )
+}
+
+function FilaBase({ p, aviso }: { p: PedidoGomarket; aviso?: AvisoNoEntregar }) {
   return (
     <>
       <td className="px-4 py-2.5 text-xs whitespace-nowrap">{fechaCorta(p.arrepPedidoAt)}</td>
@@ -59,6 +74,7 @@ function FilaBase({ p }: { p: PedidoGomarket }) {
       <td className="px-4 py-2.5 text-xs text-gray-600">
         {LABEL_ETAPA[p.etapa]} · {p.deposito}
         <span className="block text-[11px] text-gray-400">{situacion(p)}</span>
+        <MarcaGenesio aviso={aviso} />
       </td>
       <td className="px-4 py-2.5"><Tracking tracking={p.tracking} /></td>
     </>
@@ -70,8 +86,11 @@ const TH = 'text-left px-4 py-3'
 export default function ArrepentimientosGomarketTable({
   pedidos,
   gestiones,
+  avisosGenesio = {},
   anularHabilitado,
 }: {
+  /** Paquetes que Genesio ya había preparado: si confirmaron o no que los apartaron */
+  avisosGenesio?: Record<string, AvisoNoEntregar>
   pedidos: PedidoGomarket[]
   gestiones: Record<string, GestionArrepGomarket>
   /** false mientras no estén cargadas las credenciales de GOcuotas para GOmarket */
@@ -202,7 +221,7 @@ export default function ArrepentimientosGomarketTable({
             <tbody className="divide-y divide-gray-100">
               {sinGestionar.map(p => (
                 <tr key={p.groupId ?? p.orderNumber} className="hover:bg-gray-50 align-top">
-                  <FilaBase p={p} />
+                  <FilaBase p={p} aviso={avisosGenesio[p.orderNumber]} />
                   <td className="px-4 py-2.5 text-right">
                     {abierto === p.orderNumber ? (
                       <div className="flex flex-col items-end gap-1.5">
@@ -270,7 +289,7 @@ export default function ArrepentimientosGomarketTable({
                 const g = gestiones[p.orderNumber]
                 return (
                   <tr key={p.groupId ?? p.orderNumber} className="hover:bg-gray-50 align-top">
-                    <FilaBase p={p} />
+                    <FilaBase p={p} aviso={avisosGenesio[p.orderNumber]} />
                     <td className="px-4 py-2.5 text-xs text-gray-700">
                       <span className="font-medium text-emerald-700">✓ {g.accion}</span>
                       {g.nota && <span className="block text-gray-600">{g.nota}</span>}
