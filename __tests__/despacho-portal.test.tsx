@@ -246,11 +246,11 @@ describe('portal de Genesio: generar la etiqueta', () => {
   })
   it('los trabados se ven con su motivo; solo los que se trabaron al generar se pueden reintentar', async () => {
     mostrar(datos({ trabados: [
-      sinEtiqueta({ groupId: 'a', orderNumber: 'GM-A', trabadoMotivo: 'Falta el peso del producto.', puedeReintentar: false }),
+      sinEtiqueta({ groupId: 'a', orderNumber: 'GM-A', trabadoMotivo: 'GOcelular está revisando este pedido.', puedeReintentar: false }),
       sinEtiqueta({ groupId: 'b', orderNumber: 'GM-B', trabadoMotivo: 'no está en cola', puedeReintentar: true }),
     ] }))
     expect(screen.getByText('Trabados (2)')).toBeTruthy()
-    expect(tarjeta('GM-A').textContent).toContain('Falta el peso del producto.')
+    expect(tarjeta('GM-A').textContent).toContain('GOcelular está revisando este pedido.')
     expect(within(tarjeta('GM-A')).queryByRole('button')).toBeNull()
     fireEvent.click(within(tarjeta('GM-B')).getByRole('button', { name: 'Reintentar' }))
     await waitFor(() => expect(h.llamadas).toEqual([['generar', 'b']]))

@@ -228,3 +228,14 @@ Antes de publicar: una generación real con un pedido de Genesio elegido por Emi
 
 - **Para Pedro:** cuando una etiqueta se generó por error, ¿qué tiene que hacer Yami de su lado (anular el envío, revertir la factura)? Define el texto de la tarea.
 - **Para Pedro:** ¿el POST rechaza una orden con la espera sin cumplir? Nosotros filtramos igual; es para saber si hay doble control.
+
+## Ajustes hechos al implementar (30/12)
+
+- **Nunca un segundo pedido a ciegas.** Un candado vencido solo se suelta si GOcelular confirma que el envío no salió. Un corte intermedio (502, 504, 503 sin el cuerpo del contrato) se trata como dudoso y se consulta. Con tiempo agotado no se suelta en el acto aunque el GET diga que no hay envío: lo decide la sincronización a los 10 minutos.
+- **Trabado «dudoso».** Si no se pudo saber si el envío se creó, el pedido queda trabado sin «Reintentar» y la tarea a Yami lo dice. Se destraba cuando GoMarket muestra la etiqueta (la importa la sincronización) o a mano.
+- **Réplica atrasada más de 15 minutos.** Antes de anular una fila con etiqueta porque la réplica muestra el pedido sin seguimiento, se le pregunta a GOcelular; si el envío existe no se anula.
+- **Motivo al operador.** Genesio ve un texto fijo por tipo de traba; el motivo real (texto libre de GoMarket) va solo en la tarea de Yami.
+- **Imprimir.** Después de generar, el operador toca «Imprimir etiqueta»: el navegador bloquea un PDF que se abre solo.
+- **Dos cajas por separado** (`etiquetas_separadas`): el portal no une los PDF; se crea una tarea urgente para que le pasen las dos etiquetas a Genesio.
+- **Fila sin etiqueta que deja de ser de Genesio** (pasa a Go, queda mixta): se cierra con motivo `ya_no_corresponde`, sin aviso.
+- **Carga del portal liviana:** al abrir la pantalla se importan como mucho 3 etiquetas y no se revisan candados; el resto lo hace el cron cada 15 minutos.

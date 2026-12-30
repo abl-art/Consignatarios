@@ -383,7 +383,10 @@ describe('pedidos listos sin etiqueta', () => {
   })
   it('rechazo de GOcelular: queda trabado con el motivo y nos avisa una sola vez', async () => {
     h.postRes = FALLO(409, 'requiere_atencion', 'Al producto le falta el peso')
-    expect(await generarEtiqueta('g1', MARCOS, AHORA)).toMatchObject({ error: expect.stringContaining('Al producto le falta el peso') })
+    const rechazo = await generarEtiqueta('g1', MARCOS, AHORA)
+    expect(rechazo).toMatchObject({ error: expect.stringContaining('Trabados') })
+    expect(JSON.stringify(rechazo)).not.toContain('peso')   // el motivo va a la tarea de Yami, no al operador
+    expect(h.tareas[0]?.detalle).toContain('Al producto le falta el peso')
     expect(fila()).toMatchObject({ trabado_motivo: 'Al producto le falta el peso', trabado_origen: 'generar', generando_at: null, tracking: null })
     expect(h.tareas).toHaveLength(1)
     expect(h.tareas[0]).toMatchObject({ prioridad: 'urgente', titulo: expect.stringContaining('GM-1') })
@@ -416,15 +419,66 @@ describe('pedidos listos sin etiqueta', () => {
     await sincronizarPreparacion(AHORA)
     expect(fila()).toMatchObject({ tracking: T1, etiqueta_path: `genesio/g1/${T1}.pdf`, generando_at: null })
   })
-  it('sin respuesta y el envío no salió: libera para reintentar', async () => {
-    h.postRes = FALLO(0, 'sin_respuesta'); h.getRes = FALLO(404, 'sin_etiqueta', 'grupo queued, orden paid_on_hold')
+  it('error interno de GOcelular y el envío no salió: libera para reintentar', async () => {
+    h.postRes = FALLO(500, 'internal_error'); h.getRes = FALLO(404, 'sin_etiqueta', 'grupo queued, orden paid_on_hold')
     expect(await generarEtiqueta('g1', MARCOS, AHORA)).toMatchObject({ error: expect.stringContaining('Probá de nuevo') })
     expect([fila().generando_at, h.tareas.length]).toEqual([null, 0])
   })
-  it('sin respuesta y GOcelular lo dejó dudoso: trabado y aviso', async () => {
+  it('tiempo agotado: aunque GOcelular diga que todavía no hay envío, no se suelta en el acto (puede seguir en curso)', async () => {
+    h.postRes = FALLO(0, 'sin_respuesta'); h.getRes = FALLO(404, 'sin_etiqueta', 'grupo queued, orden paid_on_hold')
+    expect(await generarEtiqueta('g1', MARCOS, AHORA)).toMatchObject({ ok: true, aviso: expect.stringContaining('generando') })
+    expect(fila().generando_at).toBe(AHORA.toISOString())
+    expect(await generarEtiqueta('g1', LUCIA, new Date(AHORA.getTime() + 60_000))).toHaveProperty('error')
+    expect(h.post).toHaveLength(1)
+  })
+  it('un corte intermedio (502) se trata como dudoso: consulta por el envío en vez de soltar', async () => {
+    h.postRes = FALLO(502, 'http_502'); h.getRes = { ok: true, pdf: PDF }
+    expect(await generarEtiqueta('g1', MARCOS, AHORA)).toMatchObject({ ok: true, aviso: expect.stringContaining('generando') })
+    expect(fila().generando_at).toBe(AHORA.toISOString())
+  })
+  it('candado vencido: no sale otro pedido si GOcelular dice que el envío existe o está en curso', async () => {
+    h.postRes = FALLO(500, 'internal_error'); h.getRes = FALLO(503, 'generando')
+    await generarEtiqueta('g1', MARCOS, AHORA)
+    const despues = new Date(AHORA.getTime() + 20 * 60_000)
+    h.postRes = { ok: true, trackings: [T1] }
+    expect(await generarEtiqueta('g1', LUCIA, despues)).toMatchObject({ ok: true, aviso: expect.stringContaining('generando') })
+    h.getRes = { ok: true, pdf: PDF }
+    expect(await generarEtiqueta('g1', LUCIA, despues)).toMatchObject({ ok: true, aviso: expect.stringContaining('generando') })
+    expect(h.post).toHaveLength(1)
+  })
+  it('candado vencido y GOcelular confirma que el envío no salió: recién ahí se puede pedir de nuevo', async () => {
+    await leerPortal(MARCOS, AHORA)
+    fila().generando_at = '2026-12-28T14:30:00Z'
+    h.postRes = { ok: true, trackings: [T1] }
+    h.getRes = FALLO(404, 'sin_etiqueta', 'grupo queued, orden paid_on_hold')
+    const r = await generarEtiqueta('g1', LUCIA, AHORA)
+    expect(r).toMatchObject({ ok: true })
+    expect([h.post.length, fila().tracking]).toEqual([1, T1])
+  })
+  it('estado dudoso: queda trabado sin «Reintentar» y un nuevo intento no sale', async () => {
     h.postRes = FALLO(500, 'internal_error'); h.getRes = FALLO(404, 'sin_etiqueta', 'grupo send_ambiguous')
+    expect(await generarEtiqueta('g1', MARCOS, AHORA)).toMatchObject({ error: expect.stringContaining('No pudimos confirmar') })
+    expect(fila()).toMatchObject({ trabado_origen: 'dudoso', generando_at: null })
+    expect(h.tareas[0].detalle).toContain('NO puede reintentar')
+    expect((await leerPortal(MARCOS, AHORA)).datos!.trabados[0].puedeReintentar).toBe(false)
+    h.postRes = { ok: true, trackings: [T1] }
     expect(await generarEtiqueta('g1', MARCOS, AHORA)).toHaveProperty('error')
-    expect([fila().trabado_origen, h.tareas.length]).toEqual(['generar', 1])
+    expect(h.post).toHaveLength(1)
+    // Si GoMarket termina mostrando la etiqueta, la sincronización lo destraba
+    yaEtiquetado(); h.getRes = { ok: true, pdf: PDF }
+    await sincronizarPreparacion(AHORA)
+    expect(fila()).toMatchObject({ tracking: T1, trabado_at: null })
+  })
+  it('«no lo tengo» no se puede marcar mientras se está generando la etiqueta, ni generar un pedido avisado sin stock', async () => {
+    h.postRes = FALLO(500, 'internal_error'); h.getRes = FALLO(503, 'generando')
+    await generarEtiqueta('g1', MARCOS, AHORA)
+    expect(await marcarSinStock('g1', 'x', LUCIA, AHORA)).toMatchObject({ error: expect.stringContaining('generando') })
+    expect(fila().sin_stock_at ?? null).toBeNull()
+  })
+  it('dos cajas que GOcelular entrega por separado: avisa para que alguien le pase las etiquetas', async () => {
+    h.postRes = { ok: true, trackings: [T1, '360000000000002'] }; h.getRes = FALLO(409, 'etiquetas_separadas')
+    expect(await generarEtiqueta('g1', MARCOS, AHORA)).toMatchObject({ ok: true, aviso: expect.stringContaining('dos cajas') })
+    expect(h.tareas[0]).toMatchObject({ prioridad: 'urgente', titulo: expect.stringContaining('dos etiquetas de GM-1') })
   })
   it('error de firma o de configuración: no traba ni avisa a Yami', async () => {
     h.postRes = FALLO(401, 'unauthorized')
@@ -503,5 +557,38 @@ describe('etiqueta generada por error', () => {
     await leerPortal(MARCOS, AHORA)
     expect(await marcarErrorEtiqueta('g1', 'x', MARCOS, AHORA)).toHaveProperty('error')
     expect(h.tareas).toEqual([])
+  })
+})
+
+describe('sincronización: correcciones de la revisión', () => {
+  it('con la réplica atrasada más de la gracia no anula una etiqueta que GOcelular confirma', async () => {
+    h.rows = [listoSinEtiqueta()]
+    h.postRes = { ok: true, trackings: [T1] }; h.getRes = { ok: true, pdf: PDF }
+    await generarEtiqueta('g1', MARCOS, AHORA)
+    await descargarEtiqueta('g1', MARCOS, AHORA); await marcarPreparado('g1', MARCOS, AHORA)
+    const despues = new Date(AHORA.getTime() + 40 * 60_000)   // la réplica sigue sin el seguimiento
+    expect(await sincronizarPreparacion(despues)).toMatchObject({ anulados: 0, noEntregar: 0 })
+    expect([fila().anulado_at, h.tareas.length]).toEqual([null, 0])
+    // Si GOcelular dice que ese envío ya no existe, sí se anula y avisa
+    h.getRes = FALLO(404, 'sin_etiqueta', 'grupo queued, orden paid_on_hold')
+    expect(await sincronizarPreparacion(despues)).toMatchObject({ anulados: 1, noEntregar: 1 })
+  })
+  it('un pedido sin etiqueta que pasa al depósito de Go sale del portal sin aviso', async () => {
+    h.rows = [listoSinEtiqueta()]
+    await sincronizarPreparacion(AHORA)
+    h.genesio = []
+    expect(await sincronizarPreparacion(AHORA)).toMatchObject({ anulados: 1, noEntregar: 0 })
+    expect(fila().anulado_motivo).toBe('ya_no_corresponde')
+    expect(h.tareas).toEqual([])
+  })
+  it('abrir el portal no revisa candados colgados (eso lo hace el cron)', async () => {
+    h.rows = [listoSinEtiqueta()]
+    await sincronizarPreparacion(AHORA)
+    fila().generando_at = '2026-12-28T14:30:00Z'
+    h.getRes = FALLO(404, 'sin_etiqueta', 'grupo queued, orden paid_on_hold')
+    await leerPortal(MARCOS, AHORA)
+    expect(fila().generando_at).toBe('2026-12-28T14:30:00Z')
+    await sincronizarPreparacion(AHORA)
+    expect(fila().generando_at).toBeNull()
   })
 })

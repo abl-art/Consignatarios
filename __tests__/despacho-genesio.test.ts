@@ -268,11 +268,15 @@ describe('portal: pedidos listos sin etiqueta', () => {
   it('«requiere atención» en GoMarket se muestra en Trabados, con su motivo y sin reintento', () => {
     const p = armarPortal(pedidos([sinEtiqueta({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', attentionReason: 'Falta el peso del producto.' })]), [filaLista()], yo, AHORA)
     expect(p.paraPreparar).toEqual([])
-    expect(p.trabados[0]).toMatchObject({ orderNumber: 'GM-1', trabadoMotivo: 'Falta el peso del producto.', puedeReintentar: false })
+    expect(p.trabados[0]).toMatchObject({ orderNumber: 'GM-1', trabadoMotivo: 'GOcelular está revisando este pedido.', puedeReintentar: false })
+    // El motivo real es texto libre de otro sistema: no viaja al navegador del operador
+    expect(JSON.stringify(p)).not.toContain('Falta el peso')
   })
   it('trabado al generar va a Trabados y se puede reintentar', () => {
     const p = armarPortal(pedidos([sinEtiqueta()]), [filaLista({ trabado_at: '2026-12-28T14:00:00Z', trabado_motivo: 'no está en cola', trabado_origen: 'generar' })], yo, AHORA)
-    expect(p.trabados[0]).toMatchObject({ trabadoMotivo: 'no está en cola', puedeReintentar: true })
+    expect(p.trabados[0]).toMatchObject({ trabadoMotivo: 'GOcelular no pudo generar la etiqueta. Lo estamos resolviendo.', puedeReintentar: true })
+    const dudoso = armarPortal(pedidos([sinEtiqueta()]), [filaLista({ trabado_at: '2026-12-28T14:00:00Z', trabado_motivo: 'grupo send_ambiguous', trabado_origen: 'dudoso' })], yo, AHORA)
+    expect(dudoso.trabados[0]).toMatchObject({ puedeReintentar: false, trabadoMotivo: expect.stringContaining('No pudimos confirmar') })
   })
   it('mientras se pide la etiqueta se muestra «generando», hasta 10 minutos', () => {
     const ver = (generando_at: string) => armarPortal(pedidos([sinEtiqueta()]), [filaLista({ generando_at })], yo, AHORA).paraPreparar[0].generando
@@ -339,7 +343,9 @@ describe('sincronización: altas, importación y trabados', () => {
   })
   it('recién etiquetado con la réplica atrasada no se anula dentro de la gracia, y sí después', () => {
     expect(sync([sinEtiqueta()], [fila({ etiqueta_cargada_at: '2026-12-28T14:50:00Z' })]).anular).toEqual([])
-    expect(sync([sinEtiqueta()], [fila({ etiqueta_cargada_at: '2026-12-28T14:40:00Z' })]).anular[0].motivo).toBe('etiqueta_regenerada')
+    expect(sync([sinEtiqueta()], [fila({ etiqueta_cargada_at: '2026-12-28T14:40:00Z' })]).anular).toEqual([{ groupId: 'g1', motivo: 'etiqueta_regenerada', estabaTildado: false, confirmar: true }])
+    // Con otra etiqueta en GoMarket no hay nada que confirmar
+    expect(sync([raw({ tracking: '360000000000099' })], [fila({ etiqueta_cargada_at: '2026-12-28T14:40:00Z' })]).anular[0].confirmar).toBeUndefined()
   })
   it('«requiere atención» traba la fila una sola vez y se destraba cuando GoMarket lo resuelve', () => {
     const atencion = sinEtiqueta({ orderStatus: 'requires_attention', attentionPreviousStatus: 'paid_on_hold', attentionReason: 'Falta el peso.' })
@@ -382,6 +388,12 @@ describe('qué hacer con la respuesta de GOcelular', () => {
     expect(clasificarPost(e(503, 'reintentar', 'la orden está en requires_attention'))).toBe('trabado')
     expect(clasificarPost(e(503, 'reintentar', 'orden cancelada'))).toBe('trabado')
     expect(clasificarPost(e(500, 'internal_error'))).toBe('consultar')
+    // Un corte intermedio no dice si el envío se creó: nunca se trata como «no salió»
+    expect(clasificarPost(e(502, 'http_502'))).toBe('consultar')
+    expect(clasificarPost(e(504, 'http_504'))).toBe('consultar')
+    expect(clasificarPost(e(503, 'http_503'))).toBe('consultar')
+    expect(clasificarPost(e(404, 'http_404'))).toBe('consultar')
+    expect(clasificarPost(e(403, 'http_403'))).toBe('error')
     expect(clasificarPost(e(0, 'sin_respuesta'))).toBe('consultar')
     expect(clasificarPost(e(200, 'respuesta_invalida'))).toBe('consultar')
     expect(clasificarPost(e(401, 'unauthorized'))).toBe('error')
@@ -398,5 +410,26 @@ describe('qué hacer con la respuesta de GOcelular', () => {
     expect(clasificarGet(e(404, 'not_found'))).toBe('trabado')
     expect(clasificarGet(e(502, 'andreani_error'))).toBe('generando')   // no se sabe: se vuelve a consultar
     expect(clasificarGet(e(0, 'sin_respuesta'))).toBe('generando')
+  })
+})
+
+describe('sincronización: correcciones de la revisión', () => {
+  const sync = (ps: PedidoLocalRaw[], fs: FilaPreparacion[]) => cambiosDeSincronizacion(pedidos(ps), fs, AHORA, DESDE)
+  it('recién etiquetado, un estado intermedio de GoMarket no lo anula; una cancelación sí', () => {
+    const reciente = fila({ etiqueta_cargada_at: '2026-12-28T14:50:00Z', preparado_at: '2026-12-28T14:55:00Z' })
+    expect(sync([sinEtiqueta({ groupStatus: 'accepted' })], [reciente]).anular).toEqual([])       // salió de la cola y todavía sin seguimiento
+    expect(sync([sinEtiqueta({ orderStatus: 'cancelled' })], [reciente]).anular[0].motivo).toBe('cancelado')
+    expect(sync([sinEtiqueta({ groupStatus: 'accepted' })], [{ ...reciente, etiqueta_cargada_at: '2026-12-28T14:00:00Z' }]).anular[0].motivo).toBe('arrepentimiento')
+  })
+  it('una fila sin etiqueta cuyo pedido dejó de ser de Genesio se cierra', () => {
+    const mixto = sinEtiqueta({ items: [{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1 }, { sku: 'GO-9', titulo: 'Funda', cantidad: 1 }] })
+    expect(sync([mixto], [filaLista()]).anular).toEqual([{ groupId: 'g1', motivo: 'ya_no_corresponde', estabaTildado: false }])
+    expect(sync([sinEtiqueta({ items: [{ sku: 'GO-9', titulo: 'Funda', cantidad: 1 }] })], [filaLista()]).anular[0].motivo).toBe('ya_no_corresponde')
+    // Una fila con etiqueta no se cierra por esto, ni una que la réplica no trajo
+    expect(sync([], [filaLista()]).anular).toEqual([])
+  })
+  it('importa primero lo que todavía no tiene seguimiento; lo que solo espera el PDF va después', () => {
+    const r = sync([raw(), raw({ groupId: 'g2', orderNumber: 'GM-2', tracking: '360000000000002' })], [fila({ etiqueta_path: null }), filaLista({ group_id: 'g2', order_number: 'GM-2' })])
+    expect(r.importar.map(i => i.groupId)).toEqual(['g2', 'g1'])
   })
 })

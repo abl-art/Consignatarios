@@ -21,7 +21,10 @@ const OFFSET_AR = 3 * MS_HORA   // Argentina = UTC−3, sin horario de verano
 const HORA_INICIO = 8
 const HORA_FIN = 18
 
-export type MotivoAnulado = 'cancelado' | 'arrepentimiento' | 'etiqueta_regenerada'
+/** `ya_no_corresponde`: sin etiqueta y el pedido dejó de ser de Genesio (pasó a Go, quedó mixto o en conflicto) */
+export type MotivoAnulado = 'cancelado' | 'arrepentimiento' | 'etiqueta_regenerada' | 'ya_no_corresponde'
+/** Por qué está trabado: GoMarket lo dejó en atención, rechazó la etiqueta, o no se pudo saber si el envío se creó */
+export type OrigenTrabado = 'atencion' | 'generar' | 'dudoso'
 
 /** Fila de `despachos_preparacion` */
 export interface FilaPreparacion {
@@ -33,7 +36,7 @@ export interface FilaPreparacion {
   listo_at?: string | null
   /** Candado mientras se pide la etiqueta */
   generando_at?: string | null
-  trabado_at?: string | null; trabado_motivo?: string | null; trabado_origen?: 'atencion' | 'generar' | null
+  trabado_at?: string | null; trabado_motivo?: string | null; trabado_origen?: OrigenTrabado | null
   error_etiqueta_at?: string | null; error_etiqueta_motivo?: string | null
   preparado_at: string | null; preparado_por: string | null; preparado_nombre: string | null
   sin_stock_at: string | null; sin_stock_motivo: string | null
@@ -179,9 +182,12 @@ type FalloLocal = { ok: false; status: number; code: string; mensaje: string }
 /** Qué hacer cuando el POST no devolvió 200. `consultar` = no repetirlo: preguntar por el GET. */
 export function clasificarPost(r: FalloLocal): 'trabado' | 'reintentar' | 'consultar' | 'error' {
   if (r.status === 409) return 'trabado'
-  if (r.status === 503) return /requires_attention|cancel/i.test(r.mensaje) ? 'trabado' : 'reintentar'
-  if (r.status === 500 || r.code === 'sin_respuesta' || r.code === 'respuesta_invalida') return 'consultar'
-  return 'error'
+  // Solo el 503 del contrato dice «no llegamos a pedir el envío». Uno de un proxy no dice nada.
+  if (r.status === 503 && r.code === 'reintentar') return /requires_attention|cancel/i.test(r.mensaje) ? 'trabado' : 'reintentar'
+  // Pedido mal armado o sin permiso: no llegó a procesarse
+  if ([400, 401, 403].includes(r.status) || r.code === 'secret_no_configurado') return 'error'
+  // Cualquier otra cosa (5xx, corte, tiempo agotado) puede haber creado el envío
+  return 'consultar'
 }
 
 /** Qué pasó con el envío según el GET, después de un POST sin respuesta clara. */
@@ -253,8 +259,13 @@ function aPortal(f: FilaPreparacion, p: PedidoLocal | undefined, quienId: string
     etiquetaAt: f.tracking ? f.etiqueta_cargada_at : null, impresa: Boolean(f.etiqueta_impresa_at),
     listoAt: listoDe(f), conEtiqueta: Boolean(f.tracking), faltaPdf: Boolean(f.tracking) && !f.etiqueta_path,
     generando: !f.tracking && generandoAhora(f, ahora),
-    trabadoMotivo: f.tracking ? null : p?.requiereAtencion ?? (f.trabado_at ? f.trabado_motivo ?? 'sin motivo informado' : null),
-    puedeReintentar: !f.tracking && Boolean(f.trabado_at) && !p?.requiereAtencion,
+    // Al operador va un texto fijo: el motivo real es texto libre de otro sistema y queda para nosotros
+    trabadoMotivo: f.tracking ? null
+      : p?.requiereAtencion ? 'GOcelular está revisando este pedido.'
+      : !f.trabado_at ? null
+      : f.trabado_origen === 'dudoso' ? 'No pudimos confirmar si la etiqueta se generó. Lo estamos revisando: no hace falta que la pidas de nuevo.'
+      : 'GOcelular no pudo generar la etiqueta. Lo estamos resolviendo.',
+    puedeReintentar: !f.tracking && Boolean(f.trabado_at) && f.trabado_origen === 'generar' && !p?.requiereAtencion,
     errorMotivo: f.error_etiqueta_at ? f.error_etiqueta_motivo ?? '' : null,
     preparadoAt: f.preparado_at, preparadoNombre: f.preparado_nombre,
     puedeDeshacer: Boolean(f.preparado_at) && f.preparado_por === quienId
@@ -304,7 +315,8 @@ export function armarPortal(pedidos: PedidoLocal[], filas: FilaPreparacion[], qu
 // --- Sincronización ---------------------------------------------------------
 
 export interface CambiosSync {
-  anular: { groupId: string; motivo: MotivoAnulado; estabaTildado: boolean }[]
+  /** `confirmar`: la réplica muestra el pedido sin etiqueta; antes de anular hay que preguntarle a GOcelular si el envío existe */
+  anular: { groupId: string; motivo: MotivoAnulado; estabaTildado: boolean; confirmar?: boolean }[]
   retirados: { groupId: string; retiradoAt: string | null; sinMarcar: boolean }[]
   /** Pedidos que quedaron listos (o etiquetados por fuera) y todavía no tienen fila */
   altas: { groupId: string; orderNumber: string; productos: string; listoAt: string }[]
@@ -329,13 +341,17 @@ export function cambiosDeSincronizacion(pedidos: PedidoLocal[], filas: FilaPrepa
     if (f.anulado_at || f.retirado_at) continue
     const p = porGrupo.get(f.group_id)
     if (!p) continue   // la réplica no lo trajo: no se decide nada a ciegas
-    const cambioEtiqueta = Boolean(f.tracking) && p.tracking !== f.tracking && !(p.estado === 'a_preparar' && enGracia(f, ahora))
+    // Recién etiquetado la réplica puede mostrar estados intermedios: solo una cancelación lo anula
+    const gracia = enGracia(f, ahora) && !p.tracking
     const motivo: MotivoAnulado | null =
       p.estado === 'cancelado' ? 'cancelado'
+      : gracia ? null
       : p.estado === 'no_listo' ? 'arrepentimiento'
-      : cambioEtiqueta ? 'etiqueta_regenerada'
+      : f.tracking && p.tracking !== f.tracking ? 'etiqueta_regenerada'
+      // Sin etiqueta y ya no es un pedido que Genesio tenga que ver
+      : !f.tracking && !veGenesio(p) && !esperaEnGenesio(p) && !p.retirado ? 'ya_no_corresponde'
       : null
-    if (motivo) out.anular.push({ groupId: f.group_id, motivo, estabaTildado: Boolean(f.preparado_at) })
+    if (motivo) out.anular.push({ groupId: f.group_id, motivo, estabaTildado: Boolean(f.preparado_at), ...(motivo === 'etiqueta_regenerada' && !p.tracking && { confirmar: true }) })
     else if (p.retirado) out.retirados.push({ groupId: f.group_id, retiradoAt: p.despachadoAt, sinMarcar: !f.preparado_at })
   }
 
@@ -362,6 +378,9 @@ export function cambiosDeSincronizacion(pedidos: PedidoLocal[], filas: FilaPrepa
       else if (abierta && (!abierta.tracking || (abierta.tracking === p.tracking && !abierta.etiqueta_path))) importar()
     }
   }
+  // Primero lo que todavía no tiene seguimiento; lo que solo espera el PDF va al final
+  const conSeguimiento = new Set(filas.filter(f => f.tracking).map(f => f.group_id))
+  out.importar.sort((a, b) => Number(conSeguimiento.has(a.groupId)) - Number(conSeguimiento.has(b.groupId)))
   return out
 }
 

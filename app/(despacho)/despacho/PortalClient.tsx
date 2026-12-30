@@ -21,6 +21,7 @@ const MOTIVO: Record<MotivoAnulado, string> = {
   cancelado: 'el pedido se canceló',
   arrepentimiento: 'el cliente se arrepintió de la compra',
   etiqueta_regenerada: 'la etiqueta cambió: hay que reimprimirla',
+  ya_no_corresponde: 'el pedido ya no sale de este depósito',
 }
 const REFRESCO_MS = 3 * 60_000
 
@@ -328,7 +329,7 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                       <p className="w-32 shrink-0 text-base font-semibold text-gray-900">{p.orderNumber}</p>
                       <div className="flex-1 min-w-[14rem]">
                         <Productos p={p} />
-                        <p className="mt-1 text-xs text-gray-700">Motivo: {p.trabadoMotivo}</p>
+                        <p className="mt-1 text-xs text-gray-700">{p.trabadoMotivo}</p>
                       </div>
                       {!soloLectura && p.puedeReintentar && (
                         <button type="button" disabled={ocupado === p.groupId || enTanda} onClick={() => ejecutar(p.groupId, () => accionGenerar(p.groupId))}
