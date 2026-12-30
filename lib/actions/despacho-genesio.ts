@@ -2,15 +2,19 @@
 // nada de acá se llama desde el navegador; lo envuelven lib/actions/despacho-portal.ts
 // (operador de Genesio) y despacho-etiquetas.ts (Yami), que validan la sesión.
 // Toda escritura revalida contra GoMarket EN VIVO. Trae nombres de clientes: no loguear filas.
-// Diseño: docs/superpowers/specs/2026-12-26-portal-genesio-design.md
+// Diseño: docs/superpowers/specs/2026-12-26-portal-genesio-design.md y
+// 2026-12-29-genesio-genera-etiquetas-design.md (el operador genera la etiqueta).
 
+import { revalidateTag } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getLocalesVivo } from '@/lib/actions/despachos-locales'
 import { crearTareaYAvisar } from '@/lib/backlog-server'
 import { guardarEtiqueta, obtenerEtiqueta, rutaEtiqueta } from '@/lib/etiqueta-local'
+import { getEtiquetaLocal, postEtiquetaLocal } from '@/lib/gocelular-webhook'
 import type { PedidoLocal } from '@/lib/despachos-locales'
 import {
-  MINUTOS_DESHACER, PROVEEDOR_GENESIO, armarPortal, cambiosDeSincronizacion, candidatosEtiqueta, diaHabilDe, tableroDeposito,
+  MINUTOS_DESHACER, MINUTOS_GENERANDO, PROVEEDOR_GENESIO, armarPortal, cambiosDeSincronizacion, candidatosEtiqueta, clasificarGet, clasificarPost,
+  diaHabilDe, esperaEtiqueta, etiquetaVigente, tableroDeposito, veGenesio,
   type CandidatoEtiqueta, type DatosPortal, type FilaPreparacion, type TableroDeposito, claveProducto,
 } from '@/lib/despacho-genesio'
 
@@ -22,6 +26,12 @@ const PAGINA = 1000
 const SIN_GOMARKET = 'No pudimos consultar GoMarket. Probá de nuevo en unos minutos.'
 const YA_NO_ESTA = 'Este pedido ya no está para preparar. Actualizá la lista.'
 const CLAVE_DESDE = 'despacho_genesio_desde'
+const TABLA = 'despachos_preparacion'
+// 'pedidos-locales' = TAG_PEDIDOS_LOCALES de lib/gocelular (no se importa para no arrastrar el cliente de la réplica)
+const TAG_LOCALES = 'pedidos-locales'
+/** Etiquetas que una corrida baja de GOcelular como máximo (cada una es un pedido HTTP) */
+const MAX_IMPORTAR = 25
+const MAX_IMPORTAR_PORTAL = 8
 
 const horaAR = (iso: string) => new Date(new Date(iso).getTime() - 3 * 3_600_000).toISOString().slice(11, 16)
 
@@ -54,19 +64,79 @@ async function evento(admin: Admin, groupId: string, tipo: string, quien: Quien 
 const abierta = (f: FilaPreparacion) => !f.anulado_at && !f.retirado_at
 
 /** El pedido sigue esperando en Genesio con la misma etiqueta que tenemos cargada. */
-function vigente(f: FilaPreparacion | null, pedidos: PedidoLocal[]): f is FilaPreparacion {
-  if (!f || !abierta(f) || !f.etiqueta_path) return false
-  const p = pedidos.find(x => x.groupId === f.group_id)
-  return Boolean(p && p.origen === 'gomarket' && p.deposito === 'genesio' && p.estado === 'preparado' && !p.retirado && p.tracking === f.tracking)
+function vigente(f: FilaPreparacion | null, pedidos: PedidoLocal[], ahora: Date): f is FilaPreparacion {
+  if (!f || !abierta(f)) return false
+  return etiquetaVigente(f, pedidos.find(x => x.groupId === f.group_id), ahora.getTime())
 }
 
-/** Lee el pedido en vivo y su fila; devuelve el error que hay que mostrarle al operador si no se puede seguir. */
-async function tomar(groupId: string, ahora: Date): Promise<{ admin: Admin; fila: FilaPreparacion } | { error: string }> {
+/**
+ * Lee el pedido en vivo y su fila; devuelve el error que hay que mostrarle al operador si no se puede seguir.
+ * Con `sinEtiqueta` también vale un pedido listo al que todavía no le generaron la etiqueta.
+ */
+async function tomar(groupId: string, ahora: Date, sinEtiqueta = false): Promise<{ admin: Admin; fila: FilaPreparacion } | { error: string }> {
   const admin = createAdminClient()
   let pedidos: PedidoLocal[]
   try { pedidos = await getLocalesVivo(ahora) } catch { return { error: SIN_GOMARKET } }
   const fila = await leerFila(admin, groupId)
-  return vigente(fila, pedidos) ? { admin, fila } : { error: YA_NO_ESTA }
+  if (vigente(fila, pedidos, ahora)) return { admin, fila }
+  if (sinEtiqueta && fila && abierta(fila) && esperaEtiqueta(fila, pedidos.find(x => x.groupId === groupId))) return { admin, fila }
+  return { error: YA_NO_ESTA }
+}
+
+const FILA_NUEVA = {
+  tracking: null, etiqueta_path: null, etiqueta_cargada_at: null, etiqueta_cargada_por: null, etiqueta_impresa_at: null,
+  preparado_at: null, preparado_por: null, preparado_nombre: null,
+  sin_stock_at: null, sin_stock_por: null, sin_stock_motivo: null,
+  anulado_at: null, anulado_motivo: null, aviso_visto_at: null, aviso_visto_por: null,
+  retirado_at: null, retirado_sin_marcar: false,
+  generando_at: null, trabado_at: null, trabado_motivo: null, trabado_origen: null,
+  error_etiqueta_at: null, error_etiqueta_por: null, error_etiqueta_motivo: null,
+}
+
+/** Da de alta el pedido en el portal, todavía sin etiqueta. Una fila anulada vuelve a empezar de cero. */
+async function darDeAlta(admin: Admin, a: { groupId: string; orderNumber: string; productos: string; listoAt: string }, reusa: boolean, iso: string): Promise<boolean> {
+  const fila = { ...FILA_NUEVA, group_id: a.groupId, proveedor: PROVEEDOR_GENESIO, order_number: a.orderNumber, productos: a.productos, listo_at: a.listoAt, corte: diaHabilDe(a.listoAt), actualizado_at: iso }
+  if (reusa) {
+    const { data } = await admin.from(TABLA).update(fila).eq('group_id', a.groupId).not('anulado_at', 'is', null).select('group_id')
+    if ((data ?? []).length === 0) return false
+  } else {
+    // Si otra corrida la creó recién, no se pisa
+    const { error } = await admin.from(TABLA).upsert(fila, { onConflict: 'group_id', ignoreDuplicates: true })
+    if (error) return false
+  }
+  await evento(admin, a.groupId, 'listo', null)
+  return true
+}
+
+/** Baja el PDF de GOcelular y lo deja guardado para el pedido. null si todavía no está. */
+async function bajarPdf(admin: Admin, groupId: string, tracking: string, iso: string): Promise<Buffer | null> {
+  const r = await getEtiquetaLocal(groupId)
+  if (!r.ok) return null
+  const path = rutaEtiqueta(PROVEEDOR_GENESIO, groupId, tracking)
+  if (!(await guardarEtiqueta(path, r.pdf)).ok) return null
+  await admin.from(TABLA).update({ etiqueta_path: path, actualizado_at: iso }).eq('group_id', groupId).eq('tracking', tracking)
+  return r.pdf
+}
+
+/** Deja el pedido en «Trabados» y avisa una sola vez. */
+async function trabar(admin: Admin, f: { group_id: string; order_number: string; productos: string | null }, motivo: string, origen: 'atencion' | 'generar', quien: Quien | null, iso: string): Promise<boolean> {
+  const nota = motivo.trim().slice(0, 300) || 'GOcelular no informó el motivo'
+  const { data } = await admin.from(TABLA)
+    .update({ trabado_at: iso, trabado_motivo: nota, trabado_origen: origen, generando_at: null, actualizado_at: iso })
+    .eq('group_id', f.group_id).is('trabado_at', null).is('tracking', null).is('anulado_at', null).is('retirado_at', null).select('group_id')
+  if ((data ?? []).length === 0) {
+    // Ya estaba trabado: se actualiza el motivo, sin avisar de nuevo
+    await admin.from(TABLA).update({ trabado_motivo: nota, generando_at: null, actualizado_at: iso }).eq('group_id', f.group_id).is('tracking', null).not('trabado_at', 'is', null)
+    return false
+  }
+  await evento(admin, f.group_id, 'trabado', quien, { nota })
+  const aviso = await crearTareaYAvisar(
+    `Genesio no puede generar la etiqueta: ${f.order_number}`,
+    `${origen === 'generar' ? `${quien?.nombre ?? 'Un operador'} (Genesio) quiso generar la etiqueta del pedido` : 'GoMarket dejó en «Requiere atención» el pedido'} ${f.order_number} (${f.productos ?? 'sin detalle'}) y no se puede etiquetar.\n\nMotivo: ${nota}\n\nEn el portal de Genesio aparece en «Trabados». Hay que resolverlo en el admin de GoMarket (peso y medidas del producto, o la atención de la orden). Cuando quede resuelto, Genesio genera la etiqueta desde su portal.`,
+    'urgente',
+  )
+  if ('error' in aviso && aviso.error) console.error(`[despacho] no se pudo crear la tarea de trabado de ${f.order_number}: ${aviso.error}`)
+  return true
 }
 
 // --- Sincronización -----------------------------------------------------------
@@ -77,19 +147,19 @@ async function tomar(groupId: string, ahora: Date): Promise<{ admin: Admin; fila
  * sigue abierta), así dos corridas a la vez no duplican el aviso. Lanza si
  * GoMarket no responde, sin escribir nada.
  */
-export async function sincronizarPreparacion(ahora: Date = new Date(), pedidosLeidos?: PedidoLocal[]): Promise<{ anulados: number; noEntregar: number; retirados: number }> {
+export async function sincronizarPreparacion(ahora: Date = new Date(), pedidosLeidos?: PedidoLocal[], maxImportar: number = MAX_IMPORTAR): Promise<{ anulados: number; noEntregar: number; retirados: number; altas: number; importadas: number; trabados: number }> {
   const admin = createAdminClient()
   const pedidos = pedidosLeidos ?? await getLocalesVivo(ahora)
   const filas = await leerFilas(admin)
-  const cambios = cambiosDeSincronizacion(pedidos, filas)
-  const res = { anulados: 0, noEntregar: 0, retirados: 0 }
   const iso = ahora.toISOString()
+  const cambios = cambiosDeSincronizacion(pedidos, filas, iso, await leerDesde(admin))
+  const res = { anulados: 0, noEntregar: 0, retirados: 0, altas: 0, importadas: 0, trabados: 0 }
 
   for (const a of cambios.anular) {
     const { data } = await admin.from('despachos_preparacion')
       .update({ anulado_at: iso, anulado_motivo: a.motivo, actualizado_at: iso })
       .eq('group_id', a.groupId).is('anulado_at', null).is('retirado_at', null).select('group_id, order_number, productos, tracking, preparado_at')
-    const f = (data ?? [])[0] as { order_number: string; productos: string | null; tracking: string; preparado_at: string | null } | undefined
+    const f = (data ?? [])[0] as { order_number: string; productos: string | null; tracking: string | null; preparado_at: string | null } | undefined
     if (!f) continue
     res.anulados++
     await evento(admin, a.groupId, 'anulado', null, { tracking: f.tracking, nota: a.motivo })
@@ -112,6 +182,36 @@ export async function sincronizarPreparacion(ahora: Date = new Date(), pedidosLe
     res.retirados++
     await evento(admin, r.groupId, 'retirado', null, { nota: r.sinMarcar ? 'sin marcar' : null })
   }
+
+  // Pedidos que quedaron listos: entran al portal sin etiqueta
+  const existentes = new Set(filas.map(f => f.group_id))
+  for (const a of cambios.altas) if (await darDeAlta(admin, a, existentes.has(a.groupId), iso)) res.altas++
+
+  const datos = new Map(pedidos.map(p => [p.groupId, p]))
+  const paraAviso = (groupId: string) => { const p = datos.get(groupId); return { group_id: groupId, order_number: p?.orderNumber ?? groupId, productos: p?.productos ?? null } }
+  for (const t of cambios.trabar) if (await trabar(admin, paraAviso(t.groupId), t.motivo, 'atencion', null, iso)) res.trabados++
+  for (const groupId of cambios.destrabar) {
+    const { data } = await admin.from(TABLA).update({ trabado_at: null, trabado_motivo: null, trabado_origen: null, actualizado_at: iso })
+      .eq('group_id', groupId).eq('trabado_origen', 'atencion').is('tracking', null).select('group_id')
+    if ((data ?? []).length > 0) await evento(admin, groupId, 'destrabado', null)
+  }
+
+  // Etiquetas que ya existen en GoMarket (generadas por fuera, o cuya respuesta no nos llegó)
+  for (const i of cambios.importar.slice(0, maxImportar)) {
+    const { data } = await admin.from(TABLA)
+      .update({ tracking: i.tracking, etiqueta_cargada_at: i.etiquetaAt ?? iso, generando_at: null, trabado_at: null, trabado_motivo: null, trabado_origen: null, actualizado_at: iso })
+      .eq('group_id', i.groupId).is('tracking', null).is('anulado_at', null).is('retirado_at', null).select('group_id')
+    if ((data ?? []).length > 0) await evento(admin, i.groupId, 'etiqueta_importada', null, { tracking: i.tracking })
+    if (await bajarPdf(admin, i.groupId, i.tracking, iso)) res.importadas++
+  }
+
+  // Candados colgados: se le pregunta a GOcelular qué pasó con el envío
+  for (const groupId of cambios.revisarGenerando) {
+    const que = clasificarGet(await getEtiquetaLocal(groupId))
+    if (que === 'reintentar') await admin.from(TABLA).update({ generando_at: null, actualizado_at: iso }).eq('group_id', groupId).is('tracking', null)
+    else if (que === 'trabado' && await trabar(admin, paraAviso(groupId), 'GOcelular no pudo crear el envío. Hay que revisarlo en GoMarket.', 'generar', null, iso)) res.trabados++
+  }
+  if (res.altas + res.importadas > 0) revalidateTag(TAG_LOCALES)
   return res
 }
 
@@ -121,7 +221,7 @@ export async function sincronizarPreparacion(ahora: Date = new Date(), pedidosLe
 export async function leerPortal(quien: Quien, ahora: Date = new Date()): Promise<{ datos: DatosPortal | null; error: string | null }> {
   try {
     const pedidos = await getLocalesVivo(ahora)
-    await sincronizarPreparacion(ahora, pedidos)
+    await sincronizarPreparacion(ahora, pedidos, MAX_IMPORTAR_PORTAL)
     const filas = await leerFilas(createAdminClient())
     return { datos: armarPortal(pedidos, filas, quien.id, ahora.toISOString()), error: null }
   } catch (e) {
@@ -187,13 +287,14 @@ export async function registrarEtiquetas(
       await admin.from('despachos_preparacion').update({ etiqueta_path: path, actualizado_at: iso }).eq('group_id', c.groupId)
     } else {
       // Pedido nuevo en el portal, o etiqueta nueva tras un cambio de tracking: arranca de cero
+      // Si ya estaba en el portal esperando etiqueta, conserva cuándo quedó listo
+      const previa = filas.find(f => f.group_id === c.groupId && !f.anulado_at)
+      const listo = previa?.listo_at ?? iso
       const { error } = await admin.from('despachos_preparacion').upsert({
+        ...FILA_NUEVA,
         group_id: c.groupId, proveedor: PROVEEDOR_GENESIO, order_number: c.orderNumber, tracking: c.tracking, productos: p.productos,
-        etiqueta_path: path, etiqueta_cargada_at: iso, etiqueta_cargada_por: quien.id, etiqueta_impresa_at: null,
-        preparado_at: null, preparado_por: null, preparado_nombre: null,
-        sin_stock_at: null, sin_stock_por: null, sin_stock_motivo: null,
-        anulado_at: null, anulado_motivo: null, aviso_visto_at: null, aviso_visto_por: null,
-        retirado_at: null, retirado_sin_marcar: false, corte: diaHabilDe(iso), actualizado_at: iso,
+        etiqueta_path: path, etiqueta_cargada_at: iso, etiqueta_cargada_por: quien.id,
+        listo_at: listo, corte: diaHabilDe(listo), actualizado_at: iso,
       }, { onConflict: 'group_id' })
       if (error) { rechazadas.push(item.groupId); continue }
     }
@@ -207,13 +308,21 @@ export async function registrarEtiquetas(
 export async function descargarEtiqueta(groupId: string, quien: Quien, ahora: Date = new Date()): Promise<{ pdf: Buffer; orderNumber: string } | { error: string }> {
   const t = await tomar(groupId, ahora)
   if ('error' in t) return t
-  const r = await obtenerEtiqueta(t.fila.etiqueta_path)
-  if (!r.ok) return { error: 'No encontramos la etiqueta de este pedido. Avisanos.' }
+  let pdf: Buffer | null = null
+  if (t.fila.etiqueta_path) {
+    const r = await obtenerEtiqueta(t.fila.etiqueta_path)
+    if (!r.ok) return { error: 'No encontramos la etiqueta de este pedido. Avisanos.' }
+    pdf = r.pdf
+  } else {
+    // Tiene seguimiento pero el PDF no se pudo guardar al generarla: se vuelve a pedir
+    pdf = await bajarPdf(t.admin, groupId, t.fila.tracking!, ahora.toISOString())
+    if (!pdf) return { error: 'La etiqueta todavía no está disponible. Probá de nuevo en un minuto.' }
+  }
   if (!t.fila.etiqueta_impresa_at) {
     await t.admin.from('despachos_preparacion').update({ etiqueta_impresa_at: ahora.toISOString() }).eq('group_id', groupId).is('etiqueta_impresa_at', null)
   }
   await evento(t.admin, groupId, 'etiqueta_descargada', quien, { tracking: t.fila.tracking })
-  return { pdf: r.pdf, orderNumber: t.fila.order_number }
+  return { pdf, orderNumber: t.fila.order_number }
 }
 
 /** Las etiquetas de todo lo que está para preparar, con una sola lectura de GoMarket. Las marca como impresas. */
@@ -224,12 +333,12 @@ export async function descargarPendientes(quien: Quien, ahora: Date = new Date()
   // Con `sku`, solo los pedidos que llevan ese producto
   const clave = sku?.trim().toUpperCase()
   const lleva = (groupId: string) => !clave || Boolean(pedidos.find(p => p.groupId === groupId)?.items.some(i => claveProducto(i) === clave))
-  const pendientes = (await leerFilas(admin)).filter(f => vigente(f, pedidos) && !f.preparado_at && !f.sin_stock_at && lleva(f.group_id))
+  const pendientes = (await leerFilas(admin)).filter(f => vigente(f, pedidos, ahora) && f.etiqueta_path && !f.preparado_at && !f.sin_stock_at && !f.error_etiqueta_at && lleva(f.group_id))
   const etiquetas: { orderNumber: string; tracking: string; pdf: Buffer }[] = []
   for (const f of pendientes) {
     const r = await obtenerEtiqueta(f.etiqueta_path)
     if (!r.ok) continue
-    etiquetas.push({ orderNumber: f.order_number, tracking: f.tracking, pdf: r.pdf })
+    etiquetas.push({ orderNumber: f.order_number, tracking: f.tracking ?? '', pdf: r.pdf })
     if (!f.etiqueta_impresa_at) await admin.from('despachos_preparacion').update({ etiqueta_impresa_at: ahora.toISOString() }).eq('group_id', f.group_id).is('etiqueta_impresa_at', null)
     await evento(admin, f.group_id, 'etiqueta_descargada', quien, { tracking: f.tracking, nota: 'todas' })
   }
@@ -242,11 +351,12 @@ export async function marcarPreparado(groupId: string, quien: Quien, ahora: Date
   const t = await tomar(groupId, ahora)
   if ('error' in t) return t
   if (t.fila.sin_stock_at) return { error: 'Este pedido está avisado como sin stock. Primero tocá «Ya lo tengo».' }
+  if (t.fila.error_etiqueta_at) return { error: 'Avisaste que esta etiqueta se generó por error. Si era correcta, tocá «Era correcta, la preparo».' }
   if (!t.fila.etiqueta_impresa_at) return { error: 'Primero imprimí la etiqueta de este pedido.' }
   const iso = ahora.toISOString()
   const { data } = await t.admin.from('despachos_preparacion')
     .update({ preparado_at: iso, preparado_por: quien.id, preparado_nombre: quien.nombre, actualizado_at: iso })
-    .eq('group_id', groupId).is('preparado_at', null).is('anulado_at', null).is('retirado_at', null).is('sin_stock_at', null).select('group_id')
+    .eq('group_id', groupId).is('preparado_at', null).is('anulado_at', null).is('retirado_at', null).is('sin_stock_at', null).is('error_etiqueta_at', null).select('group_id')
   if ((data ?? []).length === 0) {
     const f = await leerFila(t.admin, groupId)
     return { error: f?.preparado_at ? `Ya lo marcó ${f.preparado_nombre ?? 'otra persona'} a las ${horaAR(f.preparado_at)}.` : YA_NO_ESTA }
@@ -272,7 +382,8 @@ export async function deshacerPreparado(groupId: string, quien: Quien, ahora: Da
 export async function marcarSinStock(groupId: string, motivo: string, quien: Quien, ahora: Date = new Date()): Promise<Resultado> {
   const nota = motivo.trim().slice(0, 300)
   if (!nota) return { error: 'Contanos en una línea qué pasó con el producto.' }
-  const t = await tomar(groupId, ahora)
+  // Vale también antes de generar la etiqueta: así no se libera la factura de algo que no está
+  const t = await tomar(groupId, ahora, true)
   if ('error' in t) return t
   const iso = ahora.toISOString()
   const { data } = await t.admin.from('despachos_preparacion')
@@ -281,7 +392,7 @@ export async function marcarSinStock(groupId: string, motivo: string, quien: Qui
   if ((data ?? []).length === 0) return { error: YA_NO_ESTA }
   const aviso = await crearTareaYAvisar(
     `Genesio no tiene el producto: ${t.fila.order_number}`,
-    `${quien.nombre} (Genesio) avisó que no puede preparar el pedido ${t.fila.order_number} (${t.fila.productos ?? 'sin detalle'}, tracking ${t.fila.tracking}).\n\nMotivo: ${nota}\n\nEl pedido salió de su lista «para preparar». Si consiguen el producto pueden tocar «Ya lo tengo» y vuelve solo.`,
+    `${quien.nombre} (Genesio) avisó que no puede preparar el pedido ${t.fila.order_number} (${t.fila.productos ?? 'sin detalle'}, ${t.fila.tracking ? `tracking ${t.fila.tracking}` : 'todavía sin etiqueta'}).\n\nMotivo: ${nota}\n\nEl pedido salió de su lista «para preparar». Si consiguen el producto pueden tocar «Ya lo tengo» y vuelve solo.`,
     'urgente',
   )
   if ('error' in aviso && aviso.error) {
@@ -313,5 +424,110 @@ export async function marcarAvisoVisto(groupId: string, quien: Quien, ahora: Dat
     .eq('group_id', groupId).eq('proveedor', PROVEEDOR_GENESIO).not('anulado_at', 'is', null).is('aviso_visto_at', null).select('group_id')
   if ((data ?? []).length === 0) return { error: YA_NO_ESTA }
   await evento(admin, groupId, 'aviso_visto', quien)
+  return { ok: true }
+}
+
+// --- Generar la etiqueta ---------------------------------------------------------
+
+const GENERANDO = 'La etiqueta se está generando. Va a aparecer en unos minutos: no la pidas de nuevo.'
+
+/**
+ * El operador pide la etiqueta de Andreani. Para GoMarket eso significa «paquete
+ * preparado» y libera la factura. Un candado evita dos pedidos a la vez, y ante
+ * una respuesta dudosa NO se repite el POST: se consulta qué pasó con el envío.
+ */
+export async function generarEtiqueta(groupId: string, quien: Quien, ahora: Date = new Date()): Promise<{ ok: true; aviso?: string } | { error: string }> {
+  const admin = createAdminClient()
+  let pedidos: PedidoLocal[]
+  try { pedidos = await getLocalesVivo(ahora) } catch { return { error: SIN_GOMARKET } }
+  const p = pedidos.find(x => x.groupId === groupId)
+  let f = await leerFila(admin, groupId)
+  if (f?.tracking && abierta(f)) return { error: 'Este pedido ya tiene etiqueta. Actualizá la lista.' }
+  if (!p || !veGenesio(p)) return { error: YA_NO_ESTA }
+  if (p.requiereAtencion) return { error: 'GOcelular está revisando este pedido: todavía no se puede generar la etiqueta.' }
+  const iso = ahora.toISOString()
+  // Quedó listo recién y la sincronización todavía no lo dio de alta
+  const reusable = Boolean(f?.anulado_at && !(f.preparado_at && !f.aviso_visto_at))
+  if (!f || reusable) {
+    await darDeAlta(admin, { groupId, orderNumber: p.orderNumber, productos: p.productos, listoAt: p.liberadoAt ?? p.estadoDesde }, Boolean(f), iso)
+    f = await leerFila(admin, groupId)
+  }
+  if (!f || !abierta(f)) return { error: YA_NO_ESTA }
+  if (f.sin_stock_at) return { error: 'Este pedido está avisado como sin stock. Primero tocá «Ya lo tengo».' }
+
+  const vencido = new Date(ahora.getTime() - MINUTOS_GENERANDO * 60_000).toISOString()
+  await admin.from(TABLA).update({ generando_at: null }).eq('group_id', groupId).is('tracking', null).lt('generando_at', vencido)
+  const candado = await admin.from(TABLA).update({ generando_at: iso, actualizado_at: iso })
+    .eq('group_id', groupId).is('tracking', null).is('generando_at', null).is('anulado_at', null).is('retirado_at', null).select('group_id')
+  if ((candado.data ?? []).length === 0) return { error: 'Otra persona ya está generando esta etiqueta. Esperá un momento y actualizá la lista.' }
+  const soltar = () => admin.from(TABLA).update({ generando_at: null, actualizado_at: iso }).eq('group_id', groupId).eq('generando_at', iso)
+
+  const r = await postEtiquetaLocal(groupId)
+  if (r.ok) {
+    const tracking = r.trackings[0]
+    await admin.from(TABLA)
+      .update({ tracking, etiqueta_cargada_at: iso, etiqueta_cargada_por: quien.id, generando_at: null, trabado_at: null, trabado_motivo: null, trabado_origen: null, actualizado_at: iso })
+      .eq('group_id', groupId).is('tracking', null)
+    await evento(admin, groupId, 'etiqueta_generada', quien, { tracking, nota: r.trackings.length > 1 ? `caja 2: ${r.trackings.slice(1).join(', ')}` : null })
+    revalidateTag(TAG_LOCALES)
+    const pdf = await bajarPdf(admin, groupId, tracking, iso)
+    return pdf ? { ok: true } : { ok: true, aviso: 'Etiqueta generada. El PDF todavía no está disponible: tocá «Imprimir etiqueta» en un minuto.' }
+  }
+
+  let que = clasificarPost(r)
+  let motivo = r.mensaje
+  // Sin respuesta clara, o «no generable» (puede ser que el envío ya exista): se pregunta por el envío
+  if (que === 'consultar' || r.code === 'no_generable') {
+    const g = await getEtiquetaLocal(groupId)
+    const estado = clasificarGet(g)
+    if (estado === 'creada' || estado === 'generando') return { ok: true, aviso: GENERANDO }   // el candado queda: lo completa la sincronización
+    if (estado === 'reintentar' && que === 'consultar') que = 'reintentar'
+    else { que = 'trabado'; if (!motivo && !g.ok) motivo = g.mensaje }
+  }
+  if (que === 'reintentar') { await soltar(); return { error: 'GOcelular no pudo generar la etiqueta en este momento. Probá de nuevo en un minuto.' } }
+  if (que === 'error') {
+    await soltar()
+    console.error(`[despacho] generar etiqueta de ${p.orderNumber}: ${r.status} ${r.code}`)
+    return { error: 'No pudimos generar la etiqueta. Avisanos.' }
+  }
+  await trabar(admin, f, motivo, 'generar', quien, iso)
+  return { error: `No se pudo generar la etiqueta: ${motivo || 'GOcelular la rechazó'}. Ya avisamos a GOcelular.` }
+}
+
+/** El operador avisa que generó la etiqueta por error: sale de «para preparar» y nos llega una tarea urgente. */
+export async function marcarErrorEtiqueta(groupId: string, motivo: string, quien: Quien, ahora: Date = new Date()): Promise<Resultado> {
+  const nota = motivo.trim().slice(0, 300)
+  if (!nota) return { error: 'Contanos en una línea qué pasó.' }
+  const t = await tomar(groupId, ahora)
+  if ('error' in t) return t
+  if (t.fila.preparado_at) return { error: 'Este pedido ya está marcado como preparado.' }
+  const iso = ahora.toISOString()
+  const { data } = await t.admin.from(TABLA)
+    .update({ error_etiqueta_at: iso, error_etiqueta_por: quien.id, error_etiqueta_motivo: nota, actualizado_at: iso })
+    .eq('group_id', groupId).is('error_etiqueta_at', null).is('preparado_at', null).is('anulado_at', null).is('retirado_at', null).select('group_id')
+  if ((data ?? []).length === 0) return { error: YA_NO_ESTA }
+  const aviso = await crearTareaYAvisar(
+    `Genesio generó una etiqueta por error: ${t.fila.order_number}`,
+    `${quien.nombre} (Genesio) avisó que generó por error la etiqueta del pedido ${t.fila.order_number} (${t.fila.productos ?? 'sin detalle'}, tracking ${t.fila.tracking}).\n\nMotivo: ${nota}\n\nAl generarse la etiqueta GoMarket dio el paquete por preparado y liberó la factura: hay que resolverlo con GoMarket (anular el envío o dejarlo como está).\n\nEl pedido salió de su lista «para preparar». Si la etiqueta era correcta pueden tocar «Era correcta, la preparo» y vuelve solo.`,
+    'urgente',
+  )
+  if ('error' in aviso && aviso.error) {
+    // Sin aviso nadie se entera: se deshace la marca para que lo vuelva a intentar
+    await t.admin.from(TABLA).update({ error_etiqueta_at: null, error_etiqueta_por: null, error_etiqueta_motivo: null, actualizado_at: iso })
+      .eq('group_id', groupId).eq('error_etiqueta_por', quien.id).is('anulado_at', null).is('retirado_at', null)
+    console.error(`[despacho] no se pudo crear la tarea de etiqueta por error de ${t.fila.order_number}: ${aviso.error}`)
+    return { error: 'No pudimos avisar a GOcelular. Probá de nuevo en un momento.' }
+  }
+  await evento(t.admin, groupId, 'etiqueta_error', quien, { tracking: t.fila.tracking, nota })
+  return { ok: true }
+}
+
+export async function revertirErrorEtiqueta(groupId: string, quien: Quien, ahora: Date = new Date()): Promise<Resultado> {
+  const admin = createAdminClient()
+  const { data } = await admin.from(TABLA)
+    .update({ error_etiqueta_at: null, error_etiqueta_por: null, error_etiqueta_motivo: null, actualizado_at: ahora.toISOString() })
+    .eq('group_id', groupId).eq('proveedor', PROVEEDOR_GENESIO).not('error_etiqueta_at', 'is', null).is('anulado_at', null).is('retirado_at', null).select('group_id')
+  if ((data ?? []).length === 0) return { error: YA_NO_ESTA }
+  await evento(admin, groupId, 'etiqueta_error_revertido', quien)
   return { ok: true }
 }

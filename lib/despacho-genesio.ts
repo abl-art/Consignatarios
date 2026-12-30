@@ -339,6 +339,9 @@ export function cambiosDeSincronizacion(pedidos: PedidoLocal[], filas: FilaPrepa
     else if (p.retirado) out.retirados.push({ groupId: f.group_id, retiradoAt: p.despachadoAt, sinMarcar: !f.preparado_at })
   }
 
+  // Sin fecha de arranque el portal no toma pedidos nuevos
+  if (desde === null) return out
+
   for (const p of pedidos) {
     const f = filaDe.get(p.groupId)
     const abierta = f && !f.anulado_at && !f.retirado_at ? f : null
@@ -353,7 +356,7 @@ export function cambiosDeSincronizacion(pedidos: PedidoLocal[], filas: FilaPrepa
         if (!p.requiereAtencion && abierta.trabado_at && abierta.trabado_origen === 'atencion') out.destrabar.push(p.groupId)
         if (abierta.generando_at && !generandoAhora(abierta, ahora)) out.revisarGenerando.push(p.groupId)
       }
-    } else if (esperaEnGenesio(p) && desde !== null && new Date(p.trackingAt ?? p.estadoDesde).getTime() >= desde) {
+    } else if (esperaEnGenesio(p) && new Date(p.trackingAt ?? p.estadoDesde).getTime() >= desde) {
       const importar = () => out.importar.push({ groupId: p.groupId, tracking: p.tracking, etiquetaAt: p.trackingAt })
       if (libre) { alta(); importar() }
       else if (abierta && (!abierta.tracking || (abierta.tracking === p.tracking && !abierta.etiqueta_path))) importar()
