@@ -2,11 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { DatosPortal, PedidoPortal, TableroDeposito } from '@/lib/despacho-genesio'
 
-const h = vi.hoisted(() => ({ llamadas: [] as unknown[][], respuesta: { ok: true } as { ok: true } | { error: string }, refrescos: 0 }))
+const h = vi.hoisted(() => ({ llamadas: [] as unknown[][], respuesta: { ok: true } as { ok: true; aviso?: string } | { error: string }, porPedido: {} as Record<string, { ok: true; aviso?: string } | { error: string }>, refrescos: 0 }))
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: () => { h.refrescos++ } }) }))
 vi.mock('@/lib/actions/despacho-portal', () => {
   const accion = (nombre: string) => async (...args: unknown[]) => { h.llamadas.push([nombre, ...args]); return h.respuesta }
-  return { accionPreparado: accion('preparado'), accionDeshacer: accion('deshacer'), accionSinStock: accion('sinStock'), accionYaLoTengo: accion('yaLoTengo'), accionAvisoVisto: accion('avisoVisto') }
+  return {
+    accionPreparado: accion('preparado'), accionDeshacer: accion('deshacer'), accionSinStock: accion('sinStock'), accionYaLoTengo: accion('yaLoTengo'), accionAvisoVisto: accion('avisoVisto'),
+    accionErrorEtiqueta: accion('errorEtiqueta'), accionEraCorrecta: accion('eraCorrecta'),
+    accionGenerar: async (id: string) => { h.llamadas.push(['generar', id]); return h.porPedido[id] ?? h.respuesta },
+  }
 })
 
 import PortalClient from '@/app/(despacho)/despacho/PortalClient'
@@ -17,21 +21,24 @@ function pedido(over: Partial<PedidoPortal> = {}): PedidoPortal {
     cliente: 'Ana Pérez', entrega: 'Domicilio', tracking: '360000000000001',
     etiquetaAt: '2026-12-28T12:30:00Z', impresa: false,
     preparadoAt: null, preparadoNombre: null, puedeDeshacer: false, sinStockMotivo: null, motivo: null, despachadoAt: null,
+    listoAt: '2026-12-27T06:00:00Z', conEtiqueta: true, faltaPdf: false, generando: false, trabadoMotivo: null, puedeReintentar: false, errorMotivo: null,
     ...over,
   }
 }
-const datos = (over: Partial<DatosPortal> = {}): DatosPortal => ({ paraPreparar: [], listos: [], sinStock: [], noEntregar: [], despachados: [], ...over })
+const datos = (over: Partial<DatosPortal> = {}): DatosPortal => ({ paraPreparar: [], listos: [], sinStock: [], noEntregar: [], despachados: [], trabados: [], porError: [], ...over })
+/** Pedido listo al que todavía no le generaron la etiqueta */
+const sinEtiqueta = (over: Partial<PedidoPortal> = {}) => pedido({ conEtiqueta: false, tracking: null, etiquetaAt: null, ...over })
 const tablero: TableroDeposito = {
   hoy: { dia: '2026-12-28', recibidos: 7, preparados: 4, pendientes: 3, anteriores: 2 },
   serie: [{ dia: '2026-12-24', recibidos: 5, preparados: 5 }, { dia: '2026-12-28', recibidos: 7, preparados: 4 }],
   enElDia: { semana: { total: 7, enElDia: 4, pct: 57 }, anterior: { total: 10, enElDia: 9, pct: 90 } },
-  retiradosSinMarcar: 1, sinStockMes: 2, medianaHorasSemana: 2.5,
+  retiradosSinMarcar: 1, sinStockMes: 2, medianaHorasSemana: 2.5, erroresMes: 3,
 }
 const mostrar = (d: DatosPortal | null, extra: { soloLectura?: boolean; error?: string | null } = {}) =>
   render(<PortalClient datos={d} tablero={tablero} error={extra.error ?? null} soloLectura={extra.soloLectura ?? false} ahoraISO="2026-12-28T15:00:00Z" />)
 const tarjeta = (n: string) => screen.getByText(n).closest('article')!
 
-beforeEach(() => { h.llamadas = []; h.respuesta = { ok: true }; h.refrescos = 0 })
+beforeEach(() => { h.llamadas = []; h.respuesta = { ok: true }; h.porPedido = {}; h.refrescos = 0 })
 afterEach(cleanup)
 
 describe('portal de Genesio: para preparar', () => {
@@ -180,5 +187,82 @@ describe('portal de Genesio: tablero', () => {
     expect(t).toMatch(/57\s*%/)
     expect(t).toMatch(/90\s*%/)
     expect(t).toMatch(/2,5 h/)
+  })
+})
+
+describe('portal de Genesio: generar la etiqueta', () => {
+  it('un pedido sin etiqueta ofrece generarla y «No lo tengo»; no imprimir ni marcar preparado', async () => {
+    mostrar(datos({ paraPreparar: [sinEtiqueta()] }))
+    const t = within(tarjeta('GM-1'))
+    expect(tarjeta('GM-1').textContent).toContain('listo desde 27/12')
+    expect(tarjeta('GM-1').textContent).toContain('sin etiqueta')
+    expect(t.queryByRole('link', { name: /Imprimir/ })).toBeNull()
+    expect(t.queryByRole('button', { name: 'Marcar como preparado' })).toBeNull()
+    expect(t.queryByRole('button', { name: 'La generé por error' })).toBeNull()
+    expect(t.getByRole('button', { name: 'No lo tengo' })).toBeTruthy()
+    fireEvent.click(t.getByRole('button', { name: 'Generar etiqueta' }))
+    await waitFor(() => expect(h.llamadas).toEqual([['generar', 'g1']]))
+    await waitFor(() => expect(h.refrescos).toBe(1))
+  })
+  it('muestra el motivo si GOcelular la rechaza, y el aviso si quedó generándose', async () => {
+    h.respuesta = { error: 'No se pudo generar la etiqueta: falta el peso. Ya avisamos a GOcelular.' }
+    mostrar(datos({ paraPreparar: [sinEtiqueta()] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generar etiqueta' }))
+    await waitFor(() => expect(tarjeta('GM-1').textContent).toContain('falta el peso'))
+    h.respuesta = { ok: true, aviso: 'La etiqueta se está generando.' }
+    fireEvent.click(screen.getByRole('button', { name: 'Generar etiqueta' }))
+    await waitFor(() => expect(tarjeta('GM-1').textContent).toContain('La etiqueta se está generando.'))
+  })
+  it('mientras otro la está generando el botón queda deshabilitado', () => {
+    mostrar(datos({ paraPreparar: [sinEtiqueta({ generando: true })] }))
+    expect((screen.getByRole('button', { name: 'Generando la etiqueta…' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+  it('la tanda pide confirmación, genera de a una, cuenta el avance y no se frena si una falla', async () => {
+    h.porPedido = { b: { error: 'No se pudo generar la etiqueta: falta el peso.' } }
+    mostrar(datos({ paraPreparar: [sinEtiqueta({ groupId: 'a', orderNumber: 'GM-A' }), sinEtiqueta({ groupId: 'b', orderNumber: 'GM-B' }), sinEtiqueta({ groupId: 'c', orderNumber: 'GM-C' }), pedido({ groupId: 'd', orderNumber: 'GM-D' })] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generar las 3 etiquetas' }))
+    expect(h.llamadas).toEqual([])   // todavía no generó nada
+    expect(screen.getByRole('alertdialog').textContent).toContain('se facturan')
+    fireEvent.click(screen.getByRole('button', { name: 'Sí, generarlas' }))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Listo: 2 de 3 etiquetas generadas.'))
+    expect(h.llamadas).toEqual([['generar', 'a'], ['generar', 'b'], ['generar', 'c']])
+    expect(screen.getByRole('status').textContent).toContain('1 no se pudo generar')
+    expect(tarjeta('GM-B').textContent).toContain('falta el peso')
+  })
+  it('cancelar la confirmación no genera nada', () => {
+    mostrar(datos({ paraPreparar: [sinEtiqueta({ groupId: 'a', orderNumber: 'GM-A' }), sinEtiqueta({ groupId: 'b', orderNumber: 'GM-B' })] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generar las 2 etiquetas' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancelar' }))
+    expect(h.llamadas).toEqual([])
+    expect(screen.getByRole('button', { name: 'Generar las 2 etiquetas' })).toBeTruthy()
+  })
+  it('«La generé por error» pide el motivo y avisa', async () => {
+    mostrar(datos({ paraPreparar: [pedido()] }))
+    fireEvent.click(screen.getByRole('button', { name: 'La generé por error' }))
+    expect((screen.getByRole('button', { name: 'Avisar a GOcelular' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(screen.getByPlaceholderText(/me equivoqué de pedido/), { target: { value: 'era otro' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Avisar a GOcelular' }))
+    await waitFor(() => expect(h.llamadas).toEqual([['errorEtiqueta', 'g1', 'era otro']]))
+  })
+  it('los trabados se ven con su motivo; solo los que se trabaron al generar se pueden reintentar', async () => {
+    mostrar(datos({ trabados: [
+      sinEtiqueta({ groupId: 'a', orderNumber: 'GM-A', trabadoMotivo: 'Falta el peso del producto.', puedeReintentar: false }),
+      sinEtiqueta({ groupId: 'b', orderNumber: 'GM-B', trabadoMotivo: 'no está en cola', puedeReintentar: true }),
+    ] }))
+    expect(screen.getByText('Trabados (2)')).toBeTruthy()
+    expect(tarjeta('GM-A').textContent).toContain('Falta el peso del producto.')
+    expect(within(tarjeta('GM-A')).queryByRole('button')).toBeNull()
+    fireEvent.click(within(tarjeta('GM-B')).getByRole('button', { name: 'Reintentar' }))
+    await waitFor(() => expect(h.llamadas).toEqual([['generar', 'b']]))
+  })
+  it('las avisadas por error se pueden recuperar con «Era correcta, la preparo»', async () => {
+    mostrar(datos({ porError: [pedido({ errorMotivo: 'era otro' })] }))
+    expect(tarjeta('GM-1').textContent).toContain('Avisaste: era otro')
+    fireEvent.click(screen.getByRole('button', { name: 'Era correcta, la preparo' }))
+    await waitFor(() => expect(h.llamadas).toEqual([['eraCorrecta', 'g1']]))
+  })
+  it('un admin mirando no puede generar ni avisar', () => {
+    mostrar(datos({ paraPreparar: [sinEtiqueta({ groupId: 'a', orderNumber: 'GM-A' }), sinEtiqueta({ groupId: 'b', orderNumber: 'GM-B' })], trabados: [sinEtiqueta({ groupId: 'c', orderNumber: 'GM-C', trabadoMotivo: 'x', puedeReintentar: true })] }), { soloLectura: true })
+    expect(screen.queryByRole('button', { name: /Generar|Reintentar/ })).toBeNull()
   })
 })

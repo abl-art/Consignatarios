@@ -1,18 +1,21 @@
 'use client'
 
-// Pantalla del operador de Genesio: qué preparar, con qué etiqueta, y el tilde
-// de «preparado». Pensada para no equivocarse: una tarjeta por pedido, botones
-// grandes, y «Preparado» recién después de imprimir la etiqueta.
-// Diseño: docs/superpowers/specs/2026-12-26-portal-genesio-design.md
+// Pantalla del operador de Genesio: qué preparar, generar e imprimir la etiqueta,
+// y el tilde de «preparado». Pensada para no equivocarse: una tarjeta por pedido,
+// botones grandes, y «Preparado» recién después de imprimir la etiqueta.
+// Diseño: docs/superpowers/specs/2026-12-26-portal-genesio-design.md y
+// 2026-12-29-genesio-genera-etiquetas-design.md
 
 import { useEffect, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import FiltroProducto from './FiltroProducto'
-import { accionAvisoVisto, accionDeshacer, accionPreparado, accionSinStock, accionYaLoTengo } from '@/lib/actions/despacho-portal'
+import {
+  accionAvisoVisto, accionDeshacer, accionEraCorrecta, accionErrorEtiqueta, accionGenerar, accionPreparado, accionSinStock, accionYaLoTengo,
+} from '@/lib/actions/despacho-portal'
 import { productosPortal, type DatosPortal, type MotivoAnulado, type PedidoPortal, type TableroDeposito } from '@/lib/despacho-genesio'
 
 type Pestana = 'preparar' | 'listos' | 'tablero'
-type Resultado = { ok: true } | { error: string }
+type Resultado = { ok: true; aviso?: string } | { error: string }
 
 const MOTIVO: Record<MotivoAnulado, string> = {
   cancelado: 'el pedido se canceló',
@@ -56,6 +59,10 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
   const [impresas, setImpresas] = useState<Set<string>>(new Set())
   const [confirmando, setConfirmando] = useState<string | null>(null)
   const [sinStock, setSinStock] = useState<{ id: string; motivo: string } | null>(null)
+  const [porError, setPorError] = useState<{ id: string; motivo: string } | null>(null)
+  const [avisos, setAvisos] = useState<Record<string, string>>({})
+  // Tanda de etiquetas: null = sin tanda; `total` 0 = pidiendo confirmación
+  const [tanda, setTanda] = useState<{ hechas: number; total: number; fallidas: number; corriendo: boolean } | null>(null)
   const [busqueda, setBusqueda] = useState('')
   const [producto, setProducto] = useState<string | null>(null)
 
@@ -73,13 +80,35 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
     try {
       const r = await accion()
       if ('error' in r) setErrores(e => ({ ...e, [id]: r.error }))
-      else { setConfirmando(null); setSinStock(null) }
+      else {
+        setConfirmando(null); setSinStock(null); setPorError(null)
+        if (r.aviso) setAvisos(a => ({ ...a, [id]: r.aviso! }))
+      }
     } catch {
       setErrores(e => ({ ...e, [id]: 'No se pudo guardar. Revisá la conexión y probá de nuevo.' }))
     } finally {
       setOcupado(null)
       iniciar(() => router.refresh())
     }
+  }
+
+  // Genera de a un pedido: uno que se traba no frena al resto y cada uno queda en un estado claro
+  async function generarTanda(ids: string[]) {
+    setTanda({ hechas: 0, total: ids.length, fallidas: 0, corriendo: true })
+    let fallidas = 0
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]
+      try {
+        const r = await accionGenerar(id)
+        if ('error' in r) { fallidas++; setErrores(e => ({ ...e, [id]: r.error })) }
+        else if (r.aviso) setAvisos(a => ({ ...a, [id]: r.aviso! }))
+      } catch {
+        fallidas++
+        setErrores(e => ({ ...e, [id]: 'No se pudo generar. Revisá la conexión y probá de nuevo.' }))
+      }
+      setTanda({ hechas: i + 1, total: ids.length, fallidas, corriendo: i + 1 < ids.length })
+    }
+    iniciar(() => router.refresh())
   }
 
   const tab = (id: Pestana, label: string) => (
@@ -96,8 +125,11 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
   const visibles = (d?.paraPreparar ?? []).filter(p => !elegido || elegido.grupos.includes(p.groupId))
   const coincide = (p: PedidoPortal) => {
     const q = busqueda.trim().toLowerCase()
-    return !q || p.orderNumber.toLowerCase().includes(q) || p.tracking.includes(q)
+    return !q || p.orderNumber.toLowerCase().includes(q) || (p.tracking ?? '').includes(q)
   }
+  const conEtiqueta = visibles.filter(p => p.conEtiqueta)
+  const porGenerar = visibles.filter(p => !p.conEtiqueta && !p.generando)
+  const enTanda = Boolean(tanda?.corriendo)
 
   return (
     <div>
@@ -160,15 +192,37 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                 {productos.length > 1 && (
                   <FiltroProducto productos={productos} total={d.paraPreparar.length} elegido={elegido} onElegir={setProducto} />
                 )}
-                <div className="flex items-center mb-3">
-                  <p className="text-xs text-gray-500">El más viejo arriba. Imprimí la etiqueta, pegala en el paquete y recién ahí marcá «Preparado».</p>
-                  {!soloLectura && visibles.length > 1 && (
-                    <a href={elegido ? `/api/despacho/etiquetas?sku=${encodeURIComponent(elegido.clave)}` : '/api/despacho/etiquetas'} onClick={() => setImpresas(prev => new Set([...Array.from(prev), ...visibles.map(p => p.groupId)]))}
-                      className="ml-auto shrink-0 px-3 py-2 text-sm font-medium rounded-lg border border-gray-300 text-gray-700 bg-white hover:bg-gray-50">
-                      {elegido ? `Descargar las ${visibles.length} etiquetas de este producto` : 'Descargar todas las etiquetas'}
+                <div className="flex flex-wrap items-center gap-2 mb-3">
+                  <p className="text-xs text-gray-500">El más viejo arriba. Generá la etiqueta cuando vayas a armar el paquete, pegala y recién ahí marcá «Preparado».</p>
+                  {!soloLectura && porGenerar.length > 1 && !tanda && (
+                    <button type="button" onClick={() => setTanda({ hechas: 0, total: 0, fallidas: 0, corriendo: false })}
+                      className="ml-auto shrink-0 px-3 py-2 text-sm font-medium rounded-lg border border-magenta-600 text-magenta-700 bg-white hover:bg-magenta-50">
+                      {elegido ? `Generar las ${porGenerar.length} etiquetas de este producto` : `Generar las ${porGenerar.length} etiquetas`}
+                    </button>
+                  )}
+                  {!soloLectura && conEtiqueta.length > 1 && (
+                    <a href={elegido ? `/api/despacho/etiquetas?sku=${encodeURIComponent(elegido.clave)}` : '/api/despacho/etiquetas'} onClick={() => setImpresas(prev => new Set([...Array.from(prev), ...conEtiqueta.map(p => p.groupId)]))}
+                      className={`${porGenerar.length > 1 && !tanda ? '' : 'ml-auto '}shrink-0 px-3 py-2 text-sm font-medium rounded-lg border border-gray-300 text-gray-700 bg-white hover:bg-gray-50`}>
+                      {elegido ? `Descargar las ${conEtiqueta.length} etiquetas de este producto` : 'Descargar todas las etiquetas'}
                     </a>
                   )}
                 </div>
+                {!soloLectura && tanda && tanda.total === 0 && (
+                  <div role="alertdialog" aria-label="Confirmar la tanda" className="mb-3 flex flex-wrap items-center gap-2 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                    <p className="flex-1 min-w-[14rem] text-sm text-amber-900">Vas a generar <b>{porGenerar.length} etiquetas</b>. Generalas solo si vas a armar esos paquetes ahora: al generarlas los pedidos se facturan.</p>
+                    <button type="button" onClick={() => generarTanda(porGenerar.map(p => p.groupId))} className="px-4 py-2 text-sm font-semibold rounded-lg bg-magenta-600 text-white hover:bg-magenta-700">Sí, generarlas</button>
+                    <button type="button" onClick={() => setTanda(null)} className="px-3 py-2 text-sm text-gray-500 hover:text-gray-700">Cancelar</button>
+                  </div>
+                )}
+                {tanda && tanda.total > 0 && (
+                  <div role="status" className="mb-3 flex flex-wrap items-center gap-2 bg-white border border-gray-200 rounded-xl px-4 py-3 text-sm text-gray-800">
+                    <span className="flex-1">
+                      {tanda.corriendo ? `Generando etiquetas: ${tanda.hechas} de ${tanda.total}…` : `Listo: ${tanda.hechas - tanda.fallidas} de ${tanda.total} etiquetas generadas.`}
+                      {tanda.fallidas > 0 && <span className="text-red-700"> {tanda.fallidas} no se {tanda.fallidas === 1 ? 'pudo' : 'pudieron'} generar: mirá el motivo en cada pedido.</span>}
+                    </span>
+                    {!tanda.corriendo && <button type="button" onClick={() => setTanda(null)} className="px-3 py-1.5 text-sm text-gray-500 hover:text-gray-700">Cerrar</button>}
+                  </div>
+                )}
                 <div className="space-y-3">
                   {visibles.map(p => {
                     const impresa = p.impresa || impresas.has(p.groupId)
@@ -178,15 +232,28 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                         <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
                           <div className="w-32 shrink-0">
                             <p className="text-base font-semibold text-gray-900">{p.orderNumber}</p>
-                            <p className="text-xs text-gray-500">etiqueta de {cuando(p.etiquetaAt, ahoraISO)}</p>
+                            <p className="text-xs text-gray-500">{p.conEtiqueta && p.etiquetaAt ? `etiqueta de ${cuando(p.etiquetaAt, ahoraISO)}` : `listo desde ${cuando(p.listoAt, ahoraISO)}`}</p>
                           </div>
                           <div className="flex-1 min-w-[14rem]">
                             <Productos p={p} />
-                            <p className="mt-1 text-xs text-gray-500">{p.cliente} · {p.entrega} · <span className="font-mono">{p.tracking}</span></p>
+                            <p className="mt-1 text-xs text-gray-500">{p.cliente} · {p.entrega} · {p.tracking ? <span className="font-mono">{p.tracking}</span> : 'sin etiqueta'}</p>
                           </div>
                         </div>
 
-                        {!soloLectura && (
+                        {!soloLectura && !p.conEtiqueta && (
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <button type="button" disabled={trabajando || p.generando || enTanda} onClick={() => ejecutar(p.groupId, () => accionGenerar(p.groupId))}
+                              className="px-4 py-2.5 text-sm font-medium rounded-lg border border-magenta-600 bg-magenta-600 text-white hover:bg-magenta-700 disabled:bg-gray-200 disabled:border-gray-200 disabled:text-gray-400">
+                              {trabajando || p.generando ? 'Generando la etiqueta…' : 'Generar etiqueta'}
+                            </button>
+                            {sinStock?.id !== p.groupId && (
+                              <button type="button" onClick={() => setSinStock({ id: p.groupId, motivo: '' })} className="ml-auto px-3 py-2.5 text-sm text-gray-500 underline hover:text-gray-700">No lo tengo</button>
+                            )}
+                          </div>
+                        )}
+                        {!soloLectura && !p.conEtiqueta && !avisos[p.groupId] && sinStock?.id !== p.groupId && <p className="mt-2 text-xs text-gray-500">Falta generar la etiqueta. Generala cuando vayas a armar el paquete.</p>}
+
+                        {!soloLectura && p.conEtiqueta && (
                           <div className="mt-3 flex flex-wrap items-center gap-2">
                             <a href={`/api/despacho/etiqueta/${p.groupId}`} target="_blank" rel="noopener noreferrer"
                               onClick={() => setImpresas(s => new Set(s).add(p.groupId))}
@@ -212,6 +279,20 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                             {sinStock?.id !== p.groupId && (
                               <button type="button" onClick={() => setSinStock({ id: p.groupId, motivo: '' })} className="ml-auto px-3 py-2.5 text-sm text-gray-500 underline hover:text-gray-700">No lo tengo</button>
                             )}
+                            {porError?.id !== p.groupId && (
+                              <button type="button" onClick={() => setPorError({ id: p.groupId, motivo: '' })} className="px-3 py-2.5 text-sm text-gray-500 underline hover:text-gray-700">La generé por error</button>
+                            )}
+                          </div>
+                        )}
+
+                        {!soloLectura && porError?.id === p.groupId && (
+                          <div className="mt-3 flex flex-wrap items-center gap-2 bg-red-50 border border-red-200 rounded-lg p-3">
+                            <input type="text" autoFocus maxLength={300} value={porError.motivo} placeholder="Qué pasó: me equivoqué de pedido, no era para hoy…"
+                              onChange={e => setPorError({ id: p.groupId, motivo: e.target.value })}
+                              className="flex-1 min-w-[14rem] px-3 py-2 text-sm border border-gray-300 rounded-lg" />
+                            <button type="button" disabled={trabajando || !porError.motivo.trim()} onClick={() => ejecutar(p.groupId, () => accionErrorEtiqueta(p.groupId, porError.motivo))}
+                              className="px-4 py-2 text-sm font-medium rounded-lg bg-red-700 text-white hover:bg-red-800 disabled:opacity-50">Avisar a GOcelular</button>
+                            <button type="button" onClick={() => setPorError(null)} className="px-3 py-2 text-sm text-gray-500 hover:text-gray-700">Cancelar</button>
                           </div>
                         )}
 
@@ -225,7 +306,9 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                             <button type="button" onClick={() => setSinStock(null)} className="px-3 py-2 text-sm text-gray-500 hover:text-gray-700">Cancelar</button>
                           </div>
                         )}
-                        {!soloLectura && impresa && confirmando !== p.groupId && <p className="mt-2 text-xs text-amber-800">Etiqueta impresa. Cuando el paquete esté listo, marcalo como preparado.</p>}
+                        {avisos[p.groupId] && <p className="mt-2 text-sm text-blue-800">{avisos[p.groupId]}</p>}
+                        {!soloLectura && p.conEtiqueta && p.faltaPdf && <p className="mt-2 text-xs text-gray-500">La etiqueta ya está generada; si el PDF no abre, probá de nuevo en un minuto.</p>}
+                        {!soloLectura && p.conEtiqueta && impresa && confirmando !== p.groupId && <p className="mt-2 text-xs text-amber-800">Etiqueta impresa. Cuando el paquete esté listo, marcalo como preparado.</p>}
                         {confirmando === p.groupId && <p className="mt-2 text-sm text-gray-700">Este pedido lleva <b>{p.unidades} productos</b>. ¿Están todos en el paquete?</p>}
                         {errores[p.groupId] && <p className="mt-2 text-sm text-red-700">{errores[p.groupId]}</p>}
                       </article>
@@ -233,6 +316,53 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                   })}
                 </div>
               </>
+            )}
+
+            {d.trabados.length > 0 && (
+              <section className="mt-6">
+                <h2 className="text-sm font-semibold text-gray-700 mb-1">Trabados ({d.trabados.length})</h2>
+                <p className="text-xs text-gray-500 mb-2">Todavía no se les puede generar la etiqueta. Ya avisamos a GOcelular: no hace falta que hagas nada.</p>
+                <div className="space-y-3">
+                  {d.trabados.map(p => (
+                    <article key={p.groupId} className="bg-gray-50 border border-gray-300 rounded-xl p-4 flex flex-wrap items-center gap-x-6 gap-y-2">
+                      <p className="w-32 shrink-0 text-base font-semibold text-gray-900">{p.orderNumber}</p>
+                      <div className="flex-1 min-w-[14rem]">
+                        <Productos p={p} />
+                        <p className="mt-1 text-xs text-gray-700">Motivo: {p.trabadoMotivo}</p>
+                      </div>
+                      {!soloLectura && p.puedeReintentar && (
+                        <button type="button" disabled={ocupado === p.groupId || enTanda} onClick={() => ejecutar(p.groupId, () => accionGenerar(p.groupId))}
+                          className="px-4 py-2 text-sm font-medium rounded-lg border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-50">{ocupado === p.groupId ? 'Generando…' : 'Reintentar'}</button>
+                      )}
+                      {avisos[p.groupId] && <p className="w-full text-sm text-blue-800">{avisos[p.groupId]}</p>}
+                      {errores[p.groupId] && <p className="w-full text-sm text-red-700">{errores[p.groupId]}</p>}
+                    </article>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {d.porError.length > 0 && (
+              <section className="mt-6">
+                <h2 className="text-sm font-semibold text-gray-700 mb-1">Etiquetas avisadas por error ({d.porError.length})</h2>
+                <p className="text-xs text-gray-500 mb-2">No las prepares: GOcelular las está revisando.</p>
+                <div className="space-y-3">
+                  {d.porError.map(p => (
+                    <article key={p.groupId} className="bg-red-50 border border-red-200 rounded-xl p-4 flex flex-wrap items-center gap-x-6 gap-y-2">
+                      <p className="w-32 shrink-0 text-base font-semibold text-gray-900">{p.orderNumber}</p>
+                      <div className="flex-1 min-w-[14rem]">
+                        <Productos p={p} />
+                        <p className="mt-1 text-xs text-red-800">Avisaste: {p.errorMotivo || 'sin detalle'} · <span className="font-mono">{p.tracking}</span></p>
+                      </div>
+                      {!soloLectura && (
+                        <button type="button" disabled={ocupado === p.groupId} onClick={() => ejecutar(p.groupId, () => accionEraCorrecta(p.groupId))}
+                          className="px-4 py-2 text-sm font-medium rounded-lg border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-50">Era correcta, la preparo</button>
+                      )}
+                      {errores[p.groupId] && <p className="w-full text-sm text-red-700">{errores[p.groupId]}</p>}
+                    </article>
+                  ))}
+                </div>
+              </section>
             )}
 
             {d.sinStock.length > 0 && (
@@ -287,7 +417,7 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                   <div key={p.groupId} className="px-4 py-2 flex flex-wrap items-center gap-x-6 gap-y-1 text-sm">
                     <span className="w-32 shrink-0 font-medium text-gray-800">{p.orderNumber}</span>
                     <span className="flex-1 min-w-[14rem] text-gray-600">{p.items.map(i => `${i.cantidad}× ${i.titulo}`).join(' · ')}</span>
-                    <span className="text-xs text-gray-500">{p.despachadoAt ? `retirado ${cuando(p.despachadoAt, ahoraISO)}` : ''}{p.preparadoAt ? '' : ' · sin marcar'} · <span className="font-mono">{p.tracking}</span></span>
+                    <span className="text-xs text-gray-500">{p.despachadoAt ? `retirado ${cuando(p.despachadoAt, ahoraISO)}` : ''}{p.preparadoAt ? '' : ' · sin marcar'} · <span className="font-mono">{p.tracking ?? 'sin etiqueta'}</span></span>
                   </div>
                 ))}
               </div>
@@ -317,7 +447,7 @@ function Tablero({ t }: { t: TableroDeposito }) {
   const sube = t.enElDia.semana.pct !== null && t.enElDia.anterior.pct !== null ? t.enElDia.semana.pct - t.enElDia.anterior.pct : null
   return (
     <div className="space-y-4">
-      <p className="text-xs text-gray-500">Números de todo el depósito. Un pedido cuenta para el día hábil en que su etiqueta quedó disponible (después de las 18 hs, para el día siguiente).</p>
+      <p className="text-xs text-gray-500">Números de todo el depósito. Un pedido cuenta para el día hábil en que quedó listo para preparar (después de las 18 hs, para el día siguiente).</p>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Dato titulo="Recibidos hoy" valor={String(t.hoy.recibidos)} nota={`día ${diaMes(t.hoy.dia)}`} />
         <Dato titulo="Preparados hoy" valor={String(t.hoy.preparados)} nota="tildados hoy, de cualquier día" color="text-green-700" />
@@ -359,10 +489,11 @@ function Tablero({ t }: { t: TableroDeposito }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <Dato titulo="Tiempo de etiqueta a preparado" valor={t.medianaHorasSemana === null ? '—' : `${numero(t.medianaHorasSemana)} h`} nota="mediana de la semana, en horas hábiles (lun a vie, 8 a 18)" />
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <Dato titulo="Tiempo de listo a preparado" valor={t.medianaHorasSemana === null ? '—' : `${numero(t.medianaHorasSemana)} h`} nota="mediana de la semana, en horas hábiles (lun a vie, 8 a 18)" />
         <Dato titulo="Retirados sin marcar" valor={String(t.retiradosSinMarcar)} nota="Andreani se los llevó sin el tilde · últimos 30 días" />
         <Dato titulo="Avisos de «no lo tengo»" valor={String(t.sinStockMes)} nota="este mes" />
+        <Dato titulo="Etiquetas por error" valor={String(t.erroresMes)} nota="este mes" />
       </div>
     </div>
   )
