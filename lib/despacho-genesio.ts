@@ -1,13 +1,19 @@
 // Portal de despachos para Genesio: lógica pura (sin red ni Supabase).
 // Diseño: docs/superpowers/specs/2026-12-26-portal-genesio-design.md
 // Parte de los pedidos que arma lib/despachos-locales.ts y de las filas de
-// `despachos_preparacion` (una por pedido con etiqueta disponible).
+// `despachos_preparacion`: una por pedido desde que queda listo para preparar.
+// La etiqueta la genera el operador desde el portal (o se importa si se generó
+// por fuera). Diseño: docs/superpowers/specs/2026-12-29-genesio-genera-etiquetas-design.md
 
 import type { PedidoLocal } from '@/lib/despachos-locales'
 
 export const PROVEEDOR_GENESIO = 'genesio'
 export const MINUTOS_DESHACER = 30
 export const DIAS_DESPACHADOS = 30
+/** Margen para que la réplica de GoMarket refleje una etiqueta recién generada */
+export const MINUTOS_GRACIA = 15
+/** Cuánto vale el candado mientras se le pide la etiqueta a GOcelular */
+export const MINUTOS_GENERANDO = 10
 
 const MS_HORA = 3_600_000
 const MS_DIA = 24 * MS_HORA
@@ -20,9 +26,15 @@ export type MotivoAnulado = 'cancelado' | 'arrepentimiento' | 'etiqueta_regenera
 /** Fila de `despachos_preparacion` */
 export interface FilaPreparacion {
   group_id: string; proveedor: string; order_number: string
-  /** Tracking de la etiqueta cargada: si el pedido cambia de tracking, esta etiqueta ya no vale */
-  tracking: string; productos: string | null
-  etiqueta_path: string | null; etiqueta_cargada_at: string; etiqueta_impresa_at: string | null
+  /** Tracking de la etiqueta (null = todavía sin etiqueta): si el pedido cambia de tracking, esta etiqueta ya no vale */
+  tracking: string | null; productos: string | null
+  etiqueta_path: string | null; etiqueta_cargada_at: string | null; etiqueta_impresa_at: string | null
+  /** Cuándo quedó listo para preparar (cumplió la espera). En filas viejas, la carga de la etiqueta. */
+  listo_at?: string | null
+  /** Candado mientras se pide la etiqueta */
+  generando_at?: string | null
+  trabado_at?: string | null; trabado_motivo?: string | null; trabado_origen?: 'atencion' | 'generar' | null
+  error_etiqueta_at?: string | null; error_etiqueta_motivo?: string | null
   preparado_at: string | null; preparado_por: string | null; preparado_nombre: string | null
   sin_stock_at: string | null; sin_stock_motivo: string | null
   anulado_at: string | null; anulado_motivo: MotivoAnulado | null; aviso_visto_at: string | null
@@ -36,8 +48,19 @@ export interface PedidoPortal {
   groupId: string; orderNumber: string
   items: { titulo: string; sku: string | null; cantidad: number }[]
   unidades: number
-  cliente: string; entrega: string; tracking: string
-  etiquetaAt: string; impresa: boolean
+  cliente: string; entrega: string; tracking: string | null
+  etiquetaAt: string | null; impresa: boolean
+  /** Cuándo quedó listo para preparar */
+  listoAt: string
+  conEtiqueta: boolean
+  /** Tiene seguimiento pero el PDF todavía no se pudo guardar */
+  faltaPdf: boolean
+  /** Otro operador (o él mismo) está pidiendo la etiqueta */
+  generando: boolean
+  /** Por qué no se puede generar la etiqueta (bloque Trabados) */
+  trabadoMotivo: string | null; puedeReintentar: boolean
+  /** El operador avisó que la etiqueta se generó por error */
+  errorMotivo: string | null
   preparadoAt: string | null; preparadoNombre: string | null; puedeDeshacer: boolean
   sinStockMotivo: string | null
   /** Por qué no hay que entregarlo (solo en el bloque NO ENTREGAR) */
@@ -48,6 +71,7 @@ export interface PedidoPortal {
 export interface DatosPortal {
   paraPreparar: PedidoPortal[]; listos: PedidoPortal[]; sinStock: PedidoPortal[]
   noEntregar: PedidoPortal[]; despachados: PedidoPortal[]
+  trabados: PedidoPortal[]; porError: PedidoPortal[]
 }
 
 // --- Calendario hábil -------------------------------------------------------
@@ -118,6 +142,56 @@ function esperaEnGenesio(p: PedidoLocal): p is PedidoLocal & { tracking: string 
   return p.origen === 'gomarket' && p.deposito === 'genesio' && !p.conflictoDeposito && p.estado === 'preparado' && !p.retirado && Boolean(p.tracking)
 }
 
+/** ¿Es un pedido que Genesio tiene que ver sin etiqueta? Íntegramente suyo y con la espera cumplida. */
+export function veGenesio(p: PedidoLocal): boolean {
+  return p.origen === 'gomarket' && p.deposito === 'genesio' && !p.conflictoDeposito && p.estado === 'a_preparar'
+}
+
+/** Cuándo quedó listo para preparar. */
+export const listoDe = (f: FilaPreparacion): string => f.listo_at ?? f.etiqueta_cargada_at ?? `${f.corte}T12:00:00Z`
+
+/** La etiqueta se generó hace un momento: la réplica todavía puede mostrar el pedido sin seguimiento. */
+export function enGracia(f: FilaPreparacion, ahoraMs: number): boolean {
+  return Boolean(f.tracking && f.etiqueta_cargada_at) && ahoraMs - new Date(f.etiqueta_cargada_at!).getTime() <= MINUTOS_GRACIA * 60_000
+}
+
+/** El candado de «generando» sigue vigente. */
+export function generandoAhora(f: FilaPreparacion, ahoraMs: number): boolean {
+  return Boolean(f.generando_at) && ahoraMs - new Date(f.generando_at!).getTime() <= MINUTOS_GENERANDO * 60_000
+}
+
+/** La fila tiene etiqueta y el pedido sigue esperando en Genesio con esa misma etiqueta. */
+export function etiquetaVigente(f: FilaPreparacion, p: PedidoLocal | undefined, ahoraMs: number): boolean {
+  if (!f.tracking || !p) return false
+  if (esperaEnGenesio(p)) return p.tracking === f.tracking
+  return veGenesio(p) && enGracia(f, ahoraMs)
+}
+
+/** La fila todavía no tiene etiqueta y el pedido sigue listo para preparar en Genesio. */
+export function esperaEtiqueta(f: FilaPreparacion, p: PedidoLocal | undefined): boolean {
+  return !f.tracking && Boolean(p && veGenesio(p))
+}
+
+// --- Respuestas de GOcelular al generar (contrato de Pedro, 29/12/2026) -------
+
+type FalloLocal = { ok: false; status: number; code: string; mensaje: string }
+
+/** Qué hacer cuando el POST no devolvió 200. `consultar` = no repetirlo: preguntar por el GET. */
+export function clasificarPost(r: FalloLocal): 'trabado' | 'reintentar' | 'consultar' | 'error' {
+  if (r.status === 409) return 'trabado'
+  if (r.status === 503) return /requires_attention|cancel/i.test(r.mensaje) ? 'trabado' : 'reintentar'
+  if (r.status === 500 || r.code === 'sin_respuesta' || r.code === 'respuesta_invalida') return 'consultar'
+  return 'error'
+}
+
+/** Qué pasó con el envío según el GET, después de un POST sin respuesta clara. */
+export function clasificarGet(r: { ok: true } | FalloLocal): 'creada' | 'generando' | 'reintentar' | 'trabado' {
+  if (r.ok || r.code === 'etiquetas_separadas') return 'creada'
+  if (r.code === 'sin_etiqueta') return /grupo queued, orden (paid_on_hold|fulfilling)/i.test(r.mensaje) ? 'reintentar' : 'trabado'
+  if (r.code === 'not_found') return 'trabado'
+  return 'generando'
+}
+
 /**
  * Pedidos a los que les corresponde una etiqueta en el portal: íntegramente de
  * Genesio, con etiqueta generada desde la fecha de arranque y sin retirar.
@@ -176,7 +250,12 @@ function aPortal(f: FilaPreparacion, p: PedidoLocal | undefined, quienId: string
     items: items.length > 0 ? items : [{ titulo: f.productos ?? '—', sku: null, cantidad: 1 }],
     unidades: items.reduce((a, i) => a + i.cantidad, 0) || 1,
     cliente: p?.cliente ?? '—', entrega: p?.entrega ?? '—', tracking: f.tracking,
-    etiquetaAt: f.etiqueta_cargada_at, impresa: Boolean(f.etiqueta_impresa_at),
+    etiquetaAt: f.tracking ? f.etiqueta_cargada_at : null, impresa: Boolean(f.etiqueta_impresa_at),
+    listoAt: listoDe(f), conEtiqueta: Boolean(f.tracking), faltaPdf: Boolean(f.tracking) && !f.etiqueta_path,
+    generando: !f.tracking && generandoAhora(f, ahora),
+    trabadoMotivo: f.tracking ? null : p?.requiereAtencion ?? (f.trabado_at ? f.trabado_motivo ?? 'sin motivo informado' : null),
+    puedeReintentar: !f.tracking && Boolean(f.trabado_at) && !p?.requiereAtencion,
+    errorMotivo: f.error_etiqueta_at ? f.error_etiqueta_motivo ?? '' : null,
     preparadoAt: f.preparado_at, preparadoNombre: f.preparado_nombre,
     puedeDeshacer: Boolean(f.preparado_at) && f.preparado_por === quienId
       && ahora - new Date(f.preparado_at!).getTime() <= MINUTOS_DESHACER * 60_000,
@@ -190,7 +269,7 @@ function aPortal(f: FilaPreparacion, p: PedidoLocal | undefined, quienId: string
 export function armarPortal(pedidos: PedidoLocal[], filas: FilaPreparacion[], quienId: string, ahoraISO: string): DatosPortal {
   const porGrupo = new Map(pedidos.map(p => [p.groupId, p]))
   const ahora = new Date(ahoraISO).getTime()
-  const out: DatosPortal = { paraPreparar: [], listos: [], sinStock: [], noEntregar: [], despachados: [] }
+  const out: DatosPortal = { paraPreparar: [], listos: [], sinStock: [], noEntregar: [], despachados: [], trabados: [], porError: [] }
 
   for (const f of filas) {
     if (f.proveedor !== PROVEEDOR_GENESIO) continue
@@ -206,15 +285,17 @@ export function armarPortal(pedidos: PedidoLocal[], filas: FilaPreparacion[], qu
       continue
     }
     // Dejó de ser válido y la sincronización todavía no lo anuló: no se muestra
-    if (!p || !esperaEnGenesio(p) || p.tracking !== f.tracking || !f.etiqueta_path) continue
+    if (!etiquetaVigente(f, p, ahora) && !esperaEtiqueta(f, p)) continue
     const item = aPortal(f, p, quienId, ahora)
     if (f.sin_stock_at) out.sinStock.push(item)
+    else if (item.trabadoMotivo !== null) out.trabados.push(item)
+    else if (f.error_etiqueta_at) out.porError.push(item)
     else if (f.preparado_at) out.listos.push(item)
     else out.paraPreparar.push(item)
   }
 
-  const porEtiqueta = (a: PedidoPortal, b: PedidoPortal) => a.etiquetaAt.localeCompare(b.etiquetaAt)
-  out.paraPreparar.sort(porEtiqueta); out.sinStock.sort(porEtiqueta); out.noEntregar.sort(porEtiqueta)
+  const porListo = (a: PedidoPortal, b: PedidoPortal) => a.listoAt.localeCompare(b.listoAt)
+  out.paraPreparar.sort(porListo); out.sinStock.sort(porListo); out.noEntregar.sort(porListo); out.trabados.sort(porListo); out.porError.sort(porListo)
   out.listos.sort((a, b) => (b.preparadoAt ?? '').localeCompare(a.preparadoAt ?? ''))
   out.despachados.sort((a, b) => (b.despachadoAt ?? '').localeCompare(a.despachadoAt ?? ''))
   return out
@@ -225,23 +306,58 @@ export function armarPortal(pedidos: PedidoLocal[], filas: FilaPreparacion[], qu
 export interface CambiosSync {
   anular: { groupId: string; motivo: MotivoAnulado; estabaTildado: boolean }[]
   retirados: { groupId: string; retiradoAt: string | null; sinMarcar: boolean }[]
+  /** Pedidos que quedaron listos (o etiquetados por fuera) y todavía no tienen fila */
+  altas: { groupId: string; orderNumber: string; productos: string; listoAt: string }[]
+  /** Etiquetas que ya existen en GoMarket y hay que bajar al portal */
+  importar: { groupId: string; tracking: string; etiquetaAt: string | null }[]
+  /** GoMarket los dejó en «requiere atención»: avisar una vez */
+  trabar: { groupId: string; motivo: string }[]
+  destrabar: string[]
+  /** Candados de «generando» colgados: hay que preguntarle a GOcelular qué pasó */
+  revisarGenerando: string[]
 }
 
-/** Qué filas abiertas hay que anular o cerrar según lo que dice hoy GoMarket. */
-export function cambiosDeSincronizacion(pedidos: PedidoLocal[], filas: FilaPreparacion[]): CambiosSync {
+/** Qué hay que escribir en el portal según lo que dice hoy GoMarket. `desdeISO` = arranque del portal. */
+export function cambiosDeSincronizacion(pedidos: PedidoLocal[], filas: FilaPreparacion[], ahoraISO: string, desdeISO: string | null): CambiosSync {
   const porGrupo = new Map(pedidos.map(p => [p.groupId, p]))
-  const out: CambiosSync = { anular: [], retirados: [] }
+  const filaDe = new Map(filas.map(f => [f.group_id, f]))
+  const ahora = new Date(ahoraISO).getTime()
+  const desde = desdeISO ? new Date(desdeISO).getTime() : null
+  const out: CambiosSync = { anular: [], retirados: [], altas: [], importar: [], trabar: [], destrabar: [], revisarGenerando: [] }
+
   for (const f of filas) {
     if (f.anulado_at || f.retirado_at) continue
     const p = porGrupo.get(f.group_id)
     if (!p) continue   // la réplica no lo trajo: no se decide nada a ciegas
+    const cambioEtiqueta = Boolean(f.tracking) && p.tracking !== f.tracking && !(p.estado === 'a_preparar' && enGracia(f, ahora))
     const motivo: MotivoAnulado | null =
       p.estado === 'cancelado' ? 'cancelado'
       : p.estado === 'no_listo' ? 'arrepentimiento'
-      : p.tracking !== f.tracking ? 'etiqueta_regenerada'
+      : cambioEtiqueta ? 'etiqueta_regenerada'
       : null
     if (motivo) out.anular.push({ groupId: f.group_id, motivo, estabaTildado: Boolean(f.preparado_at) })
     else if (p.retirado) out.retirados.push({ groupId: f.group_id, retiradoAt: p.despachadoAt, sinMarcar: !f.preparado_at })
+  }
+
+  for (const p of pedidos) {
+    const f = filaDe.get(p.groupId)
+    const abierta = f && !f.anulado_at && !f.retirado_at ? f : null
+    // Sin fila, o con una anulada que ya no tiene un NO ENTREGAR pendiente de confirmar
+    const libre = !f || Boolean(f.anulado_at && !(f.preparado_at && !f.aviso_visto_at))
+    const alta = () => out.altas.push({ groupId: p.groupId, orderNumber: p.orderNumber, productos: p.productos, listoAt: p.liberadoAt ?? p.trackingAt ?? p.estadoDesde })
+
+    if (veGenesio(p)) {
+      if (libre) { alta(); if (p.requiereAtencion) out.trabar.push({ groupId: p.groupId, motivo: p.requiereAtencion }) }
+      else if (abierta && !abierta.tracking) {
+        if (p.requiereAtencion && !abierta.trabado_at) out.trabar.push({ groupId: p.groupId, motivo: p.requiereAtencion })
+        if (!p.requiereAtencion && abierta.trabado_at && abierta.trabado_origen === 'atencion') out.destrabar.push(p.groupId)
+        if (abierta.generando_at && !generandoAhora(abierta, ahora)) out.revisarGenerando.push(p.groupId)
+      }
+    } else if (esperaEnGenesio(p) && desde !== null && new Date(p.trackingAt ?? p.estadoDesde).getTime() >= desde) {
+      const importar = () => out.importar.push({ groupId: p.groupId, tracking: p.tracking, etiquetaAt: p.trackingAt })
+      if (libre) { alta(); importar() }
+      else if (abierta && (!abierta.tracking || (abierta.tracking === p.tracking && !abierta.etiqueta_path))) importar()
+    }
   }
   return out
 }
@@ -255,8 +371,10 @@ export interface TableroDeposito {
   enElDia: { semana: ResumenEnElDia; anterior: ResumenEnElDia }
   retiradosSinMarcar: number
   sinStockMes: number
-  /** Mediana de horas hábiles entre la etiqueta disponible y el tilde, esta semana. Dato, sin semáforo. */
+  /** Mediana de horas hábiles entre que el pedido quedó listo y el tilde, esta semana. Dato, sin semáforo. */
   medianaHorasSemana: number | null
+  /** Etiquetas que el operador avisó como generadas por error, este mes */
+  erroresMes: number
 }
 
 /** Indicadores del depósito, atados al día hábil de trabajo (`corte`) de cada pedido. */
@@ -264,7 +382,8 @@ export function tableroDeposito(filas: FilaPreparacion[], ahoraISO: string): Tab
   const vivas = filas.filter(f => !f.anulado_at)
   const dia = diaHabilDe(ahoraISO)
   const ahora = new Date(ahoraISO).getTime()
-  const pendiente = (f: FilaPreparacion) => !f.preparado_at && !f.retirado_at && !f.sin_stock_at
+  // Lo trabado y lo avisado por error no depende del depósito: no cuenta como pendiente suyo
+  const pendiente = (f: FilaPreparacion) => !f.preparado_at && !f.retirado_at && !f.sin_stock_at && !f.trabado_at && !f.error_etiqueta_at
 
   const deHoy = vivas.filter(f => f.corte === dia)
   const lunes = lunesDe(dia)
@@ -276,7 +395,7 @@ export function tableroDeposito(filas: FilaPreparacion[], ahoraISO: string): Tab
 
   const horas = vivas
     .filter(f => f.preparado_at && fechaAR(f.preparado_at) >= lunes)
-    .map(f => horasHabilesEntre(f.etiqueta_cargada_at, f.preparado_at!))
+    .map(f => horasHabilesEntre(listoDe(f), f.preparado_at!))
     .sort((a, b) => a - b)
   const mediana = horas.length === 0 ? null
     : horas.length % 2 ? horas[(horas.length - 1) / 2]
@@ -300,6 +419,7 @@ export function tableroDeposito(filas: FilaPreparacion[], ahoraISO: string): Tab
     retiradosSinMarcar: vivas.filter(f => f.retirado_sin_marcar && f.retirado_at && ahora - new Date(f.retirado_at).getTime() <= DIAS_DESPACHADOS * MS_DIA).length,
     sinStockMes: filas.filter(f => f.sin_stock_at && fechaAR(f.sin_stock_at).startsWith(mes)).length,
     medianaHorasSemana: mediana,
+    erroresMes: filas.filter(f => f.error_etiqueta_at && fechaAR(f.error_etiqueta_at).startsWith(mes)).length,
   }
 }
 
