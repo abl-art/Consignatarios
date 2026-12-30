@@ -86,7 +86,7 @@ export async function leerTildesGenesio(admin: Admin = createAdminClient()): Pro
   const tildes: TildeGenesio[] = []
   for (let desde = 0; ; desde += PAGINA) {
     const { data, error } = await admin.from('despachos_preparacion')
-      .select('group_id, tracking, etiqueta_cargada_at, etiqueta_impresa_at, preparado_at, preparado_nombre, sin_stock_at, sin_stock_motivo, anulado_at, aviso_visto_at')
+      .select('group_id, tracking, etiqueta_cargada_at, etiqueta_impresa_at, preparado_at, preparado_nombre, sin_stock_at, sin_stock_motivo, anulado_at, aviso_visto_at, trabado_at, trabado_motivo, error_etiqueta_at')
       .order('group_id').range(desde, desde + PAGINA - 1)
     if (error) return { tildes: [], hay: false, desde: null }
     const filas = (data ?? []) as TildeGenesio[]
