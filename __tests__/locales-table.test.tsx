@@ -40,15 +40,15 @@ describe('LocalesTable', () => {
     ], new Set(['GEN-1']), new Map(), AHORA), [fila('2'), fila('3', { preparado_at: '2026-12-23T15:00:00Z', preparado_nombre: 'Lucas' }), fila('4')], DESDE)
     render(<LocalesTable pedidos={ps} error={null} ahoraISO={AHORA} />)
     expect(numeros()).toEqual(['GM-SUBIR'])
-    // Ya tiene etiqueta: se ve el tracking y un aviso amarillo de que falta mandársela a Genesio
+    // Ya tiene etiqueta (generada por fuera): se ve el tracking y un aviso amarillo mientras el portal la toma
     expect(screen.getByRole('link', { name: '360001' })).toBeTruthy()
-    const aviso = screen.getByText('Pendiente de enviar a Genesio')
+    const aviso = screen.getByText('Entrando al portal')
     expect(aviso.className).toContain('amber')
     expect(aviso.parentElement!.textContent).toContain('Etiqueta generada el 23/12')
     expect(screen.queryByText('Sin etiqueta')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /En preparación 1/ }))
     expect(numeros()).toEqual(['GM-PUBLI'])
-    expect(screen.getByText(/En preparación · publicada el 23\/12 · todavía no la bajaron/)).toBeTruthy()
+    expect(screen.getByText(/En preparación · etiqueta del 23\/12 · todavía no la bajaron/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Preparado 1/ }))
     expect(numeros()).toEqual(['GM-TILDE'])
     expect(screen.getByText(/Preparado por Genesio · Lucas · 23\/12/)).toBeTruthy()
@@ -92,7 +92,7 @@ describe('LocalesTable', () => {
     mostrar()
     // Lo que todavía no tiene etiqueta lo dice, para distinguirlo de lo pendiente de enviar
     expect(screen.getAllByText('Sin etiqueta')).toHaveLength(3)
-    expect(screen.queryByText('Pendiente de enviar a Genesio')).toBeNull()
+    expect(screen.queryByText('Entrando al portal')).toBeNull()
     expect(numeros().sort()).toEqual(['GM-GEN', 'GM-GO', 'GM-MIX'])
     expect(screen.getByRole('button', { name: /A preparar 3/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /Preparado 1/ })).toBeTruthy()

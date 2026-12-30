@@ -26,7 +26,11 @@ export const LABEL_ESTADO: Record<EstadoLocal, string> = {
 }
 export const ESTADOS_VISIBLES: EstadoVisible[] = ['a_preparar', 'en_preparacion', 'preparado', 'despachado']
 
-export interface ItemLocalRaw { sku: string | null; titulo: string; cantidad: number }
+/** `dosCajas`: el producto se despacha en dos bultos (aire split con la segunda caja cargada en GoMarket) */
+export interface ItemLocalRaw { sku: string | null; titulo: string; cantidad: number; dosCajas?: boolean }
+
+// Solo una función pura: lib/despacho-genesio importa de acá únicamente tipos, no hay ciclo en ejecución
+import { horasHabilesEntre } from '@/lib/despacho-genesio'
 
 export type OrigenLocal = 'gomarket' | 'gocelular'
 export const LABEL_ORIGEN: Record<OrigenLocal, string> = { gomarket: 'GoMarket', gocelular: 'GOcelular' }
@@ -42,6 +46,8 @@ export interface PedidoLocalRaw {
   /** Fin de la espera de 15 hs por arrepentimiento (GoMarket) */
   holdUntil?: string | null
   tracking: string | null
+  /** Envío en dos cajas: el seguimiento de cada una, la caja 1 primero (la 1 es `tracking`) */
+  trackingsCajas?: string[] | null
   sentAt: string | null; acceptedAt: string | null; admittedAt: string | null; deliveredAt: string | null
   statusChangedAt: string | null
   /** Arrepentimiento del cliente: pedido y, si se resolvió, levantado */
@@ -63,7 +69,7 @@ export interface NotaCompra {
   items?: { productoCodigo?: string; proveedorNombre?: string }[]
 }
 
-export interface ItemLocal { sku: string | null; titulo: string; cantidad: number; deposito: 'go' | 'genesio' }
+export interface ItemLocal { sku: string | null; titulo: string; cantidad: number; deposito: 'go' | 'genesio'; dosCajas?: boolean }
 
 export interface PedidoLocal {
   groupId: string; orderNumber: string
@@ -73,8 +79,10 @@ export interface PedidoLocal {
   /** Tilde del operador de Genesio en su portal (null si no lo marcó) */
   preparadoGenesioAt: string | null; preparadoGenesioPor: string | null
   etapa: EtapaLocal
-  /** Genesio: la etiqueta ya se generó en GoMarket y falta publicarla en su portal */
-  faltaSubirEtiqueta: boolean
+  /** Genesio: no se pudo generar la etiqueta desde su portal (el motivo que devolvió GoMarket) */
+  trabadoGenesio: string | null
+  /** Genesio avisó que generó la etiqueta por error */
+  etiquetaPorError: boolean
   /** Genesio: cuándo se publicó la etiqueta en su portal y cuándo la bajó un operador */
   etiquetaPortalAt: string | null; etiquetaImpresaAt: string | null
   /** Genesio avisó que no tiene el producto (su motivo) */
@@ -94,6 +102,8 @@ export interface PedidoLocal {
   cliente: string; entrega: 'Domicilio' | 'Sucursal' | '—'
   items: ItemLocal[]; productos: string
   pagadoAt: string; liberadoAt: string | null
+  /** Bultos del envío (2 en un aire split) y el seguimiento de la segunda caja, si ya tiene etiqueta */
+  cajas: number; trackingCaja2: string | null
   tracking: string | null; trackingAt: string | null; despachadoAt: string | null; entregadoAt: string | null; canceladoAt: string | null
   estadoDesde: string; diasEnEstado: number
   /** Primer corte diario en que salió «a preparar» (YYYY-MM-DD); viene del historial */
@@ -214,7 +224,7 @@ function armar(
     conflictoDeposito: !celular && !fijado && r.items.some(i => conflicto.has(norm(i.sku))),
     preparadoGenesioAt: null, preparadoGenesioPor: null,
     etapa: estado === 'a_preparar' ? 'a_preparar' : estado !== 'preparado' ? 'oculto' : !retirado ? 'preparado' : r.groupStatus === 'delivered' || r.deliveredAt ? 'entregado' : 'despachado',
-    faltaSubirEtiqueta: false, etiquetaPortalAt: null, etiquetaImpresaAt: null, sinStockMotivo: null, noEntregar: false, despachadoSinTildar: false,
+    trabadoGenesio: null, etiquetaPorError: false, etiquetaPortalAt: null, etiquetaImpresaAt: null, sinStockMotivo: null, noEntregar: false, despachadoSinTildar: false,
     requiereAtencion: estado === 'a_preparar' && r.orderStatus === 'requires_attention' ? r.attentionReason?.trim() || 'sin motivo informado' : null,
     estado, retirado, entregado: retirado && (r.groupStatus === 'delivered' || Boolean(r.deliveredAt)), origen,
     cliente: r.clienteNombre ?? '—',
@@ -222,6 +232,9 @@ function armar(
     items,
     productos: items.map(i => `${i.cantidad}× ${i.titulo}${i.sku ? ` (${i.sku})` : ''}`).join(' · '),
     pagadoAt: r.paidAt, liberadoAt,
+    // Con etiqueta manda el envío real (uno anterior a cargar la segunda caja salió con una sola); sin etiqueta, el producto
+    cajas: (r.tracking ? (r.trackingsCajas?.length ?? 0) > 1 : items.some(i => i.dosCajas)) ? 2 : 1,
+    trackingCaja2: r.tracking ? r.trackingsCajas?.find(t => t !== r.tracking) ?? null : null,
     tracking: r.tracking, trackingAt, despachadoAt,
     entregadoAt: r.deliveredAt,
     canceladoAt: estado === 'cancelado' ? r.statusChangedAt : null,
@@ -249,37 +262,46 @@ export interface TildeGenesio {
   group_id: string; preparado_at: string | null; preparado_nombre: string | null
   tracking?: string | null; etiqueta_cargada_at?: string | null; etiqueta_impresa_at?: string | null
   sin_stock_at?: string | null; sin_stock_motivo?: string | null; anulado_at?: string | null; aviso_visto_at?: string | null
+  trabado_at?: string | null; trabado_motivo?: string | null; error_etiqueta_at?: string | null
 }
 
 /**
  * Suma a cada pedido lo que pasó en el portal de Genesio. Con `desdeISO` (el
- * arranque del portal) además calcula la etapa de lo de Genesio: sin la
- * etiqueta publicada sigue «a preparar», publicada pasa a «en preparación» y
- * con el tilde del operador a «preparado». Lo que tiene etiqueta anterior al
- * arranque no pasó por el portal y queda como antes.
+ * arranque del portal) además calcula la etapa de lo de Genesio: sin etiqueta
+ * sigue «a preparar» (el operador la genera desde su portal), con etiqueta pasa
+ * a «en preparación» y con el tilde del operador a «preparado». Lo que tiene
+ * etiqueta anterior al arranque no pasó por el portal y queda como antes.
  */
 export function conPreparacion(pedidos: PedidoLocal[], filas: TildeGenesio[], desdeISO: string | null = null): PedidoLocal[] {
   const por = new Map(filas.map(f => [f.group_id, f]))
   const desde = desdeISO ? new Date(desdeISO).getTime() : null
   return pedidos.map(p => {
     const f = por.get(p.groupId)
-    // Vale la fila sin anular y de la etiqueta actual (si la fila trae tracking)
-    const vigente = f && !f.anulado_at && (f.tracking == null || f.tracking === p.tracking) ? f : null
+    // Vale la fila sin anular y de la etiqueta actual (si la lectura trae el tracking de la fila)
+    const vigente = f && !f.anulado_at && (f.tracking === undefined || (f.tracking ?? null) === p.tracking) ? f : null
     const out: PedidoLocal = {
       ...p,
       preparadoGenesioAt: vigente?.preparado_at ?? null,
       preparadoGenesioPor: vigente?.preparado_at ? vigente.preparado_nombre : null,
       noEntregar: Boolean(f?.anulado_at && f.preparado_at && !f.aviso_visto_at),
     }
-    const delPortal = desde !== null && p.origen === 'gomarket' && p.deposito === 'genesio' && p.estado === 'preparado'
-      && p.trackingAt !== null && new Date(p.trackingAt).getTime() >= desde
-    if (!delPortal) return out
-    out.etiquetaPortalAt = vigente?.etiqueta_cargada_at ?? null
-    out.etiquetaImpresaAt = vigente?.etiqueta_impresa_at ?? null
-    out.sinStockMotivo = vigente?.sin_stock_at ? vigente.sin_stock_motivo ?? 'sin motivo' : null
+    if (desde === null || p.origen !== 'gomarket' || p.deposito !== 'genesio') return out
+    const sinStock = vigente?.sin_stock_at ? vigente.sin_stock_motivo ?? 'sin motivo' : null
+    if (p.estado === 'a_preparar') {
+      // Todavía sin etiqueta: lo que pasó en el portal antes de generarla
+      out.sinStockMotivo = sinStock
+      out.trabadoGenesio = vigente?.trabado_at && !p.requiereAtencion ? vigente.trabado_motivo ?? 'sin motivo informado' : null
+      return out
+    }
+    if (p.estado !== 'preparado' || p.trackingAt === null || new Date(p.trackingAt).getTime() < desde) return out
+    // Con la etiqueta en GoMarket y todavía sin entrar al portal (la sincronización la importa) no hay fila vigente
+    const conEtiqueta = vigente?.tracking ? vigente : null
+    out.etiquetaPortalAt = conEtiqueta?.etiqueta_cargada_at ?? null
+    out.etiquetaImpresaAt = conEtiqueta?.etiqueta_impresa_at ?? null
+    out.sinStockMotivo = sinStock
+    out.etiquetaPorError = Boolean(conEtiqueta?.error_etiqueta_at)
     if (p.retirado) { out.despachadoSinTildar = !vigente?.preparado_at; return out }
-    out.faltaSubirEtiqueta = !vigente
-    out.etapa = !vigente ? 'a_preparar' : vigente.preparado_at ? 'preparado' : 'en_preparacion'
+    out.etapa = !conEtiqueta ? 'a_preparar' : conEtiqueta.preparado_at ? 'preparado' : 'en_preparacion'
     return out
   })
 }
@@ -342,8 +364,10 @@ export interface CorteArmado {
   genesio: BloqueDeposito
   /** Pedidos únicos a preparar (un mixto cuenta una vez) */
   aPreparar: number
-  /** De Genesio, con la etiqueta ya generada en GoMarket y el PDF todavía sin subir al portal */
-  porSubir: PedidoLocal[]
+  /** De Genesio, que no se pueden etiquetar: «requiere atención» en GoMarket o rechazados al generar */
+  genesioTrabados: PedidoLocal[]
+  /** De Genesio, listos hace más de dos días hábiles y todavía sin preparar */
+  genesioAtrasados: number
   conteo: Record<string, number>
 }
 
@@ -353,14 +377,23 @@ function bloque(pedidos: PedidoLocal[], d: 'go' | 'genesio', fecha: string): Blo
   return { anteriores: aPreparar.filter(anterior), delDia: aPreparar.filter(p => !anterior(p)) }
 }
 
+/** Horas hábiles (lun a vie, 8 a 18) a partir de las que un pedido de Genesio sin preparar cuenta como atrasado: dos días */
+export const HORAS_ATRASO_GENESIO = 20
+
 /** Reparte lo que hay que preparar en los bloques de la tarea del día `fecha` (YYYY-MM-DD). */
 export function armarCorte(pedidos: PedidoLocal[], fecha: string): CorteArmado {
   const go = bloque(pedidos, 'go', fecha)
   const genesio = bloque(pedidos, 'genesio', fecha)
+  // El corte corre a las 0 hs de Argentina de `fecha`
+  const alCorte = `${fecha}T03:00:00Z`
+  const deGenesio = pedidos.filter(p => p.origen === 'gomarket' && p.deposito === 'genesio')
+  const trabado = (p: PedidoLocal) => p.estado === 'a_preparar' && Boolean(p.requiereAtencion || p.trabadoGenesio)
   return {
     fecha, go, genesio,
     aPreparar: pedidos.filter(p => p.estado === 'a_preparar').length,
-    porSubir: pedidos.filter(p => p.etapa === 'a_preparar' && p.faltaSubirEtiqueta),
+    genesioTrabados: deGenesio.filter(trabado),
+    genesioAtrasados: deGenesio.filter(p => (p.etapa === 'a_preparar' || p.etapa === 'en_preparacion') && !trabado(p) && !p.sinStockMotivo && !p.etiquetaPorError
+      && horasHabilesEntre(p.liberadoAt ?? p.pagadoAt, alCorte) > HORAS_ATRASO_GENESIO).length,
     conteo: {
       go_anteriores: go.anteriores.length, go_del_dia: go.delDia.length,
       genesio_anteriores: genesio.anteriores.length, genesio_del_dia: genesio.delDia.length,
@@ -379,44 +412,50 @@ function tabla(encabezado: string[], filas: string[][]): string[] {
 }
 
 /**
- * Tarea del Backlog de Operaciones con lo que hay que preparar hoy, y nada
- * más. Texto plano con tablas « | » (las entiende partirDetalle y salen igual
- * en el mail). null si no hay nada a preparar: ese día no se molesta a Yami.
+ * Tarea del Backlog de Operaciones con lo que Yami tiene que hacer hoy: preparar
+ * lo del depósito de Go y mirar lo de Genesio que no fluye solo (Genesio genera
+ * sus etiquetas desde su portal). Texto plano con tablas « | » (las entiende
+ * partirDetalle y salen igual en el mail). null si no hay nada: ese día no se la molesta.
  */
 export function tareaDespachos(c: CorteArmado): { titulo: string; detalle: string; prioridad: 'durante_dia' } | null {
-  if (c.aPreparar === 0 && c.porSubir.length === 0) return null
-  // Un pedido que GoMarket dejó en «Requiere atención» no se puede etiquetar hasta resolverlo allá
-  const productos = (p: PedidoLocal) => p.requiereAtencion
-    ? `${p.productos} — TRABADO, requiere atención en GoMarket: ${(p.requiereAtencion.match(/^.*?\.(?=\s|$)/)?.[0] ?? p.requiereAtencion).slice(0, 140)}`
-    : p.productos
   const cuantos = (b: BloqueDeposito) => b.anteriores.length + b.delDia.length
-
-  const seccion = (nombre: string, b: BloqueDeposito, nota: string) => [
-    `DEPÓSITO ${nombre} — ${cuantos(b)} a preparar${nota}`,
-    '',
-    `Pendientes de fechas anteriores (${b.anteriores.length})`,
-    ...tabla(['Pedido', 'Origen', 'Pagado', 'Días', 'Productos', 'Cliente', 'Entrega'],
-      b.anteriores.map(p => [p.orderNumber, LABEL_ORIGEN[p.origen], diaMes(p.pagadoAt), String(p.diasEnEstado), productos(p), p.cliente, p.entrega])),
-    '',
-    `Preparación del día (${b.delDia.length})`,
-    ...tabla(['Pedido', 'Origen', 'Pagado', 'Productos', 'Cliente', 'Entrega'],
-      b.delDia.map(p => [p.orderNumber, LABEL_ORIGEN[p.origen], diaMes(p.pagadoAt), productos(p), p.cliente, p.entrega])),
-    '',
-  ]
+  const trabados = c.genesioTrabados.length
+  if (cuantos(c.go) === 0 && trabados === 0 && c.genesioAtrasados === 0) return null
+  // Un pedido que GoMarket dejó en «Requiere atención» no se puede etiquetar hasta resolverlo allá
+  const corto = (motivo: string) => (motivo.match(/^.*?\.(?=\s|$)/)?.[0] ?? motivo).slice(0, 140)
+  const productos = (p: PedidoLocal) => p.requiereAtencion ? `${p.productos} — TRABADO, requiere atención en GoMarket: ${corto(p.requiereAtencion)}` : p.productos
+  const s = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`
 
   const [, mes, dia] = c.fecha.split('-')
+  const deGenesio = [trabados > 0 ? s(trabados, 'trabado', 'trabados') : '', c.genesioAtrasados > 0 ? s(c.genesioAtrasados, 'atrasado', 'atrasados') : ''].filter(Boolean).join(', ')
   return {
-    titulo: `Despachos locales del ${dia}/${mes}: ${c.aPreparar} a preparar (Go ${cuantos(c.go)} · Genesio ${cuantos(c.genesio)})${c.porSubir.length ? ` · ${c.porSubir.length} etiqueta${c.porSubir.length === 1 ? '' : 's'} por subir a Genesio` : ''}`,
+    titulo: `Despachos locales del ${dia}/${mes}: ${cuantos(c.go)} a preparar en Go${deGenesio ? ` · Genesio: ${deGenesio}` : ''}`,
     prioridad: 'durante_dia',
     detalle: [
-      'Descartá los mails de despachos de días anteriores: todos los pedidos a preparar están en este.',
+      'Descartá los mails de despachos de días anteriores: todo lo pendiente está en este.',
       '',
-      ...seccion('GO', c.go, ''),
-      ...seccion('GENESIO', c.genesio, ' (generá la etiqueta y subila en Etiquetas de Genesio)'),
-      ...(c.porSubir.length === 0 ? [] : [
-        `ETIQUETAS GENERADAS QUE FALTA SUBIR A GENESIO — ${c.porSubir.length} (subí el PDF en Etiquetas de Genesio)`,
-        ...tabla(['Pedido', 'Tracking', 'Etiqueta del', 'Productos'], c.porSubir.map(p => [p.orderNumber, p.tracking ?? '—', p.trackingAt ? diaMes(p.trackingAt) : '—', p.productos])),
-      ]),
+      `DEPÓSITO GO — ${cuantos(c.go)} a preparar`,
+      '',
+      `Pendientes de fechas anteriores (${c.go.anteriores.length})`,
+      ...tabla(['Pedido', 'Origen', 'Pagado', 'Días', 'Productos', 'Cliente', 'Entrega'],
+        c.go.anteriores.map(p => [p.orderNumber, LABEL_ORIGEN[p.origen], diaMes(p.pagadoAt), String(p.diasEnEstado), productos(p), p.cliente, p.entrega])),
+      '',
+      `Preparación del día (${c.go.delDia.length})`,
+      ...tabla(['Pedido', 'Origen', 'Pagado', 'Productos', 'Cliente', 'Entrega'],
+        c.go.delDia.map(p => [p.orderNumber, LABEL_ORIGEN[p.origen], diaMes(p.pagadoAt), productos(p), p.cliente, p.entrega])),
+      ...(deGenesio ? [
+        '',
+        'GENESIO — PARA MIRAR (Genesio genera sus etiquetas desde su portal: acá va solo lo que no está fluyendo)',
+        ...(trabados === 0 ? [] : [
+          '',
+          `Trabados, no se les puede generar la etiqueta (${trabados}): hay que resolverlos en el admin de GoMarket`,
+          ...tabla(['Pedido', 'Pagado', 'Productos', 'Motivo'], c.genesioTrabados.map(p => [p.orderNumber, diaMes(p.pagadoAt), p.productos, corto(p.requiereAtencion ?? p.trabadoGenesio ?? '')])),
+        ]),
+        ...(c.genesioAtrasados === 0 ? [] : [
+          '',
+          `Atrasados: ${s(c.genesioAtrasados, 'pedido listo', 'pedidos listos')} hace más de dos días hábiles sin preparar. El detalle está en Warehouses locales, depósito Genesio.`,
+        ]),
+      ] : []),
     ].join('\n').trim(),
   }
 }

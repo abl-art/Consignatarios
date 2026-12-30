@@ -322,13 +322,27 @@ describe('etapas del pedido en Warehouses locales', () => {
     expect(ver(raw()).etapa).toBe('a_preparar')
     expect(ver(conEtiqueta(), [], new Set()).etapa).toBe('preparado')
   })
-  it('el de Genesio con etiqueta generada y sin subir sigue a preparar, marcado', () => {
+  it('el de Genesio con etiqueta generada por fuera sigue a preparar hasta que el portal la toma', () => {
     const p = ver(conEtiqueta())
-    expect([p.etapa, p.faltaSubirEtiqueta]).toEqual(['a_preparar', true])
+    expect([p.etapa, p.tracking]).toEqual(['a_preparar', '360001'])
+    // La fila ya existe (el pedido quedó listo) pero todavía sin etiqueta: igual
+    expect(ver(conEtiqueta(), [filaPortal({ tracking: null, etiqueta_cargada_at: null })]).etapa).toBe('a_preparar')
+  })
+  it('sin etiqueta: se ve si Genesio avisó que no lo tiene o si se trabó al generarla', () => {
+    const fila = (over: Record<string, unknown>) => filaPortal({ tracking: null, etiqueta_cargada_at: null, ...over })
+    const sinStock = ver(raw(), [fila({ sin_stock_at: '2026-12-23T14:00:00Z', sin_stock_motivo: 'no llegó' })])
+    expect([sinStock.etapa, sinStock.sinStockMotivo]).toEqual(['a_preparar', 'no llegó'])
+    const trabado = ver(raw(), [fila({ trabado_at: '2026-12-23T14:00:00Z', trabado_motivo: 'falta el peso' })])
+    expect([trabado.etapa, trabado.trabadoGenesio]).toEqual(['a_preparar', 'falta el peso'])
+    expect(ver(raw()).trabadoGenesio).toBeNull()
+  })
+  it('una etiqueta avisada por error queda marcada', () => {
+    expect(ver(conEtiqueta(), [filaPortal({ error_etiqueta_at: '2026-12-23T14:00:00Z' })]).etiquetaPorError).toBe(true)
+    expect(ver(conEtiqueta(), [filaPortal()]).etiquetaPorError).toBe(false)
   })
   it('con la etiqueta publicada en el portal pasa a en preparación, y se sabe si la bajaron', () => {
     const p = ver(conEtiqueta(), [filaPortal({ etiqueta_impresa_at: '2026-12-23T14:00:00Z' })])
-    expect([p.etapa, p.faltaSubirEtiqueta, p.etiquetaPortalAt, p.etiquetaImpresaAt]).toEqual(['en_preparacion', false, '2026-12-23T13:00:00Z', '2026-12-23T14:00:00Z'])
+    expect([p.etapa, p.etiquetaPortalAt, p.etiquetaImpresaAt]).toEqual(['en_preparacion', '2026-12-23T13:00:00Z', '2026-12-23T14:00:00Z'])
   })
   it('con el tilde del operador pasa a preparado', () => {
     const p = ver(conEtiqueta(), [filaPortal({ preparado_at: '2026-12-23T15:00:00Z', preparado_nombre: 'Lucas' })])
@@ -336,11 +350,11 @@ describe('etapas del pedido en Warehouses locales', () => {
   })
   it('una etiqueta publicada para un tracking viejo no cuenta: hay que subir la nueva', () => {
     const p = ver(conEtiqueta(), [filaPortal({ tracking: '359999', preparado_at: '2026-12-23T15:00:00Z' })])
-    expect([p.etapa, p.faltaSubirEtiqueta, p.preparadoGenesioAt]).toEqual(['a_preparar', true, null])
+    expect([p.etapa, p.preparadoGenesioAt]).toEqual(['a_preparar', null])
   })
   it('lo de Genesio con etiqueta anterior al arranque del portal queda como preparado, igual que antes', () => {
     const p = ver(conEtiqueta({ acceptedAt: '2026-12-21T12:00:00Z' }))
-    expect([p.etapa, p.faltaSubirEtiqueta]).toEqual(['preparado', false])
+    expect(p.etapa).toBe('preparado')
   })
   it('cuando Andreani lo ingresa pasa a despachado; si nadie lo tildó, lo dice', () => {
     const retirado = conEtiqueta({ groupStatus: 'in_transit', admittedAt: '2026-12-24T10:00:00Z' })

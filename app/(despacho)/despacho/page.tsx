@@ -4,6 +4,8 @@ import { leerPortal, leerTablero } from '@/lib/actions/despacho-genesio'
 import PortalClient from './PortalClient'
 
 export const dynamic = 'force-dynamic'
+// Las acciones del portal corren en esta función: generar una etiqueta espera a GOcelular y a Andreani
+export const maxDuration = 60
 
 export default async function DespachoPage() {
   const sesion = await sesionDespacho()

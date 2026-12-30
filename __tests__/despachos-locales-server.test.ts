@@ -136,7 +136,7 @@ describe('lecturas', () => {
     h.rows = [preparado()]
     expect((await getLocales()).pedidos[0].etapa).toBe('preparado')   // sin arranque cargado: como antes
     h.tablas.flujo_config.push({ key: 'despacho_genesio_desde', value: '2026-12-22T03:00:00Z' })
-    expect((await getLocales()).pedidos[0]).toMatchObject({ etapa: 'a_preparar', faltaSubirEtiqueta: true })
+    expect((await getLocales()).pedidos[0]).toMatchObject({ etapa: 'a_preparar', tracking: '360001' })
     h.tablas.despachos_preparacion = [{ group_id: 'g1', tracking: '360001', etiqueta_cargada_at: '2026-12-23T13:00:00Z', preparado_at: null, preparado_nombre: null, anulado_at: null }]
     expect((await getLocales()).pedidos[0].etapa).toBe('en_preparacion')
   })
@@ -207,15 +207,18 @@ describe('lecturas', () => {
 })
 
 describe('ejecutarCorte', () => {
+  // Sin nota de Genesio el pedido de prueba es del depósito de Go: lo de Genesio no va a la lista diaria
+  beforeEach(() => { h.tablas.flujo_config = [] })
+
   it('crea la tarea del día, guarda el corte y registra cada pedido con su primer corte', async () => {
     const r = await ejecutarCorte({ ahora: DIA1 })
     expect(r).toMatchObject({ fecha: '2026-12-24', aPreparar: 1, tareaCreada: true, yaExistia: false, tareaId: 'tarea-1', simulado: false })
     expect(h.tareas).toHaveLength(1)
     expect(h.tareas[0].prioridad).toBe('durante_dia')
-    expect(h.tareas[0].titulo).toBe('Despachos locales del 24/12: 1 a preparar (Go 0 · Genesio 1)')
+    expect(h.tareas[0].titulo).toBe('Despachos locales del 24/12: 1 a preparar en Go')
     expect(h.tablas.despachos_locales_cortes[0]).toMatchObject({ fecha: '2026-12-24', tarea_id: 'tarea-1', mail_error: null })
-    expect(fila('g1')).toMatchObject({ order_number: 'GM-1', deposito: 'genesio', estado: 'a_preparar', primer_corte: '2026-12-24', cliente: 'Ana Pérez', entrega: 'Domicilio' })
-    expect(fila('g1').items).toEqual([{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1, deposito: 'genesio' }])
+    expect(fila('g1')).toMatchObject({ order_number: 'GM-1', deposito: 'go', estado: 'a_preparar', primer_corte: '2026-12-24', cliente: 'Ana Pérez', entrega: 'Domicilio' })
+    expect(fila('g1').items).toEqual([{ sku: 'GEN-1', titulo: 'Ventilador', cantidad: 1, deposito: 'go' }])
   })
   it('si corre dos veces el mismo día no duplica la tarea', async () => {
     await ejecutarCorte({ ahora: DIA1 })
@@ -236,11 +239,18 @@ describe('ejecutarCorte', () => {
     expect(lunes).toMatchObject({ tareaCreada: true, cerradas: 1 })
     expect(h.tareas).toHaveLength(2)
   })
-  it('la tarea avisa de las etiquetas de Genesio generadas que falta subir (usa el arranque del portal)', async () => {
-    h.tablas.flujo_config.push({ key: 'despacho_genesio_desde', value: '2026-12-22T03:00:00Z' })
-    h.rows = [raw({ groupStatus: 'accepted', tracking: '360001', acceptedAt: '2026-12-23T12:00:00Z' })]
+  it('un día con solo pedidos de Genesio fluyendo normal no le manda tarea a Yami, pero registra el historial', async () => {
+    h.tablas.flujo_config = [notaGenesio(), { key: 'despacho_genesio_desde', value: '2026-12-22T03:00:00Z' }]
+    const r = await ejecutarCorte({ ahora: DIA1 })
+    expect([r.aPreparar, r.tareaCreada, h.tareas.length]).toEqual([1, false, 0])
+    expect(fila('g1')).toMatchObject({ deposito: 'genesio', estado: 'a_preparar', primer_corte: '2026-12-24' })
+  })
+  it('un pedido de Genesio trabado sí le llega, con el motivo que guardó el portal', async () => {
+    h.tablas.flujo_config = [notaGenesio(), { key: 'despacho_genesio_desde', value: '2026-12-22T03:00:00Z' }]
+    h.tablas.despachos_preparacion = [{ group_id: 'g1', tracking: null, preparado_at: null, preparado_nombre: null, anulado_at: null, trabado_at: '2026-12-23T15:00:00Z', trabado_motivo: 'Al producto le falta el peso.' }]
     await ejecutarCorte({ ahora: DIA1 })
-    expect(h.tareas[0].detalle).toContain('ETIQUETAS GENERADAS QUE FALTA SUBIR A GENESIO — 1')
+    expect(h.tareas[0].titulo).toBe('Despachos locales del 24/12: 0 a preparar en Go · Genesio: 1 trabado')
+    expect(h.tareas[0].detalle).toContain('1. GM-1 | 22/12 | 1× Ventilador (GEN-1) | Al producto le falta el peso.')
   })
   it('al día siguiente cierra la tarea vieja y lo que sigue pendiente sale como de fechas anteriores', async () => {
     await ejecutarCorte({ ahora: DIA1 })
@@ -291,7 +301,7 @@ describe('ejecutarCorte', () => {
   it('en simulación devuelve la lista sin escribir nada', async () => {
     const r = await ejecutarCorte({ ahora: DIA1, simular: true })
     expect(r).toMatchObject({ simulado: true, aPreparar: 1, tareaCreada: false })
-    expect(r.detalle).toContain('DEPÓSITO GENESIO — 1 a preparar')
+    expect(r.detalle).toContain('DEPÓSITO GO — 1 a preparar')
     expect(h.escrituras).toBe(0)
     expect(h.tareas).toHaveLength(0)
   })

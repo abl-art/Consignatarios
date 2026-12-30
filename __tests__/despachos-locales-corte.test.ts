@@ -66,39 +66,35 @@ describe('tareaDespachos', () => {
       raw({ groupId: 'p', groupStatus: 'accepted', tracking: 'T', acceptedAt: '2026-12-20T03:00:00Z' }),
     ]))).toBeNull()
   })
-  it('título con el día y las cantidades por depósito, prioridad durante el día', () => {
+  it('título con el día y lo que hay que preparar en Go, prioridad durante el día', () => {
     const t = tareaDespachos(completo())!
-    expect(t.titulo).toBe('Despachos locales del 24/12: 3 a preparar (Go 1 · Genesio 2)')
+    expect(t.titulo).toBe('Despachos locales del 24/12: 1 a preparar en Go · Genesio: 1 atrasado')   // GM-V está listo desde el 21/12
     expect(t.prioridad).toBe('durante_dia')
   })
   it('arranca avisando que este mail reemplaza a los anteriores', () => {
     expect(tareaDespachos(completo())!.detalle.split('\n')[0])
-      .toBe('Descartá los mails de despachos de días anteriores: todos los pedidos a preparar están en este.')
+      .toBe('Descartá los mails de despachos de días anteriores: todo lo pendiente está en este.')
   })
-  it('separa por depósito, con Go primero y la instrucción para Genesio', () => {
+  it('lista solo el depósito de Go: lo de Genesio lo genera Genesio desde su portal', () => {
     const d = tareaDespachos(completo())!.detalle
     expect(d).toContain('DEPÓSITO GO — 1 a preparar')
-    expect(d).toContain('DEPÓSITO GENESIO — 2 a preparar (generá la etiqueta y subila en Etiquetas de Genesio)')
-    expect(d.indexOf('DEPÓSITO GO')).toBeLessThan(d.indexOf('DEPÓSITO GENESIO'))
+    expect(d).toContain('Pendientes de fechas anteriores (0)\nNada')
+    expect(d).not.toContain('GM-V')
+    expect(d).not.toContain('GM-N')
+    expect(d).not.toMatch(/DEPÓSITO GENESIO|Etiquetas de Genesio/)
   })
-  it('en cada depósito van los pendientes anteriores y aparte la preparación del día', () => {
-    const d = tareaDespachos(completo())!.detalle
-    const genesio = d.slice(d.indexOf('DEPÓSITO GENESIO'))
-    expect(genesio).toContain('Pendientes de fechas anteriores (1)\nPedido | Origen | Pagado | Días | Productos | Cliente | Entrega\n1. GM-V | GoMarket | 20/12 | 2 | 1× Ventilador (GEN-1) | Ana Pérez | Domicilio')
-    expect(genesio).toContain('Preparación del día (1)\nPedido | Origen | Pagado | Productos | Cliente | Entrega\n1. GM-N | GoMarket | 22/12 | 1× Ventilador (GEN-1) | A / B | Sucursal')
-    const deGo = d.slice(d.indexOf('DEPÓSITO GO'), d.indexOf('DEPÓSITO GENESIO'))
-    expect(deGo).toContain('Pendientes de fechas anteriores (0)\nNada')
+  it('si solo hay pedidos de Genesio fluyendo normal, no hay tarea', () => {
+    expect(tareaDespachos(corte([raw({ groupId: 'n', orderNumber: 'GM-N' })]))).toBeNull()
   })
   it('la tarea trae solo lo que hay que preparar: nada de pedidos en espera, sin liberar o ya preparados', () => {
     const d = tareaDespachos(completo())!.detalle
     expect(d).not.toContain('GM-E1')
     expect(d).not.toContain('GM-P3')
     expect(d).not.toMatch(/espera|liberan|Andreani|arrepentimiento/i)
-    expect(d.trimEnd().split('\n').at(-1)).toBe('1. GM-N | GoMarket | 22/12 | 1× Ventilador (GEN-1) | A / B | Sucursal')
   })
   it('las tablas del detalle se pueden mostrar en la pantalla del backlog', () => {
     const tablas = partirDetalle(tareaDespachos(completo())!.detalle).filter(b => b.tipo === 'tabla')
-    expect(tablas.length).toBe(3)   // Go del día, Genesio anteriores y del día
+    expect(tablas.length).toBe(1)   // Go del día
     for (const t of tablas) if (t.tipo === 'tabla') for (const f of t.filas) expect(f).toHaveLength(t.encabezado.length)
   })
   it('cada fila dice si el pedido es de GoMarket o de GOcelular', () => {
@@ -112,25 +108,41 @@ describe('tareaDespachos', () => {
   })
 })
 
-describe('tareaDespachos: lo de Genesio que ya tiene etiqueta y lo trabado', () => {
+describe('tareaDespachos: de Genesio solo lo que no fluye', () => {
   const DESDE = '2026-12-22T03:00:00Z'
-  const conEtiqueta = raw({ groupId: 'p3', orderNumber: 'GM-P3', groupStatus: 'accepted', tracking: 'T3', acceptedAt: '2026-12-23T12:00:00Z' })
-  const armar = (rows: PedidoLocalRaw[], filas: Parameters<typeof conPreparacion>[1] = []) => armarCorte(conPreparacion(armarLocales(rows, GEN, new Map(), AHORA), filas, DESDE), FECHA)
+  const armar = (rows: PedidoLocalRaw[], filas: Record<string, unknown>[] = []) => armarCorte(conPreparacion(armarLocales(rows, GEN, new Map(), AHORA), filas as never, DESDE), FECHA)
+  const atencion = raw({ orderNumber: 'GM-AT', orderStatus: 'requires_attention', attentionPreviousStatus: 'fulfilling', attentionReason: 'SKU 20001: falta peso, largo, ancho, alto para generar la etiqueta. ' + 'x'.repeat(200) })
 
-  it('lista aparte los pedidos con etiqueta generada que falta subir a Genesio, con su tracking', () => {
-    const t = tareaDespachos(armar([raw({ groupId: 'n', orderNumber: 'GM-N' }), conEtiqueta]))!
-    expect(t.titulo).toBe('Despachos locales del 24/12: 1 a preparar (Go 0 · Genesio 1) · 1 etiqueta por subir a Genesio')
-    expect(t.detalle).toContain('ETIQUETAS GENERADAS QUE FALTA SUBIR A GENESIO — 1 (subí el PDF en Etiquetas de Genesio)\nPedido | Tracking | Etiqueta del | Productos\n1. GM-P3 | T3 | 23/12 | 1× Ventilador (GEN-1)')
+  it('un pedido que GoMarket dejó en «Requiere atención» sale como trabado, con el motivo recortado', () => {
+    const t = tareaDespachos(armar([atencion]))!
+    expect(t.titulo).toBe('Despachos locales del 24/12: 0 a preparar en Go · Genesio: 1 trabado')
+    expect(t.detalle).toContain('GENESIO — PARA MIRAR')
+    expect(t.detalle).toContain('Trabados, no se les puede generar la etiqueta (1): hay que resolverlos en el admin de GoMarket\nPedido | Pagado | Productos | Motivo\n1. GM-AT | 22/12 | 1× Ventilador (GEN-1) | SKU 20001: falta peso, largo, ancho, alto para generar la etiqueta.')
+    expect(t.detalle.split('\n').find(l => l.includes('GM-AT'))!.length).toBeLessThan(260)
   })
-  it('si sólo quedan etiquetas por subir igual hay tarea; ya subidas no se listan', () => {
-    expect(tareaDespachos(armar([conEtiqueta]))!.titulo).toContain('0 a preparar')
-    const subida = [{ group_id: 'p3', tracking: 'T3', etiqueta_cargada_at: '2026-12-23T13:00:00Z', etiqueta_impresa_at: null, preparado_at: null, preparado_nombre: null, anulado_at: null }]
-    expect(tareaDespachos(armar([conEtiqueta], subida as never))).toBeNull()
-    expect(tareaDespachos(armar([raw()], subida as never))!.detalle).not.toContain('FALTA SUBIR')
+  it('también sale el que se trabó cuando Genesio quiso generar la etiqueta', () => {
+    const t = tareaDespachos(armar([raw()], [{ group_id: 'g', tracking: null, preparado_at: null, preparado_nombre: null, trabado_at: '2026-12-23T15:00:00Z', trabado_motivo: 'El grupo no está en cola.' }]))!
+    expect(t.detalle).toContain('1. GM-X | 22/12 | 1× Ventilador (GEN-1) | El grupo no está en cola.')
   })
-  it('marca el pedido que GoMarket dejó en «Requiere atención», con el motivo recortado', () => {
-    const d = tareaDespachos(armar([raw({ orderNumber: 'GM-AT', orderStatus: 'requires_attention', attentionPreviousStatus: 'fulfilling', attentionReason: 'SKU 20001: falta peso, largo, ancho, alto para generar la etiqueta. ' + 'x'.repeat(200) })]))!.detalle
-    expect(d).toContain('1. GM-AT | GoMarket | 22/12 | 1× Ventilador (GEN-1) — TRABADO, requiere atención en GoMarket: SKU 20001: falta peso, largo, ancho, alto para generar la etiqueta.')
-    expect(d.split('\n').find(l => l.includes('GM-AT'))!.length).toBeLessThan(260)
+  it('cuenta los listos hace más de dos días hábiles sin preparar, tengan o no etiqueta; no los avisados sin stock', () => {
+    const viejo = (id: string, over: Partial<PedidoLocalRaw> = {}) => raw({ groupId: id, orderNumber: `GM-${id}`, paidAt: '2026-12-17T15:00:00Z', holdReleasedAt: '2026-12-18T06:00:00Z', ...over })
+    const c = armar([
+      viejo('a'),                                                                                              // listo el jueves 18: atrasado
+      viejo('b', { groupStatus: 'accepted', tracking: 'T', acceptedAt: '2026-12-23T12:00:00Z' }),              // con etiqueta, sin tildar: atrasado
+      viejo('c'),                                                                                              // avisado sin stock: no cuenta
+      raw({ groupId: 'd', orderNumber: 'GM-d' }),                                                              // listo ayer: no
+    ], [
+      { group_id: 'b', tracking: 'T', etiqueta_cargada_at: '2026-12-23T12:00:00Z', preparado_at: null, preparado_nombre: null },
+      { group_id: 'c', tracking: null, preparado_at: null, preparado_nombre: null, sin_stock_at: '2026-12-22T12:00:00Z', sin_stock_motivo: 'x' },
+    ])
+    expect(c.genesioAtrasados).toBe(2)
+    const t = tareaDespachos(c)!
+    expect(t.titulo).toBe('Despachos locales del 24/12: 0 a preparar en Go · Genesio: 2 atrasados')
+    expect(t.detalle).toContain('Atrasados: 2 pedidos listos hace más de dos días hábiles sin preparar.')
+    expect(t.detalle).not.toContain('Trabados')
+  })
+  it('con etiqueta generada por fuera y todavía sin entrar al portal no hay nada que subir a mano', () => {
+    const conEtiqueta = raw({ groupId: 'p3', orderNumber: 'GM-P3', groupStatus: 'accepted', tracking: 'T3', acceptedAt: '2026-12-23T12:00:00Z' })
+    expect(tareaDespachos(armar([conEtiqueta]))).toBeNull()
   })
 })

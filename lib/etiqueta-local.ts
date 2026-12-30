@@ -1,7 +1,8 @@
 // De dónde sale el PDF de la etiqueta de un despacho local.
-// HOY: del bucket privado `etiquetas-despacho`, donde lo carga Yami.
-// DESPUÉS: del endpoint de GOcelular (pedido a Pedro, novedad 61cefd0b). Cuando
-// exista se cambia esta función; el resto del portal no se entera.
+// Del bucket privado `etiquetas-despacho`. Ahí lo guarda el portal cuando el
+// operador genera la etiqueta (endpoint local-labels de GOcelular) o cuando la
+// sincronización importa una generada por fuera. La carga manual de Yami
+// («Etiquetas de Genesio») queda como respaldo.
 
 import { createAdminClient } from '@/lib/supabase/admin'
 

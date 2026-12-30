@@ -7,8 +7,9 @@ export const maxDuration = 60
 
 // Corre todos los días a las 0 hs de Argentina (vercel.json, 03:00 UTC): registra
 // el recorrido de los pedidos del depósito local de GoMarket y le carga a Yami,
-// en el Backlog de Operaciones, la lista de lo que hay que preparar en el
-// depósito de Go y en el de Genesio. Una sola tarea por día aunque corra dos veces.
+// en el Backlog de Operaciones, lo que hay que preparar en el depósito de Go y
+// lo de Genesio que no está fluyendo (trabados y atrasados; Genesio genera sus
+// etiquetas desde su portal). Una sola tarea por día aunque corra dos veces.
 // ?simular=1 arma la lista sin escribir nada ni mandar mail.
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization')

@@ -296,3 +296,63 @@ export async function getCancelacionEstado(
     return { ok: false, status: 0, body: { detalle: 'sin_respuesta' } }
   }
 }
+
+// ── Etiquetas de despachos locales de GoMarket (contrato de Pedro, 29/12/2026) ──
+// Generar la etiqueta le dice a GoMarket que el paquete está preparado y libera
+// la factura. Ante un 500 o sin respuesta NO se repite el POST: se consulta el GET.
+
+const LOCAL_LABELS_URL = 'https://gocelular.gocuotas.com/api/webhooks/commerce/local-labels'
+
+export type RespuestaLocal<T> = ({ ok: true } & T) | { ok: false; status: number; code: string; mensaje: string }
+
+interface CuerpoErrorLocal { code?: string; error?: string; result?: string; errors?: { code?: string; message?: string }[] }
+
+async function errorLocal(res: Response): Promise<{ ok: false; status: number; code: string; mensaje: string }> {
+  const body = (await res.json().catch(() => null)) as CuerpoErrorLocal | null
+  const primero = body?.errors?.[0]
+  const code = [body?.code, primero?.code, body?.error, body?.result].find(c => typeof c === 'string' && c && c !== 'error')
+  return { ok: false, status: res.status, code: code ?? `http_${res.status}`, mensaje: typeof primero?.message === 'string' ? primero.message.slice(0, 300) : '' }
+}
+
+const sinLlamar = (code: string) => ({ ok: false as const, status: 0, code, mensaje: '' })
+
+/** Pide a GOcelular que genere la etiqueta de Andreani de un despacho local. */
+export async function postEtiquetaLocal(groupId: string): Promise<RespuestaLocal<{ trackings: string[] }>> {
+  const secret = process.env.GOCELULAR_WEBHOOK_SECRET
+  if (!secret) return sinLlamar('secret_no_configurado')
+  const rawBody = JSON.stringify({ group_id: groupId })
+  const ts = buildTimestamp()
+  try {
+    const res = await fetch(process.env.GOCELULAR_LOCAL_LABELS_URL || LOCAL_LABELS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Gocelular-Signature': signWebhook(secret, ts, rawBody), 'X-Gocelular-Timestamp': ts },
+      body: rawBody,
+      // Del otro lado se le pide el envío a Andreani: tarda más que un GET
+      signal: AbortSignal.timeout(30000),
+    })
+    if (res.status !== 200) return errorLocal(res)
+    const body = (await res.json().catch(() => null)) as { trackings?: unknown } | null
+    const trackings = Array.isArray(body?.trackings) ? body.trackings.filter((t): t is string => typeof t === 'string' && t.length > 0) : []
+    return trackings.length > 0 ? { ok: true, trackings } : { ok: false, status: 200, code: 'respuesta_invalida', mensaje: '' }
+  } catch {
+    return sinLlamar('sin_respuesta')
+  }
+}
+
+/** El PDF de la etiqueta de un despacho local (las dos cajas de un aire vienen en un solo PDF). */
+export async function getEtiquetaLocal(groupId: string): Promise<RespuestaLocal<{ pdf: Buffer }>> {
+  const secret = process.env.GOCELULAR_WEBHOOK_SECRET
+  if (!secret) return sinLlamar('secret_no_configurado')
+  const ts = buildTimestamp()
+  try {
+    const res = await fetch(`${process.env.GOCELULAR_LOCAL_LABELS_URL || LOCAL_LABELS_URL}?group_id=${encodeURIComponent(groupId)}`, {
+      headers: { 'X-Gocelular-Signature': signWebhook(secret, ts, groupId), 'X-Gocelular-Timestamp': ts },
+      signal: AbortSignal.timeout(20000),
+    })
+    if (res.status !== 200) return errorLocal(res)
+    const pdf = Buffer.from(await res.arrayBuffer())
+    return pdf.subarray(0, 5).toString() === '%PDF-' ? { ok: true, pdf } : { ok: false, status: 200, code: 'respuesta_invalida', mensaje: '' }
+  } catch {
+    return sinLlamar('sin_respuesta')
+  }
+}
