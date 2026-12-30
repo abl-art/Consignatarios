@@ -21,6 +21,7 @@ function pedido(over: Partial<PedidoPortal> = {}): PedidoPortal {
     cliente: 'Ana Pérez', entrega: 'Domicilio', tracking: '360000000000001',
     etiquetaAt: '2026-12-28T12:30:00Z', impresa: false,
     preparadoAt: null, preparadoNombre: null, puedeDeshacer: false, sinStockMotivo: null, motivo: null, despachadoAt: null,
+    cajas: 1, trackingCaja2: null,
     listoAt: '2026-12-27T06:00:00Z', conEtiqueta: true, faltaPdf: false, generando: false, trabadoMotivo: null, puedeReintentar: false, errorMotivo: null,
     ...over,
   }
@@ -264,5 +265,29 @@ describe('portal de Genesio: generar la etiqueta', () => {
   it('un admin mirando no puede generar ni avisar', () => {
     mostrar(datos({ paraPreparar: [sinEtiqueta({ groupId: 'a', orderNumber: 'GM-A' }), sinEtiqueta({ groupId: 'b', orderNumber: 'GM-B' })], trabados: [sinEtiqueta({ groupId: 'c', orderNumber: 'GM-C', trabadoMotivo: 'x', puedeReintentar: true })] }), { soloLectura: true })
     expect(screen.queryByRole('button', { name: /Generar|Reintentar/ })).toBeNull()
+  })
+})
+
+describe('portal de Genesio: pedidos en dos cajas', () => {
+  it('antes de generar avisa que el pedido sale en 2 cajas', () => {
+    mostrar(datos({ paraPreparar: [sinEtiqueta({ cajas: 2 })] }))
+    expect(within(tarjeta('GM-1')).getByText('2 cajas')).toBeTruthy()
+    expect(tarjeta('GM-1').textContent).toContain('la etiqueta va a traer dos hojas')
+  })
+  it('con etiqueta muestra los dos seguimientos y pide confirmar las dos cajas antes de marcarlo', async () => {
+    mostrar(datos({ paraPreparar: [pedido({ cajas: 2, trackingCaja2: '360000000000002', impresa: true })] }))
+    const t = tarjeta('GM-1')
+    expect(t.textContent).toContain('caja 1: 360000000000001')
+    expect(t.textContent).toContain('caja 2: 360000000000002')
+    expect(t.textContent).toContain('Pegá una hoja en cada caja')
+    fireEvent.click(within(t).getByRole('button', { name: 'Marcar como preparado' }))
+    expect(h.llamadas).toEqual([])
+    expect(t.textContent).toContain('¿Están las 2 cajas, cada una con su etiqueta?')
+    fireEvent.click(within(t).getByRole('button', { name: 'Sí, están las 2 cajas' }))
+    await waitFor(() => expect(h.llamadas).toEqual([['preparado', 'g1']]))
+  })
+  it('un pedido de una caja no muestra nada de esto', () => {
+    mostrar(datos({ paraPreparar: [pedido()] }))
+    expect(screen.queryByText('2 cajas')).toBeNull()
   })
 })

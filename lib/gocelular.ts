@@ -3687,7 +3687,7 @@ export async function fetchPedidosLocalesRawVivo(): Promise<PedidoLocalRaw[]> {
   if (!pool) throw new Error('GOCELULAR_DB_URL sin configurar')
   const client = await pool.connect()
   try {
-    const { rows } = await client.query<Omit<PedidoLocalRaw, 'items'> & { items: { sku: string | null; titulo: string; cantidad: number | string }[] | null }>(
+    const { rows } = await client.query<Omit<PedidoLocalRaw, 'items'> & { items: { sku: string | null; titulo: string; cantidad: number | string; dosCajas?: boolean | null }[] | null }>(
       `SELECT g.id::text AS "groupId", o.order_number AS "orderNumber",
               o.status::text AS "orderStatus", o.attention_previous_status::text AS "attentionPreviousStatus",
               o.attention_reason AS "attentionReason",
@@ -3698,13 +3698,15 @@ export async function fetchPedidosLocalesRawVivo(): Promise<PedidoLocalRaw[]> {
               a.tracking, a.sent_at::text AS "sentAt", a.accepted_at::text AS "acceptedAt",
               a.admitted_at::text AS "admittedAt", a.delivered_at::text AS "deliveredAt",
               g.status_changed_at::text AS "statusChangedAt",
+              -- Envío en dos cajas (aires split): el seguimiento de cada una, la caja 1 primero
+              (SELECT array_agg(b.tracking ORDER BY b.box) FROM commerce_fulfillment_attempt_boxes b WHERE b.attempt_id = a.id AND b.tracking IS NOT NULL) AS "trackingsCajas",
               COALESCE(gr.items, '[]'::jsonb) AS items
        FROM commerce_fulfillment_groups g
        JOIN commerce_orders o ON o.id = g.order_id
        JOIN commerce_inventory_locations l ON l.id = g.location_id AND l.kind = 'local'
        LEFT JOIN commerce_fulfillment_attempts a ON a.id = g.current_attempt_id
        LEFT JOIN LATERAL (
-         SELECT jsonb_agg(jsonb_build_object('sku', COALESCE(s.sku, oi.sku_code), 'titulo', oi.title, 'cantidad', gi.quantity)) AS items
+         SELECT jsonb_agg(jsonb_build_object('sku', COALESCE(s.sku, oi.sku_code), 'titulo', oi.title, 'cantidad', gi.quantity, 'dosCajas', s.second_weight_kg IS NOT NULL)) AS items
          FROM commerce_fulfillment_group_items gi
          JOIN commerce_order_items oi ON oi.id = gi.order_item_id
          LEFT JOIN commerce_skus s ON s.id = oi.sku_id
@@ -3747,7 +3749,7 @@ export async function fetchPedidosLocalesRawVivo(): Promise<PedidoLocalRaw[]> {
          AND NOT EXISTS (SELECT 1 FROM andreani_wh_pedidos p WHERE p.store_order_id = so.id)`
     )
     return [
-      ...rows.map(r => ({ ...r, items: (r.items ?? []).map(i => ({ sku: i.sku, titulo: i.titulo, cantidad: Number(i.cantidad) })) })),
+      ...rows.map(r => ({ ...r, items: (r.items ?? []).map(i => ({ sku: i.sku, titulo: i.titulo, cantidad: Number(i.cantidad), ...(i.dosCajas && { dosCajas: true }) })) })),
       ...celulares.rows.map(({ producto, ...r }) => ({ ...r, origen: 'gocelular' as const, items: [{ sku: null, titulo: producto ?? 'Celular', cantidad: 1 }] })),
     ]
   } finally {

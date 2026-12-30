@@ -26,7 +26,8 @@ export const LABEL_ESTADO: Record<EstadoLocal, string> = {
 }
 export const ESTADOS_VISIBLES: EstadoVisible[] = ['a_preparar', 'en_preparacion', 'preparado', 'despachado']
 
-export interface ItemLocalRaw { sku: string | null; titulo: string; cantidad: number }
+/** `dosCajas`: el producto se despacha en dos bultos (aire split con la segunda caja cargada en GoMarket) */
+export interface ItemLocalRaw { sku: string | null; titulo: string; cantidad: number; dosCajas?: boolean }
 
 // Solo una función pura: lib/despacho-genesio importa de acá únicamente tipos, no hay ciclo en ejecución
 import { horasHabilesEntre } from '@/lib/despacho-genesio'
@@ -45,6 +46,8 @@ export interface PedidoLocalRaw {
   /** Fin de la espera de 15 hs por arrepentimiento (GoMarket) */
   holdUntil?: string | null
   tracking: string | null
+  /** Envío en dos cajas: el seguimiento de cada una, la caja 1 primero (la 1 es `tracking`) */
+  trackingsCajas?: string[] | null
   sentAt: string | null; acceptedAt: string | null; admittedAt: string | null; deliveredAt: string | null
   statusChangedAt: string | null
   /** Arrepentimiento del cliente: pedido y, si se resolvió, levantado */
@@ -66,7 +69,7 @@ export interface NotaCompra {
   items?: { productoCodigo?: string; proveedorNombre?: string }[]
 }
 
-export interface ItemLocal { sku: string | null; titulo: string; cantidad: number; deposito: 'go' | 'genesio' }
+export interface ItemLocal { sku: string | null; titulo: string; cantidad: number; deposito: 'go' | 'genesio'; dosCajas?: boolean }
 
 export interface PedidoLocal {
   groupId: string; orderNumber: string
@@ -99,6 +102,8 @@ export interface PedidoLocal {
   cliente: string; entrega: 'Domicilio' | 'Sucursal' | '—'
   items: ItemLocal[]; productos: string
   pagadoAt: string; liberadoAt: string | null
+  /** Bultos del envío (2 en un aire split) y el seguimiento de la segunda caja, si ya tiene etiqueta */
+  cajas: number; trackingCaja2: string | null
   tracking: string | null; trackingAt: string | null; despachadoAt: string | null; entregadoAt: string | null; canceladoAt: string | null
   estadoDesde: string; diasEnEstado: number
   /** Primer corte diario en que salió «a preparar» (YYYY-MM-DD); viene del historial */
@@ -227,6 +232,8 @@ function armar(
     items,
     productos: items.map(i => `${i.cantidad}× ${i.titulo}${i.sku ? ` (${i.sku})` : ''}`).join(' · '),
     pagadoAt: r.paidAt, liberadoAt,
+    cajas: (r.trackingsCajas?.length ?? 0) > 1 || items.some(i => i.dosCajas) ? 2 : 1,
+    trackingCaja2: r.tracking ? r.trackingsCajas?.find(t => t !== r.tracking) ?? null : null,
     tracking: r.tracking, trackingAt, despachadoAt,
     entregadoAt: r.deliveredAt,
     canceladoAt: estado === 'cancelado' ? r.statusChangedAt : null,

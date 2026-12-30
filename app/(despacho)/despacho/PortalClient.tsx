@@ -233,11 +233,12 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                         <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
                           <div className="w-32 shrink-0">
                             <p className="text-base font-semibold text-gray-900">{p.orderNumber}</p>
+                            {p.cajas > 1 && <p className="my-0.5"><span className="inline-block px-2 py-0.5 text-xs font-bold rounded-full bg-magenta-50 text-magenta-700 border border-magenta-200">{p.cajas} cajas</span></p>}
                             <p className="text-xs text-gray-500">{p.conEtiqueta && p.etiquetaAt ? `etiqueta de ${cuando(p.etiquetaAt, ahoraISO)}` : `listo desde ${cuando(p.listoAt, ahoraISO)}`}</p>
                           </div>
                           <div className="flex-1 min-w-[14rem]">
                             <Productos p={p} />
-                            <p className="mt-1 text-xs text-gray-500">{p.cliente} · {p.entrega} · {p.tracking ? <span className="font-mono">{p.tracking}</span> : 'sin etiqueta'}</p>
+                            <p className="mt-1 text-xs text-gray-500">{p.cliente} · {p.entrega} · {!p.tracking ? 'sin etiqueta' : p.trackingCaja2 ? <span className="font-mono">caja 1: {p.tracking} · caja 2: {p.trackingCaja2}</span> : <span className="font-mono">{p.tracking}</span>}</p>
                           </div>
                         </div>
 
@@ -265,14 +266,14 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                               <>
                                 <button type="button" disabled={trabajando} onClick={() => ejecutar(p.groupId, () => accionPreparado(p.groupId))}
                                   className="px-4 py-2.5 text-sm font-semibold rounded-lg bg-green-700 text-white hover:bg-green-800 disabled:opacity-50">
-                                  Sí, están los {p.unidades}
+                                  {p.cajas > 1 ? `Sí, están las ${p.cajas} cajas` : `Sí, están los ${p.unidades}`}
                                 </button>
                                 <button type="button" onClick={() => setConfirmando(null)} className="px-3 py-2.5 text-sm text-gray-500 hover:text-gray-700">Cancelar</button>
                               </>
                             ) : (
                               <button type="button" disabled={!impresa || trabajando}
                                 title={impresa ? undefined : 'Primero imprimí la etiqueta'}
-                                onClick={() => (p.unidades > 1 ? setConfirmando(p.groupId) : ejecutar(p.groupId, () => accionPreparado(p.groupId)))}
+                                onClick={() => (p.unidades > 1 || p.cajas > 1 ? setConfirmando(p.groupId) : ejecutar(p.groupId, () => accionPreparado(p.groupId)))}
                                 className="px-4 py-2.5 text-sm font-semibold rounded-lg bg-green-600 text-white hover:bg-green-700 disabled:bg-gray-200 disabled:text-gray-400">
                                 Marcar como preparado
                               </button>
@@ -310,7 +311,10 @@ export default function PortalClient({ datos, tablero, error, soloLectura, ahora
                         {avisos[p.groupId] && <p className="mt-2 text-sm text-blue-800">{avisos[p.groupId]}</p>}
                         {!soloLectura && p.conEtiqueta && p.faltaPdf && <p className="mt-2 text-xs text-gray-500">La etiqueta ya está generada; si el PDF no abre, probá de nuevo en un minuto.</p>}
                         {!soloLectura && p.conEtiqueta && impresa && confirmando !== p.groupId && <p className="mt-2 text-xs text-amber-800">Etiqueta impresa. Cuando el paquete esté listo, marcalo como preparado.</p>}
-                        {confirmando === p.groupId && <p className="mt-2 text-sm text-gray-700">Este pedido lleva <b>{p.unidades} productos</b>. ¿Están todos en el paquete?</p>}
+                        {confirmando === p.groupId && (p.cajas > 1
+                          ? <p className="mt-2 text-sm text-gray-700">Este pedido sale en <b>{p.cajas} cajas</b>. ¿Están las {p.cajas} cajas, cada una con su etiqueta?</p>
+                          : <p className="mt-2 text-sm text-gray-700">Este pedido lleva <b>{p.unidades} productos</b>. ¿Están todos en el paquete?</p>)}
+                        {p.cajas > 1 && confirmando !== p.groupId && <p className="mt-2 text-xs font-medium text-magenta-700">{p.conEtiqueta ? `Sale en ${p.cajas} cajas: la etiqueta trae una hoja por caja. Pegá una hoja en cada caja.` : `Sale en ${p.cajas} cajas: la etiqueta va a traer dos hojas, una para cada caja.`}</p>}
                         {errores[p.groupId] && <p className="mt-2 text-sm text-red-700">{errores[p.groupId]}</p>}
                       </article>
                     )

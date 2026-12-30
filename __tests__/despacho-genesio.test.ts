@@ -132,6 +132,7 @@ describe('armarPortal: lo que ve el operador', () => {
       etiquetaAt: '2026-12-28T12:30:00Z', impresa: false,
       preparadoAt: null, preparadoNombre: null, puedeDeshacer: false,
       sinStockMotivo: null, motivo: null, despachadoAt: null,
+      cajas: 1, trackingCaja2: null,
       listoAt: '2026-12-28T12:30:00Z', conEtiqueta: true, faltaPdf: false, generando: false,
       trabadoMotivo: null, puedeReintentar: false, errorMotivo: null,
     }])
@@ -431,5 +432,20 @@ describe('sincronización: correcciones de la revisión', () => {
   it('importa primero lo que todavía no tiene seguimiento; lo que solo espera el PDF va después', () => {
     const r = sync([raw(), raw({ groupId: 'g2', orderNumber: 'GM-2', tracking: '360000000000002' })], [fila({ etiqueta_path: null }), filaLista({ group_id: 'g2', order_number: 'GM-2' })])
     expect(r.importar.map(i => i.groupId)).toEqual(['g2', 'g1'])
+  })
+})
+
+describe('portal: pedidos que salen en dos cajas (aires split)', () => {
+  const split = [{ sku: 'GEN-1', titulo: 'Aire split', cantidad: 1, dosCajas: true }]
+  it('antes de generar ya avisa que lleva 2 cajas', () => {
+    const p = armarPortal(pedidos([sinEtiqueta({ items: split })]), [filaLista()], 'u1', AHORA).paraPreparar[0]
+    expect([p.cajas, p.trackingCaja2]).toEqual([2, null])
+  })
+  it('con la etiqueta generada muestra el seguimiento de cada caja', () => {
+    const p = armarPortal(pedidos([raw({ items: split, trackingsCajas: ['360000000000001', '360000000000002'] })]), [fila()], 'u1', AHORA).paraPreparar[0]
+    expect([p.cajas, p.tracking, p.trackingCaja2]).toEqual([2, '360000000000001', '360000000000002'])
+  })
+  it('un pedido común lleva una sola', () => {
+    expect(armarPortal(pedidos([raw()]), [fila()], 'u1', AHORA).paraPreparar[0]).toMatchObject({ cajas: 1, trackingCaja2: null })
   })
 })

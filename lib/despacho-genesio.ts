@@ -52,6 +52,8 @@ export interface PedidoPortal {
   items: { titulo: string; sku: string | null; cantidad: number }[]
   unidades: number
   cliente: string; entrega: string; tracking: string | null
+  /** Bultos del envío (2 en un aire split) y el seguimiento de la segunda caja */
+  cajas: number; trackingCaja2: string | null
   etiquetaAt: string | null; impresa: boolean
   /** Cuándo quedó listo para preparar */
   listoAt: string
@@ -256,6 +258,7 @@ function aPortal(f: FilaPreparacion, p: PedidoLocal | undefined, quienId: string
     items: items.length > 0 ? items : [{ titulo: f.productos ?? '—', sku: null, cantidad: 1 }],
     unidades: items.reduce((a, i) => a + i.cantidad, 0) || 1,
     cliente: p?.cliente ?? '—', entrega: p?.entrega ?? '—', tracking: f.tracking,
+    cajas: p?.cajas ?? 1, trackingCaja2: f.tracking && p?.tracking === f.tracking ? p.trackingCaja2 : null,
     etiquetaAt: f.tracking ? f.etiqueta_cargada_at : null, impresa: Boolean(f.etiqueta_impresa_at),
     listoAt: listoDe(f), conEtiqueta: Boolean(f.tracking), faltaPdf: Boolean(f.tracking) && !f.etiqueta_path,
     generando: !f.tracking && generandoAhora(f, ahora),
