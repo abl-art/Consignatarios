@@ -232,7 +232,8 @@ function armar(
     items,
     productos: items.map(i => `${i.cantidad}× ${i.titulo}${i.sku ? ` (${i.sku})` : ''}`).join(' · '),
     pagadoAt: r.paidAt, liberadoAt,
-    cajas: (r.trackingsCajas?.length ?? 0) > 1 || items.some(i => i.dosCajas) ? 2 : 1,
+    // Con etiqueta manda el envío real (uno anterior a cargar la segunda caja salió con una sola); sin etiqueta, el producto
+    cajas: (r.tracking ? (r.trackingsCajas?.length ?? 0) > 1 : items.some(i => i.dosCajas)) ? 2 : 1,
     trackingCaja2: r.tracking ? r.trackingsCajas?.find(t => t !== r.tracking) ?? null : null,
     tracking: r.tracking, trackingAt, despachadoAt,
     entregadoAt: r.deliveredAt,

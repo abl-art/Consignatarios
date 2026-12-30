@@ -445,6 +445,10 @@ describe('portal: pedidos que salen en dos cajas (aires split)', () => {
     const p = armarPortal(pedidos([raw({ items: split, trackingsCajas: ['360000000000001', '360000000000002'] })]), [fila()], 'u1', AHORA).paraPreparar[0]
     expect([p.cajas, p.tracking, p.trackingCaja2]).toEqual([2, '360000000000001', '360000000000002'])
   })
+  it('un aire etiquetado antes de cargarle la segunda caja tiene una sola etiqueta: no se anuncia como de dos', () => {
+    const p = armarPortal(pedidos([raw({ items: split })]), [fila()], 'u1', AHORA).paraPreparar[0]
+    expect([p.cajas, p.trackingCaja2]).toEqual([1, null])
+  })
   it('un pedido común lleva una sola', () => {
     expect(armarPortal(pedidos([raw()]), [fila()], 'u1', AHORA).paraPreparar[0]).toMatchObject({ cajas: 1, trackingCaja2: null })
   })
