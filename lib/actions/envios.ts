@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { getPool } from '@/lib/db-pool'
 import { revalidatePath } from 'next/cache'
 import type { FacturaEnvio } from '@/lib/types'
+import { SQL_TRACKINGS_GOMARKET } from '@/lib/factura-envios'
 
 export interface EnvioCSVRow {
   nro_envio: string
@@ -60,6 +61,13 @@ export async function conciliarFacturaEnvios(rows: EnvioCSVRow[]) {
         [trackingNumbers]
       )
       existingTrackings = new Set(res.rows.map(r => r.tracking_number))
+      // GOmarket: sus envíos no están en shipments. Si esta lectura fallara, todos
+      // caerían como sobrantes sin aviso: mejor cortar y que se reintente.
+      const gm = await client.query<{ t: string | null }>(SQL_TRACKINGS_GOMARKET, [trackingNumbers])
+      for (const r of gm.rows) if (r.t) existingTrackings.add(r.t)
+    } catch (e) {
+      console.error('conciliarFacturaEnvios:', e instanceof Error ? e.message : e)
+      return { error: 'No se pudieron leer los envíos de GOcelular y GOmarket. Probá de nuevo en unos minutos.' }
     } finally {
       client.release()
     }
