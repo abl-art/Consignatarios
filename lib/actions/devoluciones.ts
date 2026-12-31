@@ -10,6 +10,13 @@ import {
   devolucionesPedidasSinShipment,
   armarSeguimientoCacheado,
   necesitaConsultaAndreani,
+  esMotivoCierre,
+  filaDevolucionGomarket,
+  tipoPedidoDevolucion,
+  type MotivoCierre,
+  type RetiroDevolucion,
+  type ReturnGomarketRaw,
+  type TildesDevolucion,
   type EventoAndreani,
   type SeguimientoAndreani,
   type SeguimientoCacheRow,
@@ -64,6 +71,14 @@ export interface FilaDevolucion {
   /** true = fila cargada a mano con el botón "Cargar devolución" (devolución
    * generada por fuera de GOcelular, p. ej. del lado GOcuotas) */
   origenManual: boolean
+  /** De qué negocio es el pedido; sin dato = GOcelular */
+  origen?: 'gocelular' | 'gomarket'
+  /** Motivo del cierre manual; null = el equipo volvió o el caso quedó cerrado */
+  resueltoMotivo?: MotivoCierre | null
+  /** GOmarket: cómo y cuándo retira Andreani */
+  retiro?: RetiroDevolucion | null
+  /** GOmarket: seguimiento de la segunda caja de la devolución */
+  trackingCaja2?: string | null
 }
 
 interface ReturnRaw {
@@ -193,10 +208,7 @@ async function consultarPedro(orderNumber: string): Promise<string | null> {
   }
 }
 
-interface SeguimientoDevolucion {
-  recibidoWhGo: boolean
-  resueltoAt: string | null
-}
+type SeguimientoDevolucion = TildesDevolucion
 
 // Tildes manuales de devoluciones_seguimiento en Supabase, por tracking del
 // retorno: "Recibido WH GO" y el cierre manual (resuelto_at). Si la query
@@ -206,10 +218,10 @@ async function getSeguimientoDevoluciones(): Promise<Map<string, SeguimientoDevo
     const supabase = createAdminClient()
     const { data } = await supabase
       .from('devoluciones_seguimiento')
-      .select('tracking, recibido_wh, resuelto_at')
+      .select('tracking, recibido_wh, resuelto_at, resuelto_motivo')
     const map = new Map<string, SeguimientoDevolucion>()
     for (const r of data ?? []) {
-      map.set(r.tracking, { recibidoWhGo: !!r.recibido_wh, resueltoAt: r.resuelto_at ?? null })
+      map.set(r.tracking, { recibidoWhGo: !!r.recibido_wh, resueltoAt: r.resuelto_at ?? null, resueltoMotivo: esMotivoCierre(r.resuelto_motivo) ? r.resuelto_motivo : null })
     }
     return map
   } catch {
@@ -241,12 +253,14 @@ export async function setRecibidoWhGo(tracking: string, recibido: boolean): Prom
  * cierra a mano con el botón Resolver. El upsert crea la fila de seguimiento
  * si todavía no existía.
  */
-export async function setDevolucionResuelta(tracking: string, resuelto: boolean): Promise<{ ok?: true; error?: string }> {
+export async function setDevolucionResuelta(tracking: string, resuelto: boolean, motivo: MotivoCierre | null = null): Promise<{ ok?: true; error?: string }> {
+  if (motivo !== null && !esMotivoCierre(motivo)) return { error: 'Motivo de cierre inválido.' }
   const supabase = createAdminClient()
   const { error } = await supabase
     .from('devoluciones_seguimiento')
     .upsert(
-      { tracking, resuelto_at: resuelto ? new Date().toISOString() : null },
+      // Reabrir borra también el motivo: el caso vuelve a gestión sin historia de cierre
+      { tracking, resuelto_at: resuelto ? new Date().toISOString() : null, resuelto_motivo: resuelto ? motivo : null },
       { onConflict: 'tracking' }
     )
   if (error) return { error: error.message }
@@ -349,17 +363,22 @@ export async function cargarDevolucionManual(
     return { error: 'El tracking de Andreani debe ser un número (ej. 360003148232650).' }
   }
   const pedido = pedidoInput.trim().toUpperCase()
-  if (!pedido) return { error: 'Falta el pedido (SO-XXXXXX o nro de orden GOcuotas).' }
+  if (!pedido) return { error: 'Falta el pedido (SO-XXXXXX, GM-XXXXXX o nro de orden GOcuotas).' }
+  const tipo = tipoPedidoDevolucion(pedido)
 
   // Resolver el pedido contra la réplica: SO de la tienda o nro GOcuotas.
   const pool = getPool()
   if (!pool) return { error: 'La base de GOcelular no está disponible.' }
   let orderNumber: string | null = null
-  if (/^SO-/.test(pedido)) {
+  if (tipo === 'so') {
     const { rows } = await pool.query(`SELECT order_number FROM store_orders WHERE order_number = $1`, [pedido])
     orderNumber = rows[0]?.order_number ?? null
     if (!orderNumber) return { error: `No existe el pedido ${pedido} en la tienda.` }
-  } else if (/^\d+$/.test(pedido)) {
+  } else if (tipo === 'gm') {
+    const { rows } = await pool.query(`SELECT order_number FROM commerce_orders WHERE order_number = $1`, [pedido])
+    orderNumber = rows[0]?.order_number ?? null
+    if (!orderNumber) return { error: `No existe el pedido ${pedido} en GOmarket.` }
+  } else if (tipo === 'gocuotas') {
     // Si la orden GOcuotas tiene pedido de tienda, se guarda el SO (fila más rica)
     const { rows } = await pool.query(
       `SELECT so.order_number FROM store_orders so WHERE so.gocuotas_order_id::text = $1`,
@@ -372,7 +391,7 @@ export async function cargarDevolucionManual(
       orderNumber = pedido
     }
   } else {
-    return { error: 'El pedido debe ser un SO-XXXXXX de la tienda o un nro de orden GOcuotas.' }
+    return { error: 'El pedido debe ser un SO-XXXXXX de la tienda, un GM-XXXXXX de GOmarket o un nro de orden GOcuotas.' }
   }
 
   // El tracking no debe existir ya en ninguna fuente de la pestaña.
@@ -381,6 +400,11 @@ export async function cargarDevolucionManual(
     [tracking],
   )
   if (dup.length > 0) return { error: `El tracking ${tracking} ya figura como devolución en la réplica — la fila ya está en la pestaña.` }
+  const { rows: dupGm } = await pool.query(
+    `SELECT 1 FROM commerce_return_shipments WHERE status <> 'superseded' AND (tracking = $1 OR tracking_box2 = $1)`,
+    [tracking],
+  )
+  if (dupGm.length > 0) return { error: `El tracking ${tracking} ya figura como devolución de GOmarket — la fila ya está en la pestaña.` }
   const supabase = createAdminClient()
   const [enManuales, enRetracking, enPedidas] = await Promise.all([
     supabase.from('devoluciones_manuales').select('tracking').eq('tracking', tracking).maybeSingle(),
@@ -484,6 +508,72 @@ async function contextoPorGocuotas(orderIds: string[]): Promise<Map<string, Omit
   return map
 }
 
+// Contexto de un pedido de GOmarket: cliente, productos y el envío de ida.
+const CONTEXTO_GOMARKET = `
+  o.order_number AS "orderNumber", o.gocuotas_order_id::text AS "gocuotasOrderId",
+  COALESCE(NULLIF(TRIM(o.customer_name), ''), '—') AS cliente, o.customer_dni AS dni,
+  o.status::text AS "orderStatus", a.tracking AS "outTracking",
+  COALESCE(gr.items, od.items, '[]'::jsonb) AS items`
+const ITEMS_GOMARKET = `
+  LEFT JOIN commerce_fulfillment_attempts a ON a.id = g.current_attempt_id
+  LEFT JOIN LATERAL (
+    SELECT jsonb_agg(jsonb_build_object('titulo', oi.title, 'cantidad', gi.quantity)) AS items
+    FROM commerce_fulfillment_group_items gi JOIN commerce_order_items oi ON oi.id = gi.order_item_id
+    WHERE gi.group_id = g.id
+  ) gr ON true
+  LEFT JOIN LATERAL (
+    SELECT jsonb_agg(jsonb_build_object('titulo', oi.title, 'cantidad', oi.quantity)) AS items
+    FROM commerce_order_items oi WHERE g.id IS NULL AND oi.order_id = o.id
+  ) od ON true`
+const conItems = (r: ReturnGomarketRaw): ReturnGomarketRaw => ({ ...r, items: (r.items ?? []).map(i => ({ titulo: i.titulo, cantidad: Number(i.cantidad) })) })
+
+// Devoluciones pedidas desde el admin de GOmarket (commerce_return_shipments).
+// Las reemplazadas por otra («superseded») no se muestran. Si la tabla no
+// responde, la pestaña sigue con las de GOcelular.
+async function getReturnsGomarket(): Promise<ReturnGomarketRaw[]> {
+  const pool = getPool()
+  if (!pool) return []
+  try {
+    const { rows } = await pool.query<ReturnGomarketRaw>(
+      `SELECT r.tracking AS "retTracking", r.tracking_box2 AS "retTrackingCaja2", r.created_at AS "retCreado",
+              r.mode::text AS modalidad, r.pickup_status::text AS "retiroEstado",
+              r.pickup_window_start AS "retiroDesde", r.pickup_window_end AS "retiroHasta", r.error::text AS error,
+              ${CONTEXTO_GOMARKET}
+       FROM commerce_return_shipments r
+       JOIN commerce_orders o ON o.id = r.order_id
+       LEFT JOIN commerce_fulfillment_groups g ON g.id = r.group_id
+       ${ITEMS_GOMARKET}
+       WHERE r.status::text <> 'superseded'
+       ORDER BY r.created_at DESC`,
+    )
+    return rows.map(r => conItems({ ...r, retCreado: new Date(r.retCreado).toISOString(), retiroDesde: r.retiroDesde ? new Date(r.retiroDesde).toISOString() : null, retiroHasta: r.retiroHasta ? new Date(r.retiroHasta).toISOString() : null }))
+  } catch (e) {
+    console.error('[devoluciones] getReturnsGomarket:', e instanceof Error ? e.message : 'error')
+    return []
+  }
+}
+
+// Contexto para devoluciones de GOmarket cargadas a mano (sin return shipment):
+// el grupo de despacho más reciente del pedido.
+async function contextoGomarket(orderNumbers: string[]): Promise<Map<string, ReturnGomarketRaw>> {
+  const pool = getPool()
+  if (!pool || orderNumbers.length === 0) return new Map()
+  try {
+    const { rows } = await pool.query<ReturnGomarketRaw>(
+      `SELECT DISTINCT ON (o.order_number) ${CONTEXTO_GOMARKET}
+       FROM commerce_orders o
+       LEFT JOIN commerce_fulfillment_groups g ON g.order_id = o.id
+       ${ITEMS_GOMARKET}
+       WHERE o.order_number = ANY($1)
+       ORDER BY o.order_number, g.created_at DESC NULLS LAST`,
+      [orderNumbers],
+    )
+    return new Map(rows.map(r => [r.orderNumber, conItems(r)]))
+  } catch {
+    return new Map()
+  }
+}
+
 // Lista de devoluciones (shipments type='return') con el contexto de la orden y
 // el equipo, más los dos seguimientos de Andreani (entrega + devolución). De
 // dónde sale cada seguimiento lo deciden los consultores: cache (la pestaña) o
@@ -515,11 +605,12 @@ async function armarDevoluciones(consultores: Consultores): Promise<FilaDevoluci
      ORDER BY s.created_at DESC`,
   )
 
-  const [seguimientos, pedidas, retracking, cargadas] = await Promise.all([
+  const [seguimientos, pedidas, retracking, cargadas, returnsGm] = await Promise.all([
     getSeguimientoDevoluciones(),
     getDevolucionesPedidas(),
     getRetracking(),
     getDevolucionesManuales(),
+    getReturnsGomarket(),
   ])
 
   // Pedidas por webhook sin shipment return en la réplica todavía → fila sintética
@@ -537,8 +628,12 @@ async function armarDevoluciones(consultores: Consultores): Promise<FilaDevoluci
     ...rows.map(r => r.ret_tracking).filter(Boolean),
     ...pedidas.map(p => p.tracking).filter((t): t is string => t !== null),
     ...[...retracking.values()].map(r => r.tracking),
+    ...returnsGm.flatMap(r => [r.retTracking, r.retTrackingCaja2]).filter((t): t is string => Boolean(t)),
   ])
-  const cargadasNuevas = cargadas.filter(c => !trackingsConFila.has(c.tracking))
+  const sinFila = cargadas.filter(c => !trackingsConFila.has(c.tracking))
+  // Las de GOmarket van por su propio armado (sin IMEI ni estado de Pedro)
+  const cargadasGm = sinFila.filter(c => tipoPedidoDevolucion(c.orderNumber) === 'gm')
+  const cargadasNuevas = sinFila.filter(c => tipoPedidoDevolucion(c.orderNumber) !== 'gm')
   const cargadasSo = cargadasNuevas.filter(c => /^SO-/.test(c.orderNumber))
   const cargadasGocuotas = cargadasNuevas.filter(c => !/^SO-/.test(c.orderNumber))
   const [contextos, contextosGocuotas] = await Promise.all([
@@ -582,6 +677,7 @@ async function armarDevoluciones(consultores: Consultores): Promise<FilaDevoluci
         devolucion,
         recibidoWhGo: seguimiento?.recibidoWhGo ?? false,
         resueltoAt: seguimiento?.resueltoAt ?? null,
+        resueltoMotivo: seguimiento?.resueltoMotivo ?? null,
         pedroEstado,
         banderaPedro: banderaDiscrepancia(devolucion.estadoActual, pedroEstado),
         pedidaWebhook: { modalidad: p.modalidad, estado: p.estado },
@@ -628,6 +724,7 @@ async function armarDevoluciones(consultores: Consultores): Promise<FilaDevoluci
         devolucion,
         recibidoWhGo: seguimiento?.recibidoWhGo ?? false,
         resueltoAt: seguimiento?.resueltoAt ?? null,
+        resueltoMotivo: seguimiento?.resueltoMotivo ?? null,
         pedroEstado,
         banderaPedro: banderaDiscrepancia(devolucion.estadoActual, pedroEstado),
         pedidaWebhook: null,
@@ -678,6 +775,7 @@ async function armarDevoluciones(consultores: Consultores): Promise<FilaDevoluci
         devolucion,
         recibidoWhGo: seguimiento?.recibidoWhGo ?? false,
         resueltoAt: seguimiento?.resueltoAt ?? null,
+        resueltoMotivo: seguimiento?.resueltoMotivo ?? null,
         pedroEstado,
         banderaPedro: banderaDiscrepancia(devolucion.estadoActual, pedroEstado),
         pedidaWebhook: null,
@@ -727,6 +825,7 @@ async function armarDevoluciones(consultores: Consultores): Promise<FilaDevoluci
         devolucion,
         recibidoWhGo: seguimiento?.recibidoWhGo ?? false,
         resueltoAt: seguimiento?.resueltoAt ?? null,
+        resueltoMotivo: seguimiento?.resueltoMotivo ?? null,
         pedroEstado,
         banderaPedro: banderaDiscrepancia(devolucion.estadoActual, pedroEstado),
         // Si la devolución nació del webhook del 360 y ya tiene shipment, el
@@ -749,8 +848,29 @@ async function armarDevoluciones(consultores: Consultores): Promise<FilaDevoluci
     }),
   )
 
-  const [a, b, c, d] = await Promise.all([sinteticas, manuales, cargadasFilas, deShipments])
-  return [...a, ...b, ...c, ...d]
+  // GOmarket: las pedidas desde su admin (réplica) y las cargadas a mano
+  const deGomarket = Promise.all(
+    returnsGm.map(async (r): Promise<FilaDevolucion> => {
+      const [entrega, devolucion] = await Promise.all([consultores.andreani(r.outTracking), consultores.andreani(r.retTracking)])
+      return filaDevolucionGomarket(r, r.retTracking ? seguimientos.get(r.retTracking) : undefined, entrega, devolucion)
+    }),
+  )
+  const cargadasGmFilas = (async () => {
+    const ctx = await contextoGomarket(cargadasGm.map(m => m.orderNumber))
+    return Promise.all(cargadasGm.map(async (m): Promise<FilaDevolucion> => {
+      const c = ctx.get(m.orderNumber)
+      const base: ReturnGomarketRaw = {
+        orderNumber: m.orderNumber, gocuotasOrderId: c?.gocuotasOrderId ?? null, cliente: c?.cliente ?? '—', dni: c?.dni ?? null,
+        orderStatus: c?.orderStatus ?? null, outTracking: c?.outTracking ?? null, items: c?.items ?? [],
+        retTracking: m.tracking, retTrackingCaja2: null, retCreado: m.createdAt, modalidad: null, retiroEstado: null, retiroDesde: null, retiroHasta: null, error: null,
+      }
+      const [entrega, devolucion] = await Promise.all([consultores.andreani(base.outTracking), consultores.andreani(m.tracking)])
+      return { ...filaDevolucionGomarket(base, seguimientos.get(m.tracking), entrega, devolucion), retiro: null, origenManual: true }
+    }))
+  })()
+
+  const [a, b, c, d, e, f] = await Promise.all([sinteticas, manuales, cargadasFilas, deShipments, cargadasGmFilas, deGomarket])
+  return [...a, ...b, ...c, ...d, ...e, ...f]
 }
 
 /**

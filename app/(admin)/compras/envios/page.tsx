@@ -22,7 +22,7 @@ import { getArrepentimientos, type SolicitudArrepentimiento } from '@/lib/action
 import { getDevoluciones, type FilaDevolucion } from '@/lib/actions/devoluciones'
 import { getPendientesRegreso, type FilaRegreso } from '@/lib/actions/envios-regreso'
 import PendienteRegresoTable from './PendienteRegresoTable'
-import { separarResueltos } from '@/lib/devoluciones'
+import { separarResueltos, devolucionesGomarketPorPedido } from '@/lib/devoluciones'
 import { getDemorasDescartadas } from '@/lib/actions/demoras'
 import { formatearMoneda } from '@/lib/utils'
 import type { DemoraEntrega } from '@/lib/demoras'
@@ -181,7 +181,9 @@ export default async function EnviosPage({
   )
 
   // GOmarket por pestaña (bloque aditivo debajo de las tablas de GOcelular)
-  const gm = pedidosGomarketPorTab(pedidosGomarket, descartadas, new Set(Object.keys(gestionesArrepGm)))
+  // Arrepentimientos de GOmarket con la devolución ya pedida: no cuentan como «sin gestionar»
+  const devolucionesGm = devolucionesGomarketPorPedido(devoluciones)
+  const gm = pedidosGomarketPorTab(pedidosGomarket, descartadas, new Set([...Object.keys(gestionesArrepGm), ...Object.keys(devolucionesGm)]))
 
   // ----- Contadores de pestañas (badges)
   const arrepPendientes = arrepentimientos.filter(a => a.estado === 'pendiente').length
@@ -392,6 +394,7 @@ export default async function EnviosPage({
             pedidos={gm.arrepentimientos}
             gestiones={gestionesArrepGm}
             avisosGenesio={avisosGenesio}
+            devoluciones={devolucionesGm}
             anularHabilitado={credencialesGocuotasConfiguradas('gomarket')}
           />
         </>

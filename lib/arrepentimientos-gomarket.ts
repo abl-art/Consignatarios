@@ -44,14 +44,16 @@ export interface ArrepGomarketSeparados {
 export function separarArrepGomarket(
   pedidos: PedidoGomarket[],
   gestiones: Record<string, GestionArrepGomarket>,
+  /** Pedidos con la devolución ya pedida en GOmarket: cuentan como gestionados sin que nadie los marque */
+  conDevolucion: Set<string> = new Set(),
 ): ArrepGomarketSeparados {
   const conArrep = pedidos.filter(p => p.arrepentimiento !== null)
   const pendientes = conArrep.filter(p => p.arrepentimiento === 'pendiente')
   const porPedido = (a: PedidoGomarket, b: PedidoGomarket) =>
     new Date(a.arrepPedidoAt ?? 0).getTime() - new Date(b.arrepPedidoAt ?? 0).getTime()
   return {
-    sinGestionar: pendientes.filter(p => !gestiones[p.orderNumber]).sort(porPedido),
-    gestionados: pendientes.filter(p => gestiones[p.orderNumber]).sort(porPedido),
+    sinGestionar: pendientes.filter(p => !gestiones[p.orderNumber] && !conDevolucion.has(p.orderNumber)).sort(porPedido),
+    gestionados: pendientes.filter(p => gestiones[p.orderNumber] || conDevolucion.has(p.orderNumber)).sort(porPedido),
     resueltos: conArrep.filter(p => p.arrepentimiento === 'resuelto').sort((a, b) => porPedido(b, a)),
   }
 }

@@ -24,6 +24,12 @@ describe('separarArrepGomarket', () => {
     expect(nums(r.gestionados)).toEqual(['GM-DDD'])
     expect(nums(r.resueltos)).toEqual(['GM-FFF', 'GM-EEE']) // el más reciente arriba
   })
+  it('un pedido con la devolución ya pedida sale de sin gestionar aunque nadie lo haya marcado', () => {
+    const r = separarArrepGomarket(pedidos, { 'GM-DDD': gestion('GM-DDD') }, new Set(['GM-CCC', 'GM-EEE']))
+    expect(nums(r.sinGestionar)).toEqual(['GM-BBB'])
+    expect(nums(r.gestionados)).toEqual(['GM-CCC', 'GM-DDD'])
+    expect(nums(r.resueltos)).toEqual(['GM-FFF', 'GM-EEE'])
+  })
   it('una gestión sobre un pedido ya resuelto no lo saca de resueltos', () => {
     const r = separarArrepGomarket(pedidos, { 'GM-EEE': gestion('GM-EEE') })
     expect(nums(r.resueltos)).toContain('GM-EEE')
