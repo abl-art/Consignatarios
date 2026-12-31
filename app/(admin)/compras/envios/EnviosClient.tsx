@@ -4,10 +4,11 @@ import { useState, useRef } from 'react'
 import Papa from 'papaparse'
 import { conciliarFacturaEnvios, type EnvioCSVRow } from '@/lib/actions/envios'
 import { useRouter } from 'next/navigation'
+import { contarPorContrato, esContratoPropio } from '@/lib/factura-envios'
 
 export default function EnviosClient() {
   const [rows, setRows] = useState<EnvioCSVRow[] | null>(null)
-  const [parseInfo, setParseInfo] = useState<{ total: number; envios: number; nroLegal: string; fechaDesde: string; fechaHasta: string; descartados: number } | null>(null)
+  const [parseInfo, setParseInfo] = useState<{ total: number; envios: number; nroLegal: string; fechaDesde: string; fechaHasta: string; descartados: number; porContrato: { contrato: string; filas: number }[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<{ conciliados: number; sobrantes: number; montoSobrante: number } | null>(null)
@@ -31,18 +32,18 @@ export default function EnviosClient() {
         return
       }
 
-      // Contratos que corresponden exclusivamente a GOcelular
-      const CONTRATOS_GOCELULAR = new Set(['0400039408', '0400039410', '0400039412', '0400039414'])
-
       const csvRows: EnvioCSVRow[] = []
       let descartados = 0
+      const contratosDescartados: string[] = []
       for (let i = 1; i < data.length; i++) {
         const row = data[i]
         if (!row[2]?.trim()) continue // skip rows without Nro. Envio
 
         const contrato = row[5]?.trim() || ''
-        if (!CONTRATOS_GOCELULAR.has(contrato)) {
+        // Solo los contratos nuestros (GOcelular y GOmarket, incluidos los bigger)
+        if (!esContratoPropio(contrato)) {
           descartados++
+          contratosDescartados.push(contrato)
           continue
         }
 
@@ -79,6 +80,7 @@ export default function EnviosClient() {
         envios: uniqueEnvios.size,
         nroLegal: csvRows[0].nro_legal,
         descartados,
+        porContrato: contarPorContrato(contratosDescartados),
         fechaDesde: formatDateDisplay(fechas[0]),
         fechaHasta: formatDateDisplay(fechas[fechas.length - 1]),
       })
@@ -123,7 +125,7 @@ export default function EnviosClient() {
         Cargar factura de Andreani
       </h2>
       <p className="text-xs text-gray-500 mb-4">
-        Subí el CSV de detalle de facturación de Andreani. Se cruza automáticamente contra los envíos de GOcelular.
+        Subí el CSV de detalle de facturación de Andreani. Se cruza automáticamente contra los envíos de GOcelular y de GOmarket.
       </p>
 
       <input
@@ -152,7 +154,7 @@ export default function EnviosClient() {
               <p className="font-semibold text-gray-900">{parseInfo.fechaDesde} — {parseInfo.fechaHasta}</p>
             </div>
             <div>
-              <span className="text-gray-500 text-xs">Envíos GOcelular</span>
+              <span className="text-gray-500 text-xs">Envíos nuestros</span>
               <p className="font-semibold text-gray-900">{parseInfo.envios}</p>
             </div>
             <div>
@@ -162,6 +164,11 @@ export default function EnviosClient() {
             <div>
               <span className="text-gray-500 text-xs">Otros contratos</span>
               <p className="font-semibold text-orange-600">{parseInfo.descartados} descartadas</p>
+              {parseInfo.porContrato.length > 0 && (
+                <p className="text-[11px] text-gray-500" title="Si alguno de estos contratos es nuestro, avisá antes de confirmar: sus envíos no entran al control.">
+                  {parseInfo.porContrato.map(c => `${c.contrato}: ${c.filas}`).join(' · ')}
+                </p>
+              )}
             </div>
           </div>
 
