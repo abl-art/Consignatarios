@@ -4,7 +4,7 @@ import { useMemo, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import type { FilaDevolucion, SeguimientoAndreani } from '@/lib/actions/devoluciones'
 import { setRecibidoWhGo, setDevolucionResuelta, eliminarDevolucionManual, refrescarFilaDevolucion } from '@/lib/actions/devoluciones'
-import { formatearDuracion, separarResueltos, etiquetaCircuitoDevolucion, detalleCircuitoDevolucion } from '@/lib/devoluciones'
+import { formatearDuracion, separarResueltos, etiquetaCircuitoDevolucion, detalleCircuitoDevolucion, promedioHorasDevolucion, textoRetiro, ETIQUETA_MOTIVO_CIERRE, type MotivoCierre } from '@/lib/devoluciones'
 import { etiquetaDevolucion, claseDevolucion } from '@/lib/estados-andreani'
 import BotonAnularOrden from './BotonAnularOrden'
 import BotonCargarDevolucion from './BotonCargarDevolucion'
@@ -267,7 +267,7 @@ function ChipCargaExterna({ tracking }: { tracking: string | null }) {
 // mano cuando el equipo apareció en el depósito (o el caso quedó gestionado
 // por otra vía). En la lista de resueltos el mismo botón reabre sin
 // confirmación (acción inocua). Clave = tracking del envío de retorno.
-function AccionResuelto({ tracking, resueltoAt }: { tracking: string | null; resueltoAt: string | null }) {
+function AccionResuelto({ tracking, resueltoAt, motivo }: { tracking: string | null; resueltoAt: string | null; motivo: MotivoCierre | null }) {
   const router = useRouter()
   const [confirmando, setConfirmando] = useState(false)
   const [enviando, startTransition] = useTransition()
@@ -275,9 +275,9 @@ function AccionResuelto({ tracking, resueltoAt }: { tracking: string | null; res
 
   if (!tracking) return <span className="text-gray-400" title="Sin tracking de devolución no se puede guardar el estado">—</span>
 
-  const ejecutar = (resuelto: boolean) => {
+  const ejecutar = (resuelto: boolean, conMotivo: MotivoCierre | null = null) => {
     startTransition(async () => {
-      const res = await setDevolucionResuelta(tracking, resuelto)
+      const res = await setDevolucionResuelta(tracking, resuelto, conMotivo)
       if (res.error) {
         setError(res.error)
         setConfirmando(false)
@@ -289,6 +289,15 @@ function AccionResuelto({ tracking, resueltoAt }: { tracking: string | null; res
 
   if (resueltoAt) {
     return (
+      <>
+      {motivo && (
+        <span
+          className="block mb-1 px-1.5 py-0.5 rounded-full border text-[11px] font-medium bg-amber-50 text-amber-800 border-amber-200 whitespace-nowrap w-fit"
+          title="Andreani fue al domicilio y no se llevó el equipo. El cliente se queda con el producto: no vuelve al depósito ni cambia el stock o la orden."
+        >
+          {ETIQUETA_MOTIVO_CIERRE[motivo]}
+        </span>
+      )}
       <button
         disabled={enviando}
         onClick={() => ejecutar(false)}
@@ -297,11 +306,12 @@ function AccionResuelto({ tracking, resueltoAt }: { tracking: string | null; res
       >
         {enviando ? '…' : '↩ Reabrir'}
       </button>
+      </>
     )
   }
 
   return (
-    <div className="flex items-center gap-1">
+    <div className={confirmando ? 'flex flex-col items-start gap-1' : 'flex items-center gap-1'}>
       {confirmando ? (
         <>
           <button
@@ -310,7 +320,15 @@ function AccionResuelto({ tracking, resueltoAt }: { tracking: string | null; res
             className="px-2 py-0.5 rounded text-xs font-bold text-white whitespace-nowrap bg-green-600 hover:bg-green-700 disabled:opacity-50"
             title="Confirmar: el equipo apareció en el depósito (o el caso quedó gestionado) — pasa a la lista de resueltos"
           >
-            {enviando ? '…' : '¿Resolver?'}
+            {enviando ? '…' : 'Equipo recibido / caso cerrado'}
+          </button>
+          <button
+            disabled={enviando}
+            onClick={() => ejecutar(true, 'retiro_no_realizado')}
+            className="px-2 py-0.5 rounded text-xs font-bold text-white whitespace-nowrap bg-amber-600 hover:bg-amber-700 disabled:opacity-50"
+            title="Andreani fue y no se llevó el equipo. Pasa a resueltos con ese motivo; no lo marca como recibido ni cambia el stock o la orden."
+          >
+            {enviando ? '…' : 'Retiro no realizado'}
           </button>
           {!enviando && (
             <button onClick={() => setConfirmando(false)} className="text-xs text-gray-400 hover:text-gray-600 px-0.5" title="Cancelar">
@@ -335,11 +353,9 @@ function AccionResuelto({ tracking, resueltoAt }: { tracking: string | null; res
 export default function DevolucionesTable({ devoluciones }: { devoluciones: FilaDevolucion[] }) {
   const { pendientes, resueltas, resumen } = useMemo(() => {
     const { pendientes, resueltas } = separarResueltos(devoluciones)
-    // Tiempo promedio punta a punta de las devoluciones ya cerradas a mano (medición honesta)
-    const conTotal = resueltas.filter(d => d.devolucion.totalHoras > 0)
-    const promedioHoras = conTotal.length > 0
-      ? conTotal.reduce((a, d) => a + d.devolucion.totalHoras, 0) / conTotal.length
-      : 0
+    // Tiempo promedio punta a punta de las devoluciones ya cerradas a mano en
+    // las que el equipo volvió (los «retiro no realizado» no cuentan)
+    const promedioHoras = promedioHorasDevolucion(resueltas)
     return {
       pendientes,
       resueltas,
@@ -377,7 +393,8 @@ export default function DevolucionesTable({ devoluciones }: { devoluciones: Fila
         re-consultan); el botón «⟳ Actualizar» de cada fila consulta en vivo al momento. El circuito de devolución se lee así: el cliente despacha el
         paquete en SU sucursal Andreani («Despachada por el cliente») y Andreani lo entrega en nuestra oficina («Rendida en oficina» = ya lo tenemos).
         El estado de Pedro es una segunda fuente de control. Ninguna devolución se archiva sola: marcá «✓ Resolver» recién cuando el caso quedó cerrado.
-        Las devoluciones generadas por fuera de GOcelular (lado GOcuotas) no llegan solas: cargalas con «+ Cargar devolución».
+        Si Andreani fue y no se llevó el equipo, cerrala con «Retiro no realizado»: queda en Resueltos con ese motivo y no cambia stock ni orden.
+        Las devoluciones pedidas desde el admin de GOmarket entran solas. Las generadas por fuera (lado GOcuotas) no: cargalas con «+ Cargar devolución».
       </p>
 
       {pendientes.length > 0 ? (
@@ -411,7 +428,7 @@ function TablaDevoluciones({ filas }: { filas: FilaDevolucion[] }) {
             <th className="py-2 pr-3 font-medium">🚚 Entrega</th>
             <th className="py-2 pr-3 font-medium">↩️ Devolución</th>
             <th className="py-2 pr-3 font-medium" title="Estado reportado por Pedro (GOcelular) — segunda fuente de control">Pedro</th>
-            <th className="py-2 pr-3 font-medium text-center" title="El equipo se recibió físicamente en el depósito de GOcuotas">Recibido WH GO</th>
+            <th className="py-2 pr-3 font-medium text-center" title="El producto se recibió físicamente en el depósito">Recibido en depósito</th>
             <th className="py-2 pr-3 font-medium">Alertas</th>
             <th className="py-2 pr-3 font-medium" title="Marcar como resuelto cuando el caso quedó cerrado">Acciones</th>
           </tr>
@@ -420,7 +437,10 @@ function TablaDevoluciones({ filas }: { filas: FilaDevolucion[] }) {
           {filas.map((d, i) => (
             <tr key={i} className="border-b align-top hover:bg-gray-50">
               <td className="py-2 pr-3">
-                <div className="font-mono text-gray-900">{d.orderNumber}</div>
+                <div className="font-mono text-gray-900">
+                  {d.orderNumber}
+                  {d.origen === 'gomarket' && <span className="ml-1.5 px-1.5 py-0.5 rounded-full border font-sans text-[10px] font-medium bg-violet-50 text-violet-700 border-violet-200">GOmarket</span>}
+                </div>
                 {d.gocuotasOrderId && (
                   <div className="text-[11px] text-gray-500">GO #{d.gocuotasOrderId}{d.ordenAnulada && <span className="ml-1 text-red-600 font-medium">anulada</span>}</div>
                 )}
@@ -436,6 +456,13 @@ function TablaDevoluciones({ filas }: { filas: FilaDevolucion[] }) {
               <td className="py-2 pr-3 min-w-[220px]"><Seguimiento s={d.entrega} /></td>
               <td className="py-2 pr-3 min-w-[220px]">
                 <Seguimiento s={d.devolucion} circuito="devolucion" />
+                {d.trackingCaja2 && <div className="text-[10px] text-gray-500">Caja 2: <span className="font-mono">{d.trackingCaja2}</span></div>}
+                {d.retiro && (
+                  <div className="mt-1 text-[11px] text-gray-600">
+                    {textoRetiro(d.retiro)}
+                    {d.retiro.error && <span className="block text-red-700">GOmarket informó un error al pedirla: {d.retiro.error}</span>}
+                  </div>
+                )}
                 {d.trackingManual && (
                   <span
                     className="inline-block mt-1 px-1.5 py-0.5 rounded-full border text-[11px] font-medium bg-amber-50 text-amber-700 border-amber-200"
@@ -447,10 +474,14 @@ function TablaDevoluciones({ filas }: { filas: FilaDevolucion[] }) {
                 {d.origenManual && <ChipCargaExterna tracking={d.devolucion.tracking} />}
               </td>
               <td className="py-2 pr-3">
-                <div className="space-y-1">
-                  <PedroChip estado={d.pedroEstado} />
-                  <PedidaWebhookChip orderNumber={d.orderNumber} pedida={d.pedidaWebhook} />
-                </div>
+                {d.origen === 'gomarket' ? (
+                  <span className="text-gray-400" title="El control de Pedro es solo para pedidos de GOcelular">—</span>
+                ) : (
+                  <div className="space-y-1">
+                    <PedroChip estado={d.pedroEstado} />
+                    <PedidaWebhookChip orderNumber={d.orderNumber} pedida={d.pedidaWebhook} />
+                  </div>
+                )}
               </td>
               <td className="py-2 pr-3 text-center"><RecibidoWhCheck tracking={d.devolucion.tracking} recibido={d.recibidoWhGo} /></td>
               <td className="py-2 pr-3">
@@ -480,9 +511,10 @@ function TablaDevoluciones({ filas }: { filas: FilaDevolucion[] }) {
               </td>
               <td className="py-2 pr-3">
                 <div className="space-y-1">
-                  <AccionResuelto tracking={d.devolucion.tracking} resueltoAt={d.resueltoAt} />
+                  <AccionResuelto tracking={d.devolucion.tracking} resueltoAt={d.resueltoAt} motivo={d.resueltoMotivo ?? null} />
                   <BotonActualizar d={d} />
-                  {!d.ordenAnulada && (
+                  {/* La anulación de GOmarket se hace desde Arrepentimientos, con sus credenciales */}
+                  {!d.ordenAnulada && d.origen !== 'gomarket' && (
                     <BotonAnularOrden
                       gocuotasOrderId={d.gocuotasOrderId}
                       gocuotasStatus={d.gocuotasStatus}

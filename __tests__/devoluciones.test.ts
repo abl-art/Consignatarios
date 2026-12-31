@@ -16,6 +16,13 @@ import {
   esSeguimientoTerminal,
   necesitaConsultaAndreani,
   armarSeguimientoCacheado,
+  esMotivoCierre,
+  promedioHorasDevolucion,
+  filaDevolucionGomarket,
+  devolucionesGomarketPorPedido,
+  textoRetiro,
+  tipoPedidoDevolucion,
+  type ReturnGomarketRaw,
 } from '@/lib/devoluciones'
 import type { FilaDevolucion } from '@/lib/actions/devoluciones'
 
@@ -538,5 +545,67 @@ describe('armarSeguimientoCacheado', () => {
     const s = armarSeguimientoCacheado('360', { tracking: '360', estadoActual: 'En devolución', eventos, consultadoAt: '2026-09-19T12:00:00Z' }, AHORA)
     expect(s.sucursalDespacho).toBe('Suc. Córdoba')
     expect(s.rendicionFallida?.motivo).toBe('Direccion Incorrecta')
+  })
+})
+
+describe('cierre con motivo «retiro no realizado»', () => {
+  it('solo acepta los motivos conocidos', () => {
+    expect(esMotivoCierre('retiro_no_realizado')).toBe(true)
+    expect(esMotivoCierre('cualquiera')).toBe(false)
+    expect(esMotivoCierre(null)).toBe(false)
+  })
+  it('el tiempo promedio de devolución no cuenta los cierres donde el equipo no volvió', () => {
+    const volvio = filaDevolucion({ resueltoAt: '2026-11-05T00:00:00Z', devolucion: seguimiento({ totalHoras: 100 }) })
+    const noRetirado = filaDevolucion({ resueltoAt: '2026-11-05T00:00:00Z', resueltoMotivo: 'retiro_no_realizado', devolucion: seguimiento({ totalHoras: 900 }) })
+    expect(promedioHorasDevolucion([volvio, noRetirado])).toBe(100)
+    expect(promedioHorasDevolucion([noRetirado])).toBe(0)
+  })
+})
+
+describe('devoluciones de GOmarket', () => {
+  const raw = (o: Partial<ReturnGomarketRaw> = {}): ReturnGomarketRaw => ({
+    retTracking: '360003312741650', retTrackingCaja2: null, retCreado: '2026-12-30T20:26:36Z', modalidad: 'home',
+    retiroEstado: 'scheduled', retiroDesde: '2026-12-31T12:00:00Z', retiroHasta: '2026-12-31T21:00:00Z', error: null,
+    orderNumber: 'GM-2SYXAZ', gocuotasOrderId: '123', cliente: 'Cliente', dni: null, orderStatus: 'fulfilled',
+    outTracking: '360003302082440', items: [{ titulo: 'Ventilador', cantidad: 2 }, { titulo: 'Plancha', cantidad: 1 }], ...o,
+  })
+  it('arma la fila sin IMEI ni estado de Pedro, con los dos seguimientos y la ventana de retiro', () => {
+    const f = filaDevolucionGomarket(raw(), undefined, seguimiento({ tracking: '360003302082440', estadoActual: 'Entregado' }), seguimiento({ tracking: '360003312741650', estadoActual: 'Pendiente de retiro', tramos: [{ estado: 'x', desde: '', hasta: null, horas: 1 }] as never }))
+    expect(f).toMatchObject({
+      origen: 'gomarket', orderNumber: 'GM-2SYXAZ', producto: '2× Ventilador · 1× Plancha', imei: null, pedroEstado: null, banderaPedro: null,
+      inventarioStatus: null, trustonicObservado: null, pedidaWebhook: null, origenManual: false, trackingManual: false,
+      resueltoAt: null, recibidoWhGo: false, ordenAnulada: false, banderas: [],
+      retiro: { modalidad: 'home', estado: 'scheduled', desde: '2026-12-31T12:00:00Z', hasta: '2026-12-31T21:00:00Z', error: null },
+    })
+    expect(f.devolucion.tracking).toBe('360003312741650')
+    expect(f.entrega.tracking).toBe('360003302082440')
+  })
+  it('toma los tildes manuales y marca la orden cancelada como anulada', () => {
+    const f = filaDevolucionGomarket(raw({ orderStatus: 'cancelled' }), { recibidoWhGo: true, resueltoAt: '2027-01-02T10:00:00Z', resueltoMotivo: 'retiro_no_realizado' }, seguimiento(), seguimiento())
+    expect(f).toMatchObject({ recibidoWhGo: true, resueltoAt: '2027-01-02T10:00:00Z', resueltoMotivo: 'retiro_no_realizado', ordenAnulada: true })
+  })
+  it('una devolución sin movimientos en Andreani lleva la alerta de sin movimiento', () => {
+    expect(filaDevolucionGomarket(raw(), undefined, seguimiento(), seguimiento()).banderas).toEqual(['devolucion_sin_movimiento'])
+  })
+  it('por pedido deja la devolución más reciente, solo de GOmarket', () => {
+    const vieja = filaDevolucionGomarket(raw({ retTracking: '111111111', retCreado: '2026-12-29T10:00:00Z' }), undefined, seguimiento(), seguimiento({ tracking: '111111111' }))
+    const nueva = filaDevolucionGomarket(raw(), undefined, seguimiento(), seguimiento({ tracking: '360003312741650' }))
+    const r = devolucionesGomarketPorPedido([vieja, nueva, filaDevolucion({ orderNumber: 'SO-1' })])
+    expect(Object.keys(r)).toEqual(['GM-2SYXAZ'])
+    expect(r['GM-2SYXAZ']).toEqual({ tracking: '360003312741650', pedidaAt: '2026-12-30T20:26:36Z', retiro: nueva.retiro })
+  })
+  it('describe el retiro en hora argentina', () => {
+    expect(textoRetiro({ modalidad: 'home', estado: 'scheduled', desde: '2026-12-31T12:00:00Z', hasta: '2026-12-31T21:00:00Z', error: null })).toBe('Retiro a domicilio 31/12 de 9 a 18 h')
+    expect(textoRetiro({ modalidad: 'branch', estado: null, desde: null, hasta: null, error: null })).toBe('El cliente la lleva a una sucursal')
+    expect(textoRetiro({ modalidad: 'home', estado: null, desde: null, hasta: null, error: null })).toBe('Retiro a domicilio sin fecha')
+  })
+})
+
+describe('qué pedido se puede cargar a mano', () => {
+  it('reconoce pedidos de la tienda, de GOmarket y órdenes GOcuotas', () => {
+    expect(tipoPedidoDevolucion('SO-58V423')).toBe('so')
+    expect(tipoPedidoDevolucion('GM-2SYXAZ')).toBe('gm')
+    expect(tipoPedidoDevolucion('20819900')).toBe('gocuotas')
+    expect(tipoPedidoDevolucion('hola')).toBeNull()
   })
 })

@@ -383,3 +383,130 @@ export function devolucionesPedidasSinShipment<T extends DevolucionPedidaRef>(
   const trackings = new Set(returns.map(r => r.tracking).filter((t): t is string => t !== null))
   return pedidas.filter(p => !ordenes.has(p.orderNumber) && !(p.tracking !== null && trackings.has(p.tracking)))
 }
+
+// --- Cierre con motivo -------------------------------------------------------
+// «✓ Resolver» sin motivo = el equipo volvió o el caso quedó cerrado. Con
+// motivo «retiro no realizado» Andreani fue y no se lo llevó: el cliente se
+// queda con el equipo; no toca stock, orden ni el tilde de recibido.
+export const MOTIVOS_CIERRE = ['retiro_no_realizado'] as const
+export type MotivoCierre = (typeof MOTIVOS_CIERRE)[number]
+export const ETIQUETA_MOTIVO_CIERRE: Record<MotivoCierre, string> = { retiro_no_realizado: 'Gestionada: retiro no realizado' }
+
+export function esMotivoCierre(v: unknown): v is MotivoCierre {
+  return typeof v === 'string' && (MOTIVOS_CIERRE as readonly string[]).includes(v)
+}
+
+/** Promedio punta a punta de las devoluciones cerradas en las que el equipo volvió. */
+export function promedioHorasDevolucion(resueltas: FilaDevolucion[]): number {
+  const conTotal = resueltas.filter(d => !d.resueltoMotivo && d.devolucion.totalHoras > 0)
+  return conTotal.length > 0 ? conTotal.reduce((a, d) => a + d.devolucion.totalHoras, 0) / conTotal.length : 0
+}
+
+// --- Devoluciones de GOmarket (commerce_return_shipments de la réplica) ------
+
+/** Cómo vuelve el paquete: retiro de Andreani en el domicilio o el cliente lo lleva a una sucursal. */
+export interface RetiroDevolucion {
+  modalidad: string | null
+  /** pickup_status de GOmarket (p. ej. «scheduled») */
+  estado: string | null
+  desde: string | null
+  hasta: string | null
+  error: string | null
+}
+
+export interface ReturnGomarketRaw {
+  retTracking: string | null
+  retTrackingCaja2: string | null
+  retCreado: string
+  modalidad: string | null
+  retiroEstado: string | null
+  retiroDesde: string | null
+  retiroHasta: string | null
+  error: string | null
+  orderNumber: string
+  gocuotasOrderId: string | null
+  cliente: string
+  dni: string | null
+  orderStatus: string | null
+  outTracking: string | null
+  items: { titulo: string; cantidad: number }[]
+}
+
+export interface TildesDevolucion { recibidoWhGo: boolean; resueltoAt: string | null; resueltoMotivo: MotivoCierre | null }
+
+/** Fila de la pestaña para una devolución de GOmarket: sin IMEI, stock ni estado de Pedro (no aplican). */
+export function filaDevolucionGomarket(
+  r: ReturnGomarketRaw,
+  tildes: TildesDevolucion | undefined,
+  entrega: SeguimientoAndreani,
+  devolucion: SeguimientoAndreani,
+): FilaDevolucion {
+  const ordenAnulada = r.orderStatus === 'cancelled'
+  return {
+    origen: 'gomarket',
+    orderNumber: r.orderNumber,
+    gocuotasOrderId: r.gocuotasOrderId,
+    cliente: r.cliente,
+    dni: r.dni,
+    producto: r.items.map(i => `${i.cantidad}× ${i.titulo}`).join(' · ') || '—',
+    imei: null,
+    ciudad: null,
+    provincia: null,
+    returnCreadoAt: r.retCreado,
+    ordenAnulada,
+    gocuotasStatus: null,
+    inventarioStatus: null,
+    trustonicObservado: null,
+    entrega,
+    devolucion,
+    trackingCaja2: r.retTrackingCaja2,
+    retiro: { modalidad: r.modalidad, estado: r.retiroEstado, desde: r.retiroDesde, hasta: r.retiroHasta, error: r.error },
+    recibidoWhGo: tildes?.recibidoWhGo ?? false,
+    resueltoAt: tildes?.resueltoAt ?? null,
+    resueltoMotivo: tildes?.resueltoMotivo ?? null,
+    pedroEstado: null,
+    banderaPedro: null,
+    pedidaWebhook: null,
+    trackingManual: false,
+    origenManual: false,
+    banderas: banderasDevolucion({
+      entregaEstado: entrega.estadoActual,
+      inventarioStatus: null,
+      trustonicObservado: null,
+      ordenAnulada,
+      devolucionEventos: devolucion.tramos.length,
+      rendicionFallida: !!devolucion.rendicionFallida,
+    }),
+  }
+}
+
+export interface DevolucionDePedido { tracking: string | null; pedidaAt: string; retiro: RetiroDevolucion | null }
+
+/** La devolución vigente (la más reciente) de cada pedido de GOmarket, para mostrarla en Arrepentimientos. */
+export function devolucionesGomarketPorPedido(filas: FilaDevolucion[]): Record<string, DevolucionDePedido> {
+  const out: Record<string, DevolucionDePedido> = {}
+  for (const f of filas) {
+    if (f.origen !== 'gomarket') continue
+    const previa = out[f.orderNumber]
+    if (previa && new Date(previa.pedidaAt).getTime() >= new Date(f.returnCreadoAt).getTime()) continue
+    out[f.orderNumber] = { tracking: f.devolucion.tracking, pedidaAt: f.returnCreadoAt, retiro: f.retiro ?? null }
+  }
+  return out
+}
+
+const AR = 'America/Argentina/Buenos_Aires'
+const diaAr = (iso: string) => new Date(iso).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', timeZone: AR })
+const horaAr = (iso: string) => String(Number(new Date(iso).toLocaleTimeString('es-AR', { hour: '2-digit', hour12: false, timeZone: AR }).slice(0, 2)))
+
+/** «Retiro a domicilio 31/12 de 9 a 18 h», en hora argentina. */
+export function textoRetiro(r: RetiroDevolucion): string {
+  if (r.modalidad === 'branch') return 'El cliente la lleva a una sucursal'
+  if (!r.desde) return 'Retiro a domicilio sin fecha'
+  return `Retiro a domicilio ${diaAr(r.desde)}${r.hasta ? ` de ${horaAr(r.desde)} a ${horaAr(r.hasta)} h` : ''}`
+}
+
+/** Qué tipo de pedido escribió el operador en «Cargar devolución». */
+export function tipoPedidoDevolucion(pedido: string): 'so' | 'gm' | 'gocuotas' | null {
+  const p = pedido.trim().toUpperCase()
+  return /^SO-[A-Z0-9]+$/.test(p) ? 'so' : /^GM-[A-Z0-9]+$/.test(p) ? 'gm' : /^\d+$/.test(p) ? 'gocuotas' : null
+}

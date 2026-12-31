@@ -4,9 +4,10 @@ import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { cargarDevolucionManual } from '@/lib/actions/devoluciones'
 
-// Carga a mano de una devolución generada por fuera de GOcelular (lado
-// GOcuotas/Pedro): con el pedido y el tracking alcanza — el resto de los datos
-// de la fila se cruza solo (cliente, producto, IMEI, envío de ida, estado).
+// Carga a mano de una devolución que no entró sola (generada del lado
+// GOcuotas/Pedro, o una de GOmarket hecha por fuera de su admin): con el pedido
+// y el tracking alcanza — el resto de la fila se cruza solo. El IMEI no se
+// pide: muchos productos de GOmarket no tienen.
 export default function BotonCargarDevolucion() {
   const router = useRouter()
   const [abierto, setAbierto] = useState(false)
@@ -40,7 +41,7 @@ export default function BotonCargarDevolucion() {
       <button
         onClick={() => setAbierto(true)}
         className="px-3 py-1.5 rounded-lg bg-gray-900 text-white text-xs font-medium hover:bg-gray-700 whitespace-nowrap"
-        title="Registrar una devolución generada por fuera de GOcelular (lado GOcuotas)"
+        title="Registrar una devolución que no entró sola (GOcelular o GOmarket)"
       >
         + Cargar devolución
       </button>
@@ -54,19 +55,19 @@ export default function BotonCargarDevolucion() {
             <div>
               <h3 className="text-sm font-bold text-gray-900">Cargar devolución externa</h3>
               <p className="text-xs text-gray-500 mt-1">
-                Para devoluciones generadas por fuera de GOcelular (p. ej. desde GOcuotas). Con el pedido y el
-                tracking alcanza: el cliente, el producto, el IMEI y los seguimientos se cruzan solos.
+                Para devoluciones que no entraron solas (p. ej. generadas desde GOcuotas). Sirve para pedidos de GOcelular y de
+                GOmarket. Con el pedido y el tracking alcanza: el cliente, el producto y los seguimientos se cruzan solos.
               </p>
             </div>
 
             <div className="space-y-3">
               <label className="block">
-                <span className="text-xs font-medium text-gray-700">Pedido GOcelular</span>
+                <span className="text-xs font-medium text-gray-700">Pedido</span>
                 <input
                   type="text"
                   value={pedido}
                   onChange={(e) => setPedido(e.target.value)}
-                  placeholder="SO-58V423 o nro de orden GOcuotas (20819900)"
+                  placeholder="SO-58V423, GM-2SYXAZ o nro de orden GOcuotas"
                   className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-gray-900"
                   autoFocus
                 />

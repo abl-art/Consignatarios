@@ -10,6 +10,7 @@ import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { LABEL_ETAPA, type PedidoGomarket } from '@/lib/envios-gomarket'
 import type { AvisoNoEntregar } from '@/lib/despacho-genesio'
+import { textoRetiro, type DevolucionDePedido } from '@/lib/devoluciones'
 import {
   ACCION_ANULADA_POR_API,
   ACCIONES_GESTION_ARREP_GOMARKET,
@@ -64,7 +65,19 @@ function MarcaGenesio({ aviso }: { aviso: AvisoNoEntregar | undefined }) {
   )
 }
 
-function FilaBase({ p, aviso }: { p: PedidoGomarket; aviso?: AvisoNoEntregar }) {
+/** La devolución ya se pidió en GOmarket: su seguimiento y cuándo retira Andreani. */
+function MarcaDevolucion({ d }: { d: DevolucionDePedido | undefined }) {
+  if (!d) return null
+  return (
+    <span className="mt-1 block text-[11px] text-emerald-700">
+      <span className="font-medium">Devolución pedida</span> · {fechaCorta(d.pedidaAt)}
+      {d.tracking && <span className="block">Vuelve con <Tracking tracking={d.tracking} /></span>}
+      {d.retiro && <span className="block text-gray-500">{textoRetiro(d.retiro)}</span>}
+    </span>
+  )
+}
+
+function FilaBase({ p, aviso, devolucion }: { p: PedidoGomarket; aviso?: AvisoNoEntregar; devolucion?: DevolucionDePedido }) {
   return (
     <>
       <td className="px-4 py-2.5 text-xs whitespace-nowrap">{fechaCorta(p.arrepPedidoAt)}</td>
@@ -75,6 +88,7 @@ function FilaBase({ p, aviso }: { p: PedidoGomarket; aviso?: AvisoNoEntregar }) 
         {LABEL_ETAPA[p.etapa]} · {p.deposito}
         <span className="block text-[11px] text-gray-400">{situacion(p)}</span>
         <MarcaGenesio aviso={aviso} />
+        <MarcaDevolucion d={devolucion} />
       </td>
       <td className="px-4 py-2.5"><Tracking tracking={p.tracking} /></td>
     </>
@@ -87,8 +101,11 @@ export default function ArrepentimientosGomarketTable({
   pedidos,
   gestiones,
   avisosGenesio = {},
+  devoluciones = {},
   anularHabilitado,
 }: {
+  /** Devolución ya pedida en GOmarket, por pedido: lo saca de «Sin gestionar» */
+  devoluciones?: Record<string, DevolucionDePedido>
   /** Paquetes que Genesio ya había preparado: si confirmaron o no que los apartaron */
   avisosGenesio?: Record<string, AvisoNoEntregar>
   pedidos: PedidoGomarket[]
@@ -107,7 +124,7 @@ export default function ArrepentimientosGomarketTable({
   const [verResueltos, setVerResueltos] = useState(false)
 
   if (pedidos.length === 0) return null
-  const { sinGestionar, gestionados, resueltos } = separarArrepGomarket(pedidos, gestiones)
+  const { sinGestionar, gestionados, resueltos } = separarArrepGomarket(pedidos, gestiones, new Set(Object.keys(devoluciones)))
 
   const abrir = (orderNumber: string) => {
     setAbierto(orderNumber)
@@ -221,7 +238,7 @@ export default function ArrepentimientosGomarketTable({
             <tbody className="divide-y divide-gray-100">
               {sinGestionar.map(p => (
                 <tr key={p.groupId ?? p.orderNumber} className="hover:bg-gray-50 align-top">
-                  <FilaBase p={p} aviso={avisosGenesio[p.orderNumber]} />
+                  <FilaBase p={p} aviso={avisosGenesio[p.orderNumber]} devolucion={devoluciones[p.orderNumber]} />
                   <td className="px-4 py-2.5 text-right">
                     {abierto === p.orderNumber ? (
                       <div className="flex flex-col items-end gap-1.5">
@@ -286,18 +303,28 @@ export default function ArrepentimientosGomarketTable({
             {encabezado('Gestión')}
             <tbody className="divide-y divide-gray-100">
               {gestionados.map(p => {
-                const g = gestiones[p.orderNumber]
+                // Sin gestión anotada = entró acá sola porque la devolución ya está pedida
+                const g: GestionArrepGomarket | undefined = gestiones[p.orderNumber]
                 return (
                   <tr key={p.groupId ?? p.orderNumber} className="hover:bg-gray-50 align-top">
-                    <FilaBase p={p} aviso={avisosGenesio[p.orderNumber]} />
+                    <FilaBase p={p} aviso={avisosGenesio[p.orderNumber]} devolucion={devoluciones[p.orderNumber]} />
                     <td className="px-4 py-2.5 text-xs text-gray-700">
-                      <span className="font-medium text-emerald-700">✓ {g.accion}</span>
-                      {g.nota && <span className="block text-gray-600">{g.nota}</span>}
-                      <span className="block text-[11px] text-gray-400">{fechaCorta(g.gestionadoAt)} · {g.gestionadoPor}</span>
+                      {g ? (
+                        <>
+                          <span className="font-medium text-emerald-700">✓ {g.accion}</span>
+                          {g.nota && <span className="block text-gray-600">{g.nota}</span>}
+                          <span className="block text-[11px] text-gray-400">{fechaCorta(g.gestionadoAt)} · {g.gestionadoPor}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="font-medium text-emerald-700">✓ Devolución pedida en GOmarket</span>
+                          <span className="block text-[11px] text-gray-400">Se sigue en la pestaña Devoluciones</span>
+                        </>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                      {g.accion !== ACCION_ANULADA_POR_API && botonAnular(p)}
-                      <button
+                      {g?.accion !== ACCION_ANULADA_POR_API && botonAnular(p)}
+                      {g && <button
                         onClick={() => ejecutarReabrir(p.orderNumber)}
                         disabled={isPending}
                         className={`text-xs font-medium rounded-lg px-2.5 py-1 transition-colors ${
@@ -305,7 +332,7 @@ export default function ArrepentimientosGomarketTable({
                         }`}
                       >
                         {reabrir === p.orderNumber ? '¿Reabrir?' : 'Reabrir'}
-                      </button>
+                      </button>}
                     </td>
                   </tr>
                 )
