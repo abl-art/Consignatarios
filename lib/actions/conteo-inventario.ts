@@ -126,9 +126,35 @@ function camposLectura(l: LecturaAndreani): Fila {
   return { andreani: l.disponible, andreani_total: l.total, andreani_origen: 'lectura', andreani_leido_at: l.leidoAt }
 }
 
+/** Un SKU puede venir de las dos fuentes de lectura: vale la más reciente. */
+function lecturaPorSku(lectura: LecturaAndreani[]): Map<string, LecturaAndreani> {
+  const out = new Map<string, LecturaAndreani>()
+  for (const l of lectura) {
+    const previa = out.get(l.sku)
+    if (!previa || new Date(l.leidoAt).getTime() > new Date(previa.leidoAt).getTime()) out.set(l.sku, l)
+  }
+  return out
+}
+
+/**
+ * La tabla admite una sola fila por depósito y SKU. Si la base devuelve el mismo
+ * SKU dos veces (dos nombres, dos catálogos) se suma en una: sin esto fallaría
+ * la creación entera del conteo.
+ */
+function sinRepetidos(lineas: Fila[]): Fila[] {
+  const out = new Map<string, Fila>()
+  for (const l of lineas) {
+    const k = `${l.deposito}|${l.sku}`
+    const previa = out.get(k)
+    if (previa) previa.nosotros = Number(previa.nosotros ?? 0) + Number(l.nosotros ?? 0)
+    else out.set(k, { ...l })
+  }
+  return [...out.values()]
+}
+
 /** Filas de lo que Andreani informa con disponible y no está entre `presentes`. */
 async function lineasSoloAndreani(lectura: LecturaAndreani[], presentes: Set<string>): Promise<Fila[] | null> {
-  const faltan = lectura.filter(l => l.disponible > 0 && !presentes.has(l.sku))
+  const faltan = [...lecturaPorSku(lectura).values()].filter(l => l.disponible > 0 && !presentes.has(l.sku))
   if (faltan.length === 0) return []
   const datos = await fetchDatosSku(faltan.map(l => l.sku))
   if (!datos) return null
@@ -152,7 +178,7 @@ async function armar(planilla: Planilla, sb: Admin): Promise<Armado | null> {
   if (planilla === 'andreani') {
     const [lectura, verificar, enTransito] = await Promise.all([fetchLecturaAndreani(), fetchAVerificar(), fetchTransitoPorSku()])
     if (!lectura || !verificar || !enTransito) return null
-    const lecturaDe = new Map(lectura.map(l => [l.sku, l]))
+    const lecturaDe = lecturaPorSku(lectura)
     for (const f of foto) {
       const l = lecturaDe.get(f.sku)
       lineas.push({
@@ -182,7 +208,7 @@ async function armar(planilla: Planilla, sb: Admin): Promise<Armado | null> {
   for (const f of foto) if (f.tipo === 'celular') porModelo.set(f.modelo, (porModelo.get(f.modelo) ?? 0) + f.nosotros)
   const todos = objetivosMuestra([...porModelo].map(([modelo, unidades]) => ({ modelo, unidades, ventas30: ventas.get(modelo) ?? 0 })))
   const objetivos = Object.fromEntries(Object.entries(todos).filter(([, n]) => n > 0))
-  return { lineas, objetivos, aVerificar, transito }
+  return { lineas: sinRepetidos(lineas), objetivos, aVerificar, transito }
 }
 
 // ─── Admin ────────────────────────────────────────────────────────────────
@@ -233,7 +259,11 @@ export async function regenerarFoto(conteoId: string): Promise<Res> {
   if (errBorrar) return { error: errBorrar.message }
   if (armado.lineas.length > 0) {
     const { error } = await sb.from('conteos_inventario_lineas').insert(armado.lineas.map(l => filaNueva(conteoId, l)))
-    if (error) return { error: error.message }
+    if (error) {
+      // Sin transacción: si no entran las nuevas, vuelven las que había (el link ya puede estar repartido)
+      if (lineas.length > 0) await sb.from('conteos_inventario_lineas').insert(lineas)
+      return { error: `No se pudo rehacer la foto: ${error.message}` }
+    }
   }
   await sb.from('conteos_inventario').update({
     foto_at: new Date().toISOString(), objetivos: armado.objetivos, a_verificar: armado.aVerificar, transito: armado.transito,
@@ -255,7 +285,7 @@ export async function actualizarDesdeAndreani(conteoId: string): Promise<Res<{ a
   if (!lectura) return { error: SIN_REPLICA }
 
   const lineas = await leerTodo(sb, 'conteos_inventario_lineas', conteoId, 'sku')
-  const lecturaDe = new Map(lectura.map(l => [l.sku, l]))
+  const lecturaDe = lecturaPorSku(lectura)
   let actualizadas = 0
   for (const l of lineas) {
     if (l.andreani_origen === 'manual' || l.andreani_origen === 'pegado') continue
@@ -286,6 +316,10 @@ export async function guardarAndreaniManual(lineaId: string, valor: number | nul
   if (e) return { error: e }
   if (valor !== null && !esCantidad(valor)) return { error: 'La cantidad tiene que ser un número entero, cero o mayor' }
   const sb = createAdminClient()
+  const { data: linea } = await sb.from('conteos_inventario_lineas').select('conteo_id').eq('id', lineaId).maybeSingle()
+  if (!linea) return { error: 'Fila inexistente' }
+  const { data: conteo } = await sb.from('conteos_inventario').select('estado').eq('id', linea.conteo_id).maybeSingle()
+  if (conteo?.estado !== 'abierto') return { error: 'Este conteo ya se cerró' }
   const cambio = valor === null
     ? { andreani: null, andreani_total: null, andreani_origen: null, andreani_leido_at: null }
     : { andreani: valor, andreani_total: null, andreani_origen: 'manual', andreani_leido_at: new Date().toISOString() }
@@ -345,8 +379,9 @@ export async function guardarObjetivo(conteoId: string, modelo: string, objetivo
   if (e) return { error: e }
   if (!esCantidad(objetivo)) return { error: 'El objetivo tiene que ser un número entero, cero o mayor' }
   const sb = createAdminClient()
-  const { data: conteo } = await sb.from('conteos_inventario').select('objetivos').eq('id', conteoId).maybeSingle()
+  const { data: conteo } = await sb.from('conteos_inventario').select('objetivos, estado').eq('id', conteoId).maybeSingle()
   if (!conteo) return { error: 'Conteo inexistente' }
+  if (conteo.estado !== 'abierto') return { error: 'Este conteo ya se cerró' }
   const objetivos = { ...((conteo.objetivos as Record<string, number> | null) ?? {}) }
   if (objetivo === 0) delete objetivos[modelo]
   else objetivos[modelo] = objetivo
@@ -356,6 +391,7 @@ export async function guardarObjetivo(conteoId: string, modelo: string, objetivo
   return { ok: true }
 }
 
+/** Se puede completar también con el conteo cerrado: las diferencias se explican al analizarlas. */
 export async function guardarExplicacion(lineaId: string, texto: string): Promise<Res> {
   const e = await sinPermiso()
   if (e) return { error: e }
@@ -370,13 +406,16 @@ export async function cerrarConteo(conteoId: string, forzar: boolean): Promise<R
   const e = await sinPermiso()
   if (e) return { error: e }
   const sb = createAdminClient()
+  const { data: conteo } = await sb.from('conteos_inventario').select('estado').eq('id', conteoId).maybeSingle()
+  if (!conteo) return { error: 'Conteo inexistente' }
+  if (conteo.estado !== 'abierto') return { error: 'Este conteo ya se cerró' }
   const lineas = await leerTodo(sb, 'conteos_inventario_lineas', conteoId, 'sku')
   const sinContar = lineas.filter(l => l.contado === null || l.contado === undefined).length
   if (sinContar > 0 && !forzar) return { error: `Quedan ${sinContar} filas sin contar` }
   const usuario = await getUsuarioActual()
   const { error } = await sb.from('conteos_inventario')
     .update({ estado: 'cerrado', cerrado_por: usuario?.email ?? null, cerrado_at: new Date().toISOString() })
-    .eq('id', conteoId)
+    .eq('id', conteoId).eq('estado', 'abierto')
   if (error) return { error: error.message }
   revalidatePath(RUTA)
   return { ok: true }
@@ -496,7 +535,7 @@ export async function registrarLecturas(
   const items = await buscarSeriales([...new Set(lote.map(normalizarScan).filter(Boolean))])
   if (!items) return { error: 'No se pudo verificar la lectura, reintentá' }
 
-  const previos = await leerTodo(sb, 'conteos_inventario_seriales', conteo.id, 'leido_at')
+  const previos = await leerTodo(sb, 'conteos_inventario_seriales', conteo.id, 'leido_at', 'codigo, resultado, modelo')
   const yaLeidos = new Set(previos.map(s => s.codigo as string))
   const resultados: LecturaClasificada[] = []
   const nuevos: Fila[] = []
@@ -512,6 +551,5 @@ export async function registrarLecturas(
     const { error } = await sb.from('conteos_inventario_seriales').upsert(nuevos, { onConflict: 'conteo_id,codigo', ignoreDuplicates: true })
     if (error) return { error: error.message }
   }
-  const todos = await leerTodo(sb, 'conteos_inventario_seriales', conteo.id, 'leido_at')
-  return { ok: true, resultados, progreso: progresoDe(todos) }
+  return { ok: true, resultados, progreso: progresoDe([...previos, ...nuevos]) }
 }

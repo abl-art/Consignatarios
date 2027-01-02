@@ -47,7 +47,7 @@ falso.actual = crearSupabaseFalso(UNICAS)
 
 import {
   crearConteo, regenerarFoto, actualizarDesdeAndreani, guardarAndreaniManual, pegarAndreani,
-  cerrarConteo, getConteoAdmin, getConteoPublico, guardarContado, agregarFilaPublico, registrarLecturas,
+  cerrarConteo, getConteoAdmin, guardarObjetivo, getConteoPublico, guardarContado, agregarFilaPublico, registrarLecturas,
 } from '@/lib/actions/conteo-inventario'
 
 const foto = (p: Partial<FilaFoto>): FilaFoto => ({
@@ -281,5 +281,37 @@ describe('cierre y foto', () => {
     expect(c!.sugerencias[lineaDe('G06-N').id as string].join(' ')).toMatch(/cruce de color/i)
     expect(c!.objetivos).toEqual({ G06: 60 })
     expect(c!.aVerificar).toHaveLength(1)
+  })
+})
+
+describe('hallazgos de la revisión final', () => {
+  it('un SKU repetido en la foto o en la lectura de Andreani no rompe la creación: queda una sola fila', async () => {
+    replica.foto.push(foto({ sku: 'DUP', modelo: 'Dup', nombre: 'Dup A', nosotros: 3 }), foto({ sku: 'DUP', modelo: 'Dup', nombre: 'Dup B', nosotros: 4 }))
+    replica.lectura.push({ sku: 'FANTASMA', disponible: 9, total: null, leidoAt: '2026-12-30T10:00:00.000Z' })
+    await conteoAndreani()
+    expect(lineas().filter(l => l.sku === 'DUP')).toHaveLength(1)
+    expect(lineaDe('DUP').nosotros).toBe(7)
+    expect(lineas().filter(l => l.sku === 'FANTASMA')).toHaveLength(1)
+    expect(lineaDe('FANTASMA')).toMatchObject({ andreani: 5, andreani_leido_at: '2026-12-31T17:00:00.000Z' })
+  })
+  it('regenerarFoto: si falla al guardar las filas nuevas, el conteo conserva las que tenía', async () => {
+    const { id } = await conteoAndreani()
+    const antes = lineas().map(l => l.sku).sort()
+    falso.actual.fallarUnaVez('conteos_inventario_lineas', 'insert')
+    expect(await regenerarFoto(id)).toEqual({ error: expect.any(String) })
+    expect(lineas().map(l => l.sku).sort()).toEqual(antes)
+  })
+  it('un conteo cerrado no se modifica: ni Andreani a mano, ni objetivos, ni volver a cerrarlo', async () => {
+    const { id } = await conteoAndreani()
+    await cerrarConteo(id, true)
+    const cierre = { ...falso.actual.db.conteos_inventario[0] }
+    expect(await guardarAndreaniManual(lineaDe('G06-A').id as string, 5)).toEqual({ error: expect.stringMatching(/cerr/i) })
+    expect(lineaDe('G06-A').andreani).toBeNull()
+    expect(await guardarObjetivo(id, 'G06', 10)).toEqual({ error: expect.stringMatching(/cerr/i) })
+    expect(await cerrarConteo(id, true)).toEqual({ error: expect.stringMatching(/cerr/i) })
+    expect(falso.actual.db.conteos_inventario[0]).toMatchObject({ cerrado_at: cierre.cerrado_at, objetivos: { G06: 60 } })
+  })
+  it('cerrar un conteo que no existe devuelve error', async () => {
+    expect(await cerrarConteo('no-existe', true)).toEqual({ error: expect.stringMatching(/inexistente/i) })
   })
 })

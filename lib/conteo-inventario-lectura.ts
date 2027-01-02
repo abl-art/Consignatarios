@@ -36,12 +36,12 @@ const aLinea = (r: Fila): LineaConteo => ({
   agregadaAMano: !!r.agregada_a_mano,
 })
 
-export async function leerTodo(sb: Admin, tabla: string, conteoId: string, orden: string): Promise<Fila[]> {
+export async function leerTodo(sb: Admin, tabla: string, conteoId: string, orden: string, columnas = '*'): Promise<Fila[]> {
   const out: Fila[] = []
   for (let desde = 0; ; desde += PAGINA) {
-    const { data, error } = await sb.from(tabla).select('*').eq('conteo_id', conteoId).order(orden).range(desde, desde + PAGINA - 1)
+    const { data, error } = await sb.from(tabla).select(columnas).eq('conteo_id', conteoId).order(orden).order('id').range(desde, desde + PAGINA - 1)
     if (error) throw new Error(error.message)
-    out.push(...((data ?? []) as Fila[]))
+    out.push(...((data ?? []) as unknown as Fila[]))
     if (!data || data.length < PAGINA) break
   }
   return out

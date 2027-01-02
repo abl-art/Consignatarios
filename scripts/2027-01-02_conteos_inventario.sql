@@ -55,15 +55,17 @@ create table if not exists conteos_inventario_seriales (
 create index if not exists conteos_inventario_lineas_conteo_idx on conteos_inventario_lineas (conteo_id);
 create index if not exists conteos_inventario_seriales_conteo_idx on conteos_inventario_seriales (conteo_id);
 
+-- El rol se lee de app_metadata (lo fija el servidor): user_metadata lo edita el
+-- propio usuario (ver supabase/migrations/20261227_cerrar_permisos.sql).
 alter table conteos_inventario enable row level security;
 alter table conteos_inventario_lineas enable row level security;
 alter table conteos_inventario_seriales enable row level security;
 drop policy if exists admin_all on conteos_inventario;
 create policy admin_all on conteos_inventario
-  using ((auth.jwt() ->> 'user_metadata'::text) ~~ '%"rol":"admin"%'::text);
+  using (((auth.jwt() -> 'app_metadata'::text) ->> 'rol'::text) = 'admin'::text);
 drop policy if exists admin_all on conteos_inventario_lineas;
 create policy admin_all on conteos_inventario_lineas
-  using ((auth.jwt() ->> 'user_metadata'::text) ~~ '%"rol":"admin"%'::text);
+  using (((auth.jwt() -> 'app_metadata'::text) ->> 'rol'::text) = 'admin'::text);
 drop policy if exists admin_all on conteos_inventario_seriales;
 create policy admin_all on conteos_inventario_seriales
-  using ((auth.jwt() ->> 'user_metadata'::text) ~~ '%"rol":"admin"%'::text);
+  using (((auth.jwt() -> 'app_metadata'::text) ->> 'rol'::text) = 'admin'::text);
