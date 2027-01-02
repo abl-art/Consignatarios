@@ -220,6 +220,21 @@ unir lecturas de varios dispositivos.
 - **Quién contó:** nombre tipeado una vez por dispositivo al abrir el link; se guarda
   en cada fila y lectura.
 
+### Ajustes hechos al construir (2/1)
+
+- **Muestra:** el top 7 se arma sin los modelos de 20 unidades o menos (ya se escanean
+  enteros) y el peso mínimo es 4%, no 5%. Con el stock real, la regla original dejaba
+  afuera Nubia Air y A18. Hoy da 10 modelos de hasta 60 y 12 modelos chicos: 664
+  seriales.
+- **Kits de seguridad (KS-\*):** entran como accesorios. Están físicamente en Andreani.
+- **Lectura vieja:** más de 5 días antes de la foto. Una del 31/12 vale para el 4/1.
+- **Filas solo de Andreani:** un SKU que Andreani informa con disponible y nosotros no
+  tenemos entra con Nosotros = 0.
+- **Lectura de accesorios:** `wh_stock_readings` no mide accesorios ni kits; esa
+  columna se carga a mano o pegada.
+- **Explicación:** se puede completar con el conteo cerrado. Lo demás, no.
+- **Permisos de las tablas:** el rol se lee de `app_metadata`.
+
 ### Cierre
 
 El admin cierra el conteo: queda de solo lectura, con resumen por negocio (unidades
