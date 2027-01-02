@@ -42,13 +42,14 @@ export interface LineaConteo {
 
 export const MUESTRA_POR_MODELO = 60
 export const MODELOS_TOP = 7
-export const PESO_MINIMO = 0.05
+export const PESO_MINIMO = 0.04
 export const MODELO_CHICO = 20
 
 /**
- * Seriales a validar por modelo: 60 en los 7 más vendidos con stock y en los
- * que pesan 5% o más del depósito; todos en los modelos de 20 unidades o menos;
- * el resto solo se cuenta por cantidad.
+ * Seriales a validar por modelo: todos en los modelos de 20 unidades o menos;
+ * 60 en los 7 más vendidos del resto y en los que pesan 4% o más del depósito;
+ * los demás solo se cuentan por cantidad. El top se arma sin los modelos chicos:
+ * esos ya se escanean enteros y no tienen que sacarle el lugar a uno grande.
  */
 export function objetivosMuestra(
   modelos: { modelo: string; unidades: number; ventas30: number }[],
@@ -56,7 +57,8 @@ export function objetivosMuestra(
   const conStock = modelos.filter(m => m.unidades > 0)
   const total = conStock.reduce((s, m) => s + m.unidades, 0)
   const top = new Set(
-    [...conStock].sort((a, b) => b.ventas30 - a.ventas30).slice(0, MODELOS_TOP).filter(m => m.ventas30 > 0).map(m => m.modelo),
+    conStock.filter(m => m.unidades > MODELO_CHICO && m.ventas30 > 0)
+      .sort((a, b) => b.ventas30 - a.ventas30).slice(0, MODELOS_TOP).map(m => m.modelo),
   )
   const out: Record<string, number> = {}
   for (const m of modelos) {

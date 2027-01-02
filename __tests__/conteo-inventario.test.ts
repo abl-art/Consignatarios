@@ -30,6 +30,21 @@ describe('objetivosMuestra', () => {
     expect(o.A).toBe(60); expect(o.G).toBe(60); expect(o.H).toBe(60)
     expect(o.I).toBe(0); expect(o.J).toBe(2); expect(o.K).toBe(0)
   })
+  it('un modelo chico muy vendido no le saca el lugar a uno grande: el top se arma entre los que no se escanean enteros', () => {
+    const o = objetivosMuestra([
+      ...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((m, i) => ({ modelo: m, unidades: 200, ventas30: 900 - i * 100 })),
+      { modelo: 'S', unidades: 10, ventas30: 2000 },
+      { modelo: 'Z', unidades: 10000, ventas30: 0 },
+    ])
+    expect(o.S).toBe(10); expect(o.G).toBe(60); expect(o.Z).toBe(60)
+  })
+  it('entra por peso desde el 4% de las unidades del depósito', () => {
+    const o = objetivosMuestra([
+      { modelo: 'Pesa', unidades: 45, ventas30: 0 }, { modelo: 'NoPesa', unidades: 35, ventas30: 0 },
+      { modelo: 'Resto', unidades: 920, ventas30: 0 },
+    ])
+    expect(o.Pesa).toBe(45); expect(o.NoPesa).toBe(0)
+  })
   it('un top con menos de 60 unidades pide todas', () => {
     expect(objetivosMuestra([{ modelo: 'A', unidades: 43, ventas30: 500 }]).A).toBe(43)
   })
