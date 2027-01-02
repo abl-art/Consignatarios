@@ -264,3 +264,16 @@ export function resumirConteo(lineas: LineaConteo[]): ResumenConteo[] {
     resumir('gomarket', lineas.filter(l => l.negocio === 'gomarket')),
   ]
 }
+
+// ─── Lectura de Andreani ──────────────────────────────────────────────────
+
+export const DIAS_LECTURA_VIGENTE = 5
+
+/**
+ * La lectura de Andreani se toma por SKU y algunos SKU pasan semanas sin
+ * medirse. Una de más de 5 días antes de la foto no sirve para comparar: esa
+ * fila se carga a mano mirando el sistema de Andreani.
+ */
+export function lecturaVieja(leidoAt: string, fotoAt: string): boolean {
+  return new Date(fotoAt).getTime() - new Date(leidoAt).getTime() > DIAS_LECTURA_VIGENTE * 24 * 60 * 60 * 1000
+}

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   objetivosMuestra, clasificarLectura, agruparPorModelo, sugerirExplicaciones,
-  parsearPegadoAndreani, resumirConteo,
+  parsearPegadoAndreani, resumirConteo, lecturaVieja,
   type ItemSerial, type LineaConteo,
 } from '@/lib/conteo-inventario'
 
@@ -152,5 +152,16 @@ describe('resumirConteo', () => {
     expect(r[0]).toMatchObject({ nosotros: 18, andreani: 15, contado: 14, filas: 3, filasConDiferencia: 1, filasSinContar: 1 })
     expect(r[1]).toMatchObject({ nosotros: 15, contado: 14, filas: 2, filasConDiferencia: 1, filasSinContar: 0 })
     expect(r[2]).toMatchObject({ nosotros: 3, contado: 0, filas: 1, filasSinContar: 1 })
+  })
+})
+
+describe('lecturaVieja', () => {
+  const foto = '2027-01-04T12:00:00.000Z'
+  it('una lectura de los últimos 5 días antes de la foto sirve', () => {
+    expect(lecturaVieja('2026-12-31T12:44:00.000Z', foto)).toBe(false)
+    expect(lecturaVieja('2027-01-04T15:00:00.000Z', foto)).toBe(false)
+  })
+  it('una lectura de más de 5 días es vieja: hay que mirarla en el sistema de Andreani', () => {
+    expect(lecturaVieja('2026-12-14T23:45:00.000Z', foto)).toBe(true)
   })
 })
